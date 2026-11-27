@@ -67,6 +67,7 @@
 @property (strong, nonatomic) UITableView *tableView;
 @property (strong, nonatomic) UIButton *btnRestoreSpring;
 @property (strong, nonatomic) UIButton *btnDelete;
+@property (strong, nonatomic) UIActivityIndicatorView *spinner;
 @property (strong, nonatomic) NSMutableArray<RRSItem *> *allItems;
 @property (strong, nonatomic) NSArray<RRSItem *> *filteredItems;
 @property (strong, nonatomic) UISearchController *searchController;
@@ -95,9 +96,12 @@
     self.navigationItem.searchController = self.searchController;
     self.definesPresentationContext = YES;
 
+    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    self.spinner.hidesWhenStopped = YES;
+    UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
     UIBarButtonItem *filterBtn = [[UIBarButtonItem alloc] initWithTitle:@"Lọc Note" style:UIBarButtonItemStylePlain target:self action:@selector(onFilterByNote)];
     UIBarButtonItem *refreshBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadRRS)];
-    self.navigationItem.rightBarButtonItems = @[refreshBtn, filterBtn];
+    self.navigationItem.rightBarButtonItems = @[refreshBtn, filterBtn, spinItem];
 
     // TableView
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
@@ -280,15 +284,25 @@
     }
     NSString *folder = self.selectedFolder;
     self.btnRestoreSpring.enabled = NO;
-    [self.btnRestoreSpring setTitle:@"Đang Restore..." forState:UIControlStateNormal];
+    self.btnDelete.enabled = NO;
+    self.btnRestoreSpring.alpha = 0.6;
+    [self.spinner startAnimating];
+    [self.btnRestoreSpring setTitle:@"⏳ Đang Restore + Spring..." forState:UIControlStateNormal];
     NSString *cmd = [NSString stringWithFormat:@"restore_rrs_spring:%@", folder];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        [self.spinner stopAnimating];
         self.btnRestoreSpring.enabled = YES;
+        self.btnDelete.enabled = YES;
+        self.btnRestoreSpring.alpha = 1.0;
         [self.btnRestoreSpring setTitle:@"♻️ RESTORE + SPRING" forState:UIControlStateNormal];
         if (error || ![result[@"status"] isEqualToString:@"success"]) {
             UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Lỗi Restore" message:(error.localizedDescription ?: raw) preferredStyle:UIAlertControllerStyleAlert];
             [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:err animated:YES completion:nil];
+        } else {
+            UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"Restore thành công" message:@"Đang Respring máy..." preferredStyle:UIAlertControllerStyleAlert];
+            [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:ok animated:YES completion:nil];
         }
     }];
 }
