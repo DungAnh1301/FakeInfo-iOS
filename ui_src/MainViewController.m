@@ -75,10 +75,10 @@
     [self pinLabel:self.deviceInfoLabel inCard:devCard];
     [stack addArrangedSubview:devCard];
 
-    // 3. Hàng nút phụ trợ 2x2: Chọn App Reset | Chọn App Lưu RRS / Kho Lưu RRS | Setting
+    // 3. Hàng nút phụ trợ 2x2: App Reset | App Lưu RRS / Lấy Key | Setting
     self.btnAppReset = [self makeSmallButton:@"📱 App Reset" action:@selector(onOpenAppReset)];
     self.btnAppRRS = [self makeSmallButton:@"📌 App Lưu RRS" action:@selector(onOpenAppRRS)];
-    self.btnVaultRRS = [self makeSmallButton:@"📂 Kho Lưu RRS" action:@selector(onOpenVaultRRS)];
+    UIButton *btnGetKey = [self makeSmallButton:@"🔑 Lấy Key" action:@selector(onGetKey)];
     self.btnSetting = [self makeSmallButton:@"⚙️ Setting" action:@selector(onOpenSettings)];
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnAppReset, self.btnAppRRS]];
@@ -86,27 +86,24 @@
     row1.distribution = UIStackViewDistributionFillEqually;
     row1.spacing = 10;
 
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnVaultRRS, self.btnSetting]];
+    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[btnGetKey, self.btnSetting]];
     row2.axis = UILayoutConstraintAxisHorizontal;
     row2.distribution = UIStackViewDistributionFillEqually;
     row2.spacing = 10;
 
-    UIButton *btnGetKey = [self makeSmallButton:@"🔑 Lấy Key (Packaged)" action:@selector(onGetKey)];
-
     [stack addArrangedSubview:row1];
     [stack addArrangedSubview:row2];
-    [stack addArrangedSubview:btnGetKey];
 
-    // 4. 3 NÚT CHỦ ĐẠO: RESET DATA | LƯU RRS + RESET DATA | RESTORE + SPRING (Mở Kho RRS)
+    // 4. 3 NÚT CHỦ ĐẠO: RESET DATA | LƯU RRS + RESET DATA | KHO LƯU RRS
     UIButton *btnReset = [self makePrimaryButton:@"🔄 RESET DATA" color:[UIColor systemBlueColor] action:@selector(onResetData)];
     UIButton *btnSaveReset = [self makePrimaryButton:@"💾 LƯU RRS + RESET DATA" color:[UIColor systemIndigoColor] action:@selector(onSaveRRSAndReset)];
-    UIButton *btnRestoreSpring = [self makePrimaryButton:@"♻️ RESTORE + SPRING (KHO RRS)" color:[UIColor systemGreenColor] action:@selector(onOpenVaultRRS)];
+    self.btnVaultRRS = [self makePrimaryButton:@"📂 KHO LƯU RRS" color:[UIColor systemGreenColor] action:@selector(onOpenVaultRRS)];
 
     [stack addArrangedSubview:btnReset];
     [stack addArrangedSubview:btnSaveReset];
-    [stack addArrangedSubview:btnRestoreSpring];
+    [stack addArrangedSubview:self.btnVaultRRS];
 
-    self.allButtons = @[self.btnAppReset, self.btnAppRRS, self.btnVaultRRS, self.btnSetting, btnGetKey, btnReset, btnSaveReset, btnRestoreSpring];
+    self.allButtons = @[self.btnAppReset, self.btnAppRRS, btnGetKey, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
 
     // 5. Log mini
     self.logView = [[UITextView alloc] init];
@@ -201,7 +198,7 @@
         NSString *sf = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:d] stringByAppendingPathComponent:@"SytemFile"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:sf]) rrsCount++;
     }
-    [self.btnVaultRRS setTitle:[NSString stringWithFormat:@"📂 Kho RRS (%lu)", (unsigned long)rrsCount] forState:UIControlStateNormal];
+    [self.btnVaultRRS setTitle:[NSString stringWithFormat:@"📂 KHO LƯU RRS (%lu)", (unsigned long)rrsCount] forState:UIControlStateNormal];
 
     if (!cfg) {
         self.deviceInfoLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
