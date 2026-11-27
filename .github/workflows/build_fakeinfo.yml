@@ -1,0 +1,68 @@
+name: Build FakeInfo.tipa (iOS Xcode SDK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile FakeInfo UIKit binary
+        run: |
+          mkdir -p build/Payload/FakeInfo.app
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            ui_src/main.m \
+            ui_src/FakeInfoAppDelegate.m \
+            ui_src/FakeInfoBridge.m \
+            ui_src/MainViewController.m \
+            ui_src/AppListViewController.m \
+            ui_src/RRSListViewController.m \
+            ui_src/FakeSettingsViewController.m \
+            -o build/Payload/FakeInfo.app/FakeInfo
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfo
+
+      - name: Compile DelInfoKC (explicit Keychain entitlements)
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -framework Foundation -framework Security \
+            core_engine/DelInfoKC.m \
+            -o build/Payload/FakeInfo.app/DelInfoKC
+          codesign -f -s - --entitlements core_engine/delinfokc_ent.plist build/Payload/FakeInfo.app/DelInfoKC
+
+      - name: Compile FakeInfoCore (Full TrollStore Entitlements)
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -O2 -framework Foundation -framework CoreFoundation -framework Security \
+            core_engine/loader_universal.c \
+            -o build/Payload/FakeInfo.app/FakeInfoCore
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfoCore
+
+      - name: Bundle resources & package FakeInfo.tipa
+        run: |
+          cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
+          cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
+          cp -R resources/bin build/Payload/FakeInfo.app/
+          cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
+          mkdir -p releases
+          cd build && zip -r ../releases/FakeInfo.tipa Payload
+
+      - name: Publish FakeInfo.tipa to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest releases/FakeInfo.tipa --clobber
+          else
+            gh release create latest releases/FakeInfo.tipa --title "FakeInfo.tipa Latest" --notes "Automated Xcode iOS SDK build for TrollStore"
+          fi

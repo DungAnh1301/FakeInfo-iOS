@@ -1,0 +1,1755 @@
+#ifndef FAKE_GENERATOR_H
+#define FAKE_GENERATOR_H
+
+#include "hardware_matrix.h"
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <math.h>
+
+extern int _NSGetExecutablePath(char *buf, uint32_t *bufsize);
+static char g_app_dir[1024] = {0};
+
+static const char *get_delinfo_bundle_dir(void) {
+    if (g_app_dir[0] == '\0') {
+        char exe_p[1024];
+        uint32_t sz = sizeof(exe_p);
+        if (_NSGetExecutablePath(exe_p, &sz) == 0) {
+            char *slash = strrchr(exe_p, '/');
+            if (slash) *slash = '\0';
+            strncpy(g_app_dir, exe_p, sizeof(g_app_dir) - 1);
+            g_app_dir[sizeof(g_app_dir) - 1] = '\0';
+        }
+    }
+    return g_app_dir;
+}
+
+// Forward declaration of DelInfo's live IP fetcher (in loader_universal.c)
+int fetch_live_ip(char *out_buffer, size_t max_len);
+
+static const unsigned char *memmem_safe(const unsigned char *haystack, size_t hlen, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || hlen < nlen) return NULL;
+    for (size_t i = 0; i <= hlen - nlen; i++) {
+        if (memcmp(haystack + i, needle, nlen) == 0) {
+            return haystack + i;
+        }
+    }
+    return NULL;
+}
+
+static void post_xoainfo_reload_notifications(void) {
+    kill_process_by_name("cfprefsd");
+    void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
+    if (!lib) lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW);
+    if (lib) {
+        uint32_t (*p_notify_post)(const char *) = (uint32_t (*)(const char *))dlsym(lib, "notify_post");
+        if (p_notify_post) {
+            p_notify_post("com.ienthach.XoaInfo");
+            p_notify_post("com.ienthach.XoaInfoConfig.reload");
+        }
+    }
+}
+
+static int copy_binary_file_501(const char *src, const char *dst, mode_t mode) {
+    if (!src || !dst || access(src, R_OK) != 0) return -1;
+    if (strcmp(src, dst) == 0) return 0;
+    FILE *fi = fopen(src, "rb");
+    if (!fi) return -1;
+    FILE *fo = fopen(dst, "wb");
+    if (!fo) {
+        fclose(fi);
+        return -1;
+    }
+    unsigned char buf[16384];
+    size_t rd;
+    while ((rd = fread(buf, 1, sizeof(buf), fi)) > 0) {
+        fwrite(buf, 1, rd, fo);
+    }
+    fclose(fi);
+    fclose(fo);
+    chmod(dst, mode);
+    chown(dst, 501, 501);
+    return 0;
+}
+
+static int csv_contains_exact_bid(const char *csv, const char *target_bid) {
+    if (!csv || !target_bid || !target_bid[0]) return 0;
+    char copy_buf[4096];
+    snprintf(copy_buf, sizeof(copy_buf), "%s", csv);
+    char *saveptr = NULL;
+    char *tok = strtok_r(copy_buf, ",; \t\r\n", &saveptr);
+    while (tok) {
+        while (*tok == ' ') tok++;
+        if (strcmp(tok, target_bid) == 0) return 1;
+        tok = strtok_r(NULL, ",; \t\r\n", &saveptr);
+    }
+    return 0;
+}
+
+static void parse_json_str(const char *json, const char *key, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (!json || !key || out_sz == 0) return;
+    char search_pattern[128];
+    snprintf(search_pattern, sizeof(search_pattern), "\"%s\"", key);
+    const char *p = strstr(json, search_pattern);
+    if (!p) return;
+    p += strlen(search_pattern);
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ':') return;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i < out_sz - 1) {
+        if (*p == '\\' && *(p + 1) != '\0') {
+            p++;
+        }
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+}
+
+static void parse_json_num(const char *json, const char *key, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (!json || !key || out_sz == 0) return;
+    char search_pattern[128];
+    snprintf(search_pattern, sizeof(search_pattern), "\"%s\"", key);
+    const char *p = strstr(json, search_pattern);
+    if (!p) return;
+    p += strlen(search_pattern);
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ':') return;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t i = 0;
+    while (*p && (*p == '-' || *p == '.' || (*p >= '0' && *p <= '9')) && i < out_sz - 1) {
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+}
+
+static void get_kv(const char *cmd, const char *key, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!cmd || !key || !key[0]) return;
+    char search_k[128];
+    snprintf(search_k, sizeof(search_k), "%s=", key);
+    size_t klen = strlen(search_k);
+    const char *p = cmd;
+    while ((p = strstr(p, search_k)) != NULL) {
+        // Require boundary before key= to avoid matching substring (e.g. "ip=" inside "opt_check_ip=")
+        if (p == cmd || p[-1] == '|' || p[-1] == ':' || p[-1] == ' ' || p[-1] == '\t') {
+            p += klen;
+            size_t i = 0;
+            while (*p && *p != '|' && *p != '\r' && *p != '\n' && i < out_sz - 1) {
+                out[i++] = *p++;
+            }
+            out[i] = '\0';
+            return;
+        }
+        p += klen;
+    }
+}
+
+static int get_kv_flag(const char *cmd, const char *key, int default_val) {
+    char buf[32] = {0};
+    get_kv(cmd, key, buf, sizeof(buf));
+    if (buf[0] == '\0') return default_val;
+    if (strcmp(buf, "1") == 0 || strcasecmp(buf, "true") == 0 || strcasecmp(buf, "yes") == 0) return 1;
+    if (strcmp(buf, "0") == 0 || strcasecmp(buf, "false") == 0 || strcasecmp(buf, "no") == 0) return 0;
+    return default_val;
+}
+
+static void json_sanitize_str(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 2 < dst_sz; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c >= 32) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+}
+
+static void ensure_dir_exists(const char *path) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    if (len == 0) return;
+    if (tmp[len - 1] == '/') tmp[len - 1] = 0;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            mkdir(tmp, 0755);
+            chown(tmp, 501, 501);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+    chown(tmp, 501, 501);
+}
+
+// ============================================================================
+// SAFE OBJC / FOUNDATION WRAPPERS (EXPLICIT NON-VARIADIC ABI CASTS ON ARM64)
+// ============================================================================
+typedef void * fg_id;
+typedef void * fg_SEL;
+
+static struct {
+    int ready;
+    void *objc;
+    void *fnd;
+    fg_id (*getClass)(const char *);
+    fg_SEL (*sel)(const char *);
+    void *msg; // Always cast to non-variadic function pointer at every call site!
+    void *(*poolPush)(void);
+    void (*poolPop)(void *);
+
+    fg_id clsStr;
+    fg_id clsDict;
+    fg_id clsMutDict;
+    fg_id clsArr;
+    fg_id clsMutArr;
+    fg_id clsNum;
+    fg_id clsPropSer;
+
+    fg_SEL selUTF8;
+    fg_SEL selToUTF8;
+    fg_SEL selAlloc;
+    fg_SEL selInit;
+    fg_SEL selDictFile;
+    fg_SEL selDictWithDict;
+    fg_SEL selDictEmpty;
+    fg_SEL selArrEmpty;
+    fg_SEL selSetObjKey;
+    fg_SEL selRemKey;
+    fg_SEL selObjKey;
+    fg_SEL selAddObj;
+    fg_SEL selCount;
+    fg_SEL selObjAtIdx;
+    fg_SEL selNumLL;
+    fg_SEL selNumDbl;
+    fg_SEL selNumBool;
+    fg_SEL selIsKind;
+    fg_SEL selDesc;
+    fg_SEL selDataWithPlist;
+    fg_SEL selWriteFile;
+    fg_SEL selAddEntries;
+} g_fg_objc = {0};
+
+static int init_foundation_objc(void) {
+    if (g_fg_objc.ready) return 1;
+    g_fg_objc.objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
+    g_fg_objc.fnd = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW);
+    if (!g_fg_objc.objc || !g_fg_objc.fnd) return 0;
+
+    g_fg_objc.getClass = (fg_id (*)(const char *))dlsym(g_fg_objc.objc, "objc_getClass");
+    g_fg_objc.sel = (fg_SEL (*)(const char *))dlsym(g_fg_objc.objc, "sel_registerName");
+    g_fg_objc.msg = dlsym(g_fg_objc.objc, "objc_msgSend");
+    g_fg_objc.poolPush = (void *(*)(void))dlsym(g_fg_objc.objc, "objc_autoreleasePoolPush");
+    g_fg_objc.poolPop = (void (*)(void *))dlsym(g_fg_objc.objc, "objc_autoreleasePoolPop");
+
+    if (!g_fg_objc.getClass || !g_fg_objc.sel || !g_fg_objc.msg) return 0;
+
+    g_fg_objc.clsStr = g_fg_objc.getClass("NSString");
+    g_fg_objc.clsDict = g_fg_objc.getClass("NSDictionary");
+    g_fg_objc.clsMutDict = g_fg_objc.getClass("NSMutableDictionary");
+    g_fg_objc.clsArr = g_fg_objc.getClass("NSArray");
+    g_fg_objc.clsMutArr = g_fg_objc.getClass("NSMutableArray");
+    g_fg_objc.clsNum = g_fg_objc.getClass("NSNumber");
+    g_fg_objc.clsPropSer = g_fg_objc.getClass("NSPropertyListSerialization");
+
+    g_fg_objc.selUTF8 = g_fg_objc.sel("stringWithUTF8String:");
+    g_fg_objc.selToUTF8 = g_fg_objc.sel("UTF8String");
+    g_fg_objc.selAlloc = g_fg_objc.sel("alloc");
+    g_fg_objc.selInit = g_fg_objc.sel("init");
+    g_fg_objc.selDictFile = g_fg_objc.sel("dictionaryWithContentsOfFile:");
+    g_fg_objc.selDictWithDict = g_fg_objc.sel("dictionaryWithDictionary:");
+    g_fg_objc.selDictEmpty = g_fg_objc.sel("dictionary");
+    g_fg_objc.selArrEmpty = g_fg_objc.sel("array");
+    g_fg_objc.selSetObjKey = g_fg_objc.sel("setObject:forKey:");
+    g_fg_objc.selRemKey = g_fg_objc.sel("removeObjectForKey:");
+    g_fg_objc.selObjKey = g_fg_objc.sel("objectForKey:");
+    g_fg_objc.selAddObj = g_fg_objc.sel("addObject:");
+    g_fg_objc.selCount = g_fg_objc.sel("count");
+    g_fg_objc.selObjAtIdx = g_fg_objc.sel("objectAtIndex:");
+    g_fg_objc.selNumLL = g_fg_objc.sel("numberWithLongLong:");
+    g_fg_objc.selNumDbl = g_fg_objc.sel("numberWithDouble:");
+    g_fg_objc.selNumBool = g_fg_objc.sel("numberWithBool:");
+    g_fg_objc.selIsKind = g_fg_objc.sel("isKindOfClass:");
+    g_fg_objc.selDesc = g_fg_objc.sel("description");
+    g_fg_objc.selDataWithPlist = g_fg_objc.sel("dataWithPropertyList:format:options:error:");
+    g_fg_objc.selWriteFile = g_fg_objc.sel("writeToFile:atomically:");
+    g_fg_objc.selAddEntries = g_fg_objc.sel("addEntriesFromDictionary:");
+
+    if (!g_fg_objc.clsStr || !g_fg_objc.clsMutDict || !g_fg_objc.clsPropSer) return 0;
+    g_fg_objc.ready = 1;
+    return 1;
+}
+
+static fg_id fg_nsstr(const char *s) {
+    if (!init_foundation_objc() || !s) return NULL;
+    return ((fg_id (*)(fg_id, fg_SEL, const char *))g_fg_objc.msg)(g_fg_objc.clsStr, g_fg_objc.selUTF8, s);
+}
+
+static const char *fg_cstr(fg_id ns) {
+    if (!init_foundation_objc() || !ns) return NULL;
+    return ((const char *(*)(fg_id, fg_SEL))g_fg_objc.msg)(ns, g_fg_objc.selToUTF8);
+}
+
+static fg_id load_or_create_mutable_plist(const char *primary_path, const char *fallback_tpl_path) {
+    if (!init_foundation_objc()) return NULL;
+    fg_id mut = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
+    if (!mut) return NULL;
+    if (fallback_tpl_path && fallback_tpl_path[0] && access(fallback_tpl_path, R_OK) == 0) {
+        fg_id nsTpl = fg_nsstr(fallback_tpl_path);
+        if (nsTpl) {
+            fg_id tplDict = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsDict, g_fg_objc.selDictFile, nsTpl);
+            if (tplDict && g_fg_objc.selAddEntries) {
+                ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut, g_fg_objc.selAddEntries, tplDict);
+            }
+        }
+    }
+    if (primary_path && primary_path[0] && access(primary_path, R_OK) == 0) {
+        fg_id nsP = fg_nsstr(primary_path);
+        if (nsP) {
+            fg_id primDict = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsDict, g_fg_objc.selDictFile, nsP);
+            if (primDict && g_fg_objc.selAddEntries) {
+                ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut, g_fg_objc.selAddEntries, primDict);
+            }
+        }
+    }
+    return mut;
+}
+
+static void nsdict_set_obj(fg_id dict, const char *key, fg_id obj) {
+    if (!dict || !key || !obj || !init_foundation_objc()) return;
+    fg_id k = fg_nsstr(key);
+    if (k) {
+        ((void (*)(fg_id, fg_SEL, fg_id, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selSetObjKey, obj, k);
+    }
+}
+
+static void nsdict_set_str(fg_id dict, const char *key, const char *val) {
+    if (!dict || !key || !val) return;
+    fg_id v = fg_nsstr(val);
+    if (v) nsdict_set_obj(dict, key, v);
+}
+
+static void nsdict_set_ll(fg_id dict, const char *key, long long val) {
+    if (!dict || !key || !init_foundation_objc()) return;
+    fg_id v = ((fg_id (*)(fg_id, fg_SEL, long long))g_fg_objc.msg)(g_fg_objc.clsNum, g_fg_objc.selNumLL, val);
+    if (v) nsdict_set_obj(dict, key, v);
+}
+
+static void nsdict_set_double(fg_id dict, const char *key, double val) {
+    if (!dict || !key || !init_foundation_objc()) return;
+    fg_id v = ((fg_id (*)(fg_id, fg_SEL, double))g_fg_objc.msg)(g_fg_objc.clsNum, g_fg_objc.selNumDbl, val);
+    if (v) nsdict_set_obj(dict, key, v);
+}
+
+static void nsdict_set_bool(fg_id dict, const char *key, int bval) {
+    if (!dict || !key || !init_foundation_objc()) return;
+    fg_id v = ((fg_id (*)(fg_id, fg_SEL, signed char))g_fg_objc.msg)(g_fg_objc.clsNum, g_fg_objc.selNumBool, (signed char)(bval ? 1 : 0));
+    if (v) nsdict_set_obj(dict, key, v);
+}
+
+static void nsdict_remove_key(fg_id dict, const char *key) {
+    if (!dict || !key || !init_foundation_objc()) return;
+    fg_id k = fg_nsstr(key);
+    if (k) {
+        ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selRemKey, k);
+    }
+}
+
+static int nsdict_get_cstr(fg_id dict, const char *key, char *out, size_t out_sz) {
+    if (out && out_sz > 0) out[0] = '\0';
+    if (!dict || !key || !out || out_sz == 0 || !init_foundation_objc()) return 0;
+    fg_id k = fg_nsstr(key);
+    if (!k) return 0;
+    fg_id val = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selObjKey, k);
+    if (!val) return 0;
+    signed char is_s = ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(val, g_fg_objc.selIsKind, g_fg_objc.clsStr);
+    const char *cs = NULL;
+    if (is_s) {
+        cs = fg_cstr(val);
+    } else {
+        fg_id desc = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(val, g_fg_objc.selDesc);
+        if (desc) cs = fg_cstr(desc);
+    }
+    if (cs && cs[0]) {
+        strncpy(out, cs, out_sz - 1);
+        out[out_sz - 1] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+static int nsdict_get_array_csv(fg_id dict, const char *key, char *out_csv, size_t out_sz) {
+    if (out_csv && out_sz > 0) out_csv[0] = '\0';
+    if (!dict || !key || !out_csv || out_sz == 0 || !init_foundation_objc()) return 0;
+    fg_id k = fg_nsstr(key);
+    fg_id arr = k ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selObjKey, k) : NULL;
+    if (!arr) return 0;
+    signed char is_a = ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(arr, g_fg_objc.selIsKind, g_fg_objc.clsArr);
+    if (!is_a) return 0;
+    unsigned long cnt = ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(arr, g_fg_objc.selCount);
+    int written = 0;
+    for (unsigned long i = 0; i < cnt; i++) {
+        fg_id item = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(arr, g_fg_objc.selObjAtIdx, i);
+        const char *cs = NULL;
+        if (item) {
+            signed char is_s = ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(item, g_fg_objc.selIsKind, g_fg_objc.clsStr);
+            if (is_s) {
+                cs = fg_cstr(item);
+            } else {
+                fg_id desc = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(item, g_fg_objc.selDesc);
+                if (desc) cs = fg_cstr(desc);
+            }
+        }
+        if (cs && cs[0]) {
+            if (written > 0 && strlen(out_csv) + 2 < out_sz) strcat(out_csv, ",");
+            if (strlen(out_csv) + strlen(cs) + 1 < out_sz) {
+                strcat(out_csv, cs);
+                written++;
+            }
+        }
+    }
+    return written;
+}
+
+static fg_id nsarray_from_csv(const char *csv) {
+    if (!init_foundation_objc()) return NULL;
+    fg_id arr = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutArr, g_fg_objc.selArrEmpty);
+    if (!arr || !csv || !csv[0]) return arr;
+    char buf[4096];
+    snprintf(buf, sizeof(buf), "%s", csv);
+    char *saveptr = NULL;
+    char *tok = strtok_r(buf, ",;\t\r\n", &saveptr);
+    while (tok) {
+        while (*tok == ' ') tok++;
+        if (tok[0]) {
+            fg_id s = fg_nsstr(tok);
+            if (s) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(arr, g_fg_objc.selAddObj, s);
+        }
+        tok = strtok_r(NULL, ",;\t\r\n", &saveptr);
+    }
+    return arr;
+}
+
+static fg_id build_ignore_apps_dict(const char *csv) {
+    if (!init_foundation_objc()) return NULL;
+    fg_id ig = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
+    if (!ig || !csv || !csv[0]) return ig;
+    char buf[4096];
+    snprintf(buf, sizeof(buf), "%s", csv);
+    char *saveptr = NULL;
+    char *tok = strtok_r(buf, ",;\t\r\n", &saveptr);
+    while (tok) {
+        while (*tok == ' ') tok++;
+        if (tok[0]) {
+            fg_id empty_arr = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsArr, g_fg_objc.selArrEmpty);
+            if (empty_arr) nsdict_set_obj(ig, tok, empty_arr);
+        }
+        tok = strtok_r(NULL, ",;\t\r\n", &saveptr);
+    }
+    return ig;
+}
+
+static int save_nsdict_as_binary_plist(fg_id dict, const char *filepath) {
+    if (!dict || !filepath || !init_foundation_objc()) return -1;
+    fg_id nsPath = fg_nsstr(filepath);
+    if (!nsPath) return -3;
+    // format = 100UL (NSPropertyListXMLFormat_v1_0) matching XoaInfo.app 100%
+    fg_id data = ((fg_id (*)(fg_id, fg_SEL, fg_id, unsigned long, unsigned long, void **))g_fg_objc.msg)(
+        g_fg_objc.clsPropSer, g_fg_objc.selDataWithPlist, dict, 100UL, 0UL, NULL);
+    signed char ok = 0;
+    if (data) {
+        ok = ((signed char (*)(fg_id, fg_SEL, fg_id, signed char))g_fg_objc.msg)(
+            data, g_fg_objc.selWriteFile, nsPath, (signed char)1);
+    }
+    if (!ok) {
+        ok = ((signed char (*)(fg_id, fg_SEL, fg_id, signed char))g_fg_objc.msg)(
+            dict, g_fg_objc.selWriteFile, nsPath, (signed char)1);
+    }
+    if (!ok) return -4;
+    chmod(filepath, 0666);
+    chown(filepath, 501, 501);
+    return 0;
+}
+
+// ============================================================================
+// APP LIST & CONTAINER METADATA READERS
+// ============================================================================
+static void get_container_bundle_id(const char *container_p, char *out_bid, size_t out_sz) {
+    out_bid[0] = '\0';
+    char meta_p[1024];
+    snprintf(meta_p, sizeof(meta_p), "%s/.com.apple.mobile_container_manager.metadata.plist", container_p);
+
+    FILE *f = fopen(meta_p, "rb");
+    if (!f) return;
+    unsigned char buf[16384];
+    size_t rd = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[rd] = '\0';
+
+    const unsigned char *pos = memmem_safe(buf, rd, "MCMMetadataIdentifier");
+    if (pos) {
+        if (rd >= 5 && memcmp(buf, "<?xml", 5) == 0) {
+            const char *s = strstr((const char*)pos, "<string>");
+            if (s) {
+                s += 8;
+                const char *e = strstr(s, "</string>");
+                if (e && (size_t)(e - s) < out_sz) {
+                    strncpy(out_bid, s, e - s);
+                    out_bid[e - s] = '\0';
+                    return;
+                }
+            }
+        }
+
+        size_t offset = (size_t)(pos - buf) + strlen("MCMMetadataIdentifier");
+        while (offset + 3 < rd) {
+            if ((buf[offset] & 0xf0) == 0x50) {
+                size_t str_len = buf[offset] & 0x0f;
+                size_t start = offset + 1;
+                if (str_len == 0x0f) {
+                    if (offset + 2 < rd && (buf[offset + 1] & 0xf0) == 0x10) {
+                        int int_bytes = 1 << (buf[offset + 1] & 0x0f);
+                        if (int_bytes == 1 && offset + 2 < rd) {
+                            str_len = buf[offset + 2];
+                            start = offset + 3;
+                        } else if (int_bytes == 2 && offset + 3 < rd) {
+                            str_len = ((size_t)buf[offset + 2] << 8) | buf[offset + 3];
+                            start = offset + 4;
+                        }
+                    }
+                }
+                if (start + str_len <= rd && str_len > 2 && str_len < out_sz) {
+                    char candidate[256];
+                    memcpy(candidate, buf + start, str_len);
+                    candidate[str_len] = '\0';
+                    int valid = (strchr(candidate, '.') != NULL);
+                    for (size_t k = 0; k < str_len && valid; k++) {
+                        if ((unsigned char)candidate[k] < 33 || (unsigned char)candidate[k] > 126) valid = 0;
+                    }
+                    if (valid && strncmp(candidate, "com.apple.MobileInstallation", 28) != 0) {
+                        strncpy(out_bid, candidate, out_sz - 1);
+                        out_bid[out_sz - 1] = '\0';
+                        return;
+                    }
+                }
+            }
+            offset++;
+        }
+    }
+}
+
+static void read_plist_string_key(const char *plist_path, const char *key_name, char *out_val, size_t out_sz) {
+    if (out_val && out_sz > 0) out_val[0] = '\0';
+    if (!plist_path || !key_name || access(plist_path, R_OK) != 0) return;
+
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id nsPath = fg_nsstr(plist_path);
+        fg_id nsKey = fg_nsstr(key_name);
+        if (nsPath && nsKey) {
+            fg_id dict = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsDict, g_fg_objc.selDictFile, nsPath);
+            if (dict) {
+                nsdict_get_cstr(dict, key_name, out_val, out_sz);
+            }
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+        if (out_val[0] != '\0') return;
+    }
+
+    // Fallback raw XML scan
+    FILE *fi = fopen(plist_path, "rb");
+    if (!fi) return;
+    unsigned char buf[16384];
+    size_t rd = fread(buf, 1, sizeof(buf) - 1, fi);
+    fclose(fi);
+    buf[rd] = '\0';
+    char key_tag[160];
+    snprintf(key_tag, sizeof(key_tag), "<key>%s</key>", key_name);
+    const unsigned char *pos = memmem_safe(buf, rd, key_tag);
+    if (pos) {
+        const char *s1 = strstr((const char*)pos, "<string>");
+        const char *s2 = s1 ? strstr(s1 + 8, "</string>") : NULL;
+        if (s1 && s2) {
+            s1 += 8;
+            size_t l = (size_t)(s2 - s1);
+            if (l > 0 && l < out_sz) {
+                strncpy(out_val, s1, l);
+                out_val[l] = '\0';
+            }
+        }
+    }
+}
+
+static void read_bundle_id_from_info_plist(const char *plist_path, char *out_bid, size_t out_sz) {
+    read_plist_string_key(plist_path, "CFBundleIdentifier", out_bid, out_sz);
+}
+
+static void read_executable_from_info_plist(const char *plist_path, char *out_exe_name, size_t out_sz) {
+    read_plist_string_key(plist_path, "CFBundleExecutable", out_exe_name, out_sz);
+}
+
+// Unified XoaInfo-grade Triple Path Resolver (LSApplicationProxy + Exact 1-to-1 Metadata Fallback)
+static int resolve_ios_app_paths(
+    const char *bundle_id,
+    char *out_bundle_path, size_t bundle_sz,
+    char *out_data_path, size_t data_sz,
+    char group_paths[][512], int max_groups, int *out_group_count)
+{
+    if (out_bundle_path && bundle_sz > 0) out_bundle_path[0] = '\0';
+    if (out_data_path && data_sz > 0) out_data_path[0] = '\0';
+    if (out_group_count) *out_group_count = 0;
+    if (!bundle_id || !bundle_id[0]) return -1;
+
+    void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+    if (!cs) cs = dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+    if (init_foundation_objc() && cs) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id clsProxy = g_fg_objc.getClass("LSApplicationProxy");
+        if (clsProxy) {
+            fg_SEL selProxyForId = g_fg_objc.sel("applicationProxyForIdentifier:");
+            fg_SEL selBundleURL = g_fg_objc.sel("bundleURL");
+            fg_SEL selDataURL = g_fg_objc.sel("dataContainerURL");
+            fg_SEL selGroupURLs = g_fg_objc.sel("groupContainerURLs");
+            fg_SEL selPath = g_fg_objc.sel("path");
+            fg_SEL selAllValues = g_fg_objc.sel("allValues");
+
+            fg_id nsBid = fg_nsstr(bundle_id);
+            if (nsBid) {
+                fg_id proxy = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(clsProxy, selProxyForId, nsBid);
+                if (proxy) {
+                    if (out_bundle_path && bundle_sz > 0) {
+                        fg_id bUrl = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(proxy, selBundleURL);
+                        if (bUrl) {
+                            fg_id bPath = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(bUrl, selPath);
+                            const char *cp = fg_cstr(bPath);
+                            if (cp && cp[0] && access(cp, F_OK) == 0) {
+                                strncpy(out_bundle_path, cp, bundle_sz - 1);
+                                out_bundle_path[bundle_sz - 1] = '\0';
+                            }
+                        }
+                    }
+                    if (out_data_path && data_sz > 0) {
+                        fg_id dUrl = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(proxy, selDataURL);
+                        if (dUrl) {
+                            fg_id dPath = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(dUrl, selPath);
+                            const char *cp = fg_cstr(dPath);
+                            if (cp && cp[0] && access(cp, F_OK) == 0) {
+                                strncpy(out_data_path, cp, data_sz - 1);
+                                out_data_path[data_sz - 1] = '\0';
+                            }
+                        }
+                    }
+                    if (group_paths && max_groups > 0 && out_group_count) {
+                        fg_id gDict = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(proxy, selGroupURLs);
+                        if (gDict) {
+                            fg_id gArr = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(gDict, selAllValues);
+                            if (gArr) {
+                                unsigned long cnt = ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(gArr, g_fg_objc.selCount);
+                                int g_idx = 0;
+                                for (unsigned long i = 0; i < cnt && g_idx < max_groups; i++) {
+                                    fg_id gUrl = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(gArr, g_fg_objc.selObjAtIdx, i);
+                                    if (gUrl) {
+                                        fg_id gPath = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(gUrl, selPath);
+                                        const char *cp = fg_cstr(gPath);
+                                        if (cp && cp[0] && access(cp, F_OK) == 0) {
+                                            strncpy(group_paths[g_idx], cp, 511);
+                                            group_paths[g_idx][511] = '\0';
+                                            g_idx++;
+                                        }
+                                    }
+                                }
+                                *out_group_count = g_idx;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+
+    // Fallback Data Container Scan (EXACT 1-to-1 strcmp WITH #001..#005 preserved)
+    if (out_data_path && data_sz > 0 && out_data_path[0] == '\0') {
+        DIR *d = opendir("/private/var/mobile/Containers/Data/Application");
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                char cp[512];
+                snprintf(cp, sizeof(cp), "/private/var/mobile/Containers/Data/Application/%s", de->d_name);
+                char bid[256] = {0};
+                get_container_bundle_id(cp, bid, sizeof(bid));
+                if (bid[0] != '\0' && strcmp(bid, bundle_id) == 0) {
+                    strncpy(out_data_path, cp, data_sz - 1);
+                    out_data_path[data_sz - 1] = '\0';
+                    break;
+                }
+            }
+            closedir(d);
+        }
+    }
+
+    // Fallback Bundle Container Scan (EXACT 1-to-1 strcmp WITH #001..#005 preserved)
+    if (out_bundle_path && bundle_sz > 0 && out_bundle_path[0] == '\0') {
+        DIR *d = opendir("/private/var/containers/Bundle/Application");
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL && out_bundle_path[0] == '\0') {
+                if (de->d_name[0] == '.') continue;
+                char uuid_dir[512];
+                snprintf(uuid_dir, sizeof(uuid_dir), "/private/var/containers/Bundle/Application/%s", de->d_name);
+                char meta_bid[256] = {0};
+                get_container_bundle_id(uuid_dir, meta_bid, sizeof(meta_bid));
+
+                DIR *ad = opendir(uuid_dir);
+                if (ad) {
+                    struct dirent *ade;
+                    while ((ade = readdir(ad)) != NULL) {
+                        size_t nlen = strlen(ade->d_name);
+                        if (nlen > 4 && strcmp(ade->d_name + nlen - 4, ".app") == 0) {
+                            char cand_app[1024];
+                            snprintf(cand_app, sizeof(cand_app), "%s/%s", uuid_dir, ade->d_name);
+                            if (meta_bid[0] != '\0' && strcmp(meta_bid, bundle_id) == 0) {
+                                strncpy(out_bundle_path, cand_app, bundle_sz - 1);
+                                out_bundle_path[bundle_sz - 1] = '\0';
+                                break;
+                            }
+                            char ip_p[1024], info_bid[256] = {0};
+                            snprintf(ip_p, sizeof(ip_p), "%s/Info.plist", cand_app);
+                            read_bundle_id_from_info_plist(ip_p, info_bid, sizeof(info_bid));
+                            if (info_bid[0] != '\0' && strcmp(info_bid, bundle_id) == 0) {
+                                strncpy(out_bundle_path, cand_app, bundle_sz - 1);
+                                out_bundle_path[bundle_sz - 1] = '\0';
+                                break;
+                            }
+                        }
+                    }
+                    closedir(ad);
+                }
+            }
+            closedir(d);
+        }
+
+        if (out_bundle_path[0] == '\0') {
+            DIR *da = opendir("/Applications");
+            if (da) {
+                struct dirent *ade;
+                while ((ade = readdir(da)) != NULL) {
+                    size_t nlen = strlen(ade->d_name);
+                    if (nlen > 4 && strcmp(ade->d_name + nlen - 4, ".app") == 0) {
+                        char cand_app[1024], ip_p[1024], info_bid[256] = {0};
+                        snprintf(cand_app, sizeof(cand_app), "/Applications/%s", ade->d_name);
+                        snprintf(ip_p, sizeof(ip_p), "%s/Info.plist", cand_app);
+                        read_bundle_id_from_info_plist(ip_p, info_bid, sizeof(info_bid));
+                        if (info_bid[0] != '\0' && strcmp(info_bid, bundle_id) == 0) {
+                            strncpy(out_bundle_path, cand_app, bundle_sz - 1);
+                            out_bundle_path[bundle_sz - 1] = '\0';
+                            break;
+                        }
+                    }
+                }
+                closedir(da);
+            }
+        }
+    }
+
+    return ((out_bundle_path && out_bundle_path[0]) || (out_data_path && out_data_path[0])) ? 0 : -1;
+}
+
+static void fg_remove_dir_recursive(const char *path) {
+    if (!path || !path[0]) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *de;
+    char sub[1200];
+    struct stat st;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        snprintf(sub, sizeof(sub), "%s/%s", path, de->d_name);
+        if (lstat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+            fg_remove_dir_recursive(sub);
+        } else {
+            unlink(sub);
+        }
+    }
+    closedir(d);
+    rmdir(path);
+}
+
+static void cleanup_legacy_fakeinfo_dir(const char *container_p) {
+    if (!container_p || !container_p[0]) return;
+    char legacy_dir[1024];
+    snprintf(legacy_dir, sizeof(legacy_dir), "%s/Documents/FakeInfoConfig", container_p);
+    fg_remove_dir_recursive(legacy_dir);
+    char pf1[1024], pf2[1024];
+    snprintf(pf1, sizeof(pf1), "%s/Library/Preferences/com.fakeinfo.FakeInfoConfig.plist", container_p);
+    snprintf(pf2, sizeof(pf2), "%s/Library/Preferences/com.fakeinfo.FakeInfo.plist", container_p);
+    unlink(pf1);
+    unlink(pf2);
+}
+
+static int deploy_xoainfo_4files_to_container(const char *container_p, const char *app_bundle_dir) {
+    if (!container_p || !container_p[0] || access(container_p, F_OK) != 0) return -1;
+    if (!app_bundle_dir || !app_bundle_dir[0]) app_bundle_dir = get_delinfo_bundle_dir();
+
+    cleanup_legacy_fakeinfo_dir(container_p);
+
+    char cfg_dir[1024], pref_dir[1024];
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/Documents/XoainfoConfig", container_p);
+    snprintf(pref_dir, sizeof(pref_dir), "%s/Library/Preferences", container_p);
+    ensure_dir_exists(cfg_dir);
+    ensure_dir_exists(pref_dir);
+
+    const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
+    char tpl_plist[1024] = {0}, tpl_deny[1024] = {0}, tpl_crash[1024] = {0}, tpl_remote[1024] = {0};
+    if (app_bundle_dir && app_bundle_dir[0]) {
+        snprintf(tpl_plist, sizeof(tpl_plist), "%s/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", app_bundle_dir);
+        snprintf(tpl_deny, sizeof(tpl_deny), "%s/XoainfoConfig/paths-deny", app_bundle_dir);
+        if (access(tpl_deny, R_OK) != 0) {
+            snprintf(tpl_deny, sizeof(tpl_deny), "%s/paths-deny", app_bundle_dir);
+        }
+        snprintf(tpl_crash, sizeof(tpl_crash), "%s/XoainfoConfig/AppsCrash.plist", app_bundle_dir);
+        snprintf(tpl_remote, sizeof(tpl_remote), "%s/XoainfoConfig/RemoteClasses.plist", app_bundle_dir);
+    }
+
+    char dst_plist[1024], dst_deny[1024], dst_crash[1024], dst_remote[1024];
+    char pref_plist[1024], pref_crash[1024];
+    snprintf(dst_plist, sizeof(dst_plist), "%s/com.ienthach.XoaInfoConfig.plist", cfg_dir);
+    snprintf(dst_deny, sizeof(dst_deny), "%s/paths-deny", cfg_dir);
+    snprintf(dst_crash, sizeof(dst_crash), "%s/AppsCrash.plist", cfg_dir);
+    snprintf(dst_remote, sizeof(dst_remote), "%s/RemoteClasses.plist", cfg_dir);
+    snprintf(pref_plist, sizeof(pref_plist), "%s/com.ienthach.XoaInfoConfig.plist", pref_dir);
+    snprintf(pref_crash, sizeof(pref_crash), "%s/AppsCrash.plist", pref_dir);
+
+    // 1. com.ienthach.XoaInfoConfig.plist
+    if (access(master_plist, R_OK) == 0) {
+        copy_binary_file_501(master_plist, dst_plist, 0666);
+        copy_binary_file_501(master_plist, pref_plist, 0666);
+    } else if (tpl_plist[0] && access(tpl_plist, R_OK) == 0) {
+        copy_binary_file_501(tpl_plist, dst_plist, 0666);
+        copy_binary_file_501(tpl_plist, pref_plist, 0666);
+    }
+
+    // 2. paths-deny
+    if (tpl_deny[0] && access(tpl_deny, R_OK) == 0) {
+        copy_binary_file_501(tpl_deny, dst_deny, 0644);
+    }
+    // 3. AppsCrash.plist
+    if (tpl_crash[0] && access(tpl_crash, R_OK) == 0) {
+        copy_binary_file_501(tpl_crash, dst_crash, 0666);
+        copy_binary_file_501(tpl_crash, pref_crash, 0666);
+    }
+    // 4. RemoteClasses.plist
+    if (tpl_remote[0] && access(tpl_remote, R_OK) == 0) {
+        copy_binary_file_501(tpl_remote, dst_remote, 0644);
+    }
+
+    return 0;
+}
+
+static int copy_xoainfo_to_documents_for_app(const char *bundle_id, const char *app_bundle_dir) {
+    char data_p[512] = {0};
+    resolve_ios_app_paths(bundle_id, NULL, 0, data_p, sizeof(data_p), NULL, 0, NULL);
+    if (data_p[0] != '\0') {
+        return deploy_xoainfo_4files_to_container(data_p, app_bundle_dir);
+    }
+    return -1;
+}
+
+// ============================================================================
+// MANAGED APPS JSON / PLIST SYNCHRONIZATION (SUPPORTS BOTH XML & BINARY PLIST)
+// ============================================================================
+static void csv_to_json_array_elements(const char *csv, FILE *fa) {
+    if (!csv || !csv[0]) return;
+    char tmp[4096];
+    snprintf(tmp, sizeof(tmp), "%s", csv);
+    char *saveptr = NULL;
+    char *tok = strtok_r(tmp, ",;\t\r\n", &saveptr);
+    int first = 1;
+    while (tok) {
+        while (*tok == ' ') tok++;
+        if (tok[0]) {
+            if (!first) fprintf(fa, ",");
+            fprintf(fa, "\"%s\"", tok);
+            first = 0;
+        }
+        tok = strtok_r(NULL, ",;\t\r\n", &saveptr);
+    }
+}
+
+static int write_managed_apps_json(const char *reset_csv, const char *retention_csv) {
+    ensure_dir_exists("/private/var/mobile/Media/DelInfo");
+    FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "w");
+    if (!fa) return -1;
+    fprintf(fa, "{\"status\":\"success\",\"reset_apps\":[");
+    csv_to_json_array_elements(reset_csv, fa);
+    fprintf(fa, "],\"retention_apps\":[");
+    csv_to_json_array_elements(retention_csv ? retention_csv : reset_csv, fa);
+    fprintf(fa, "]}");
+    fclose(fa);
+    chmod("/private/var/mobile/Media/DelInfo/managed_apps.json", 0666);
+    chown("/private/var/mobile/Media/DelInfo/managed_apps.json", 501, 501);
+    return 0;
+}
+
+static int get_apps_from_plist(const char *plist_path, char *out_json, size_t out_sz) {
+    char reset_csv[4096] = {0};
+    char ret_csv[4096] = {0};
+
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        char tpl_plist[1024] = {0};
+        snprintf(tpl_plist, sizeof(tpl_plist), "%s/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", get_delinfo_bundle_dir());
+        fg_id dict = load_or_create_mutable_plist(plist_path, tpl_plist);
+        if (dict) {
+            nsdict_get_array_csv(dict, "ListAppReset", reset_csv, sizeof(reset_csv));
+            nsdict_get_array_csv(dict, "ListAppRetention", ret_csv, sizeof(ret_csv));
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+
+    char jb[8192] = "{\"status\":\"success\",\"ListAppReset\":[";
+    if (reset_csv[0]) {
+        char tmp[4096];
+        snprintf(tmp, sizeof(tmp), "%s", reset_csv);
+        char *sp = NULL;
+        char *tk = strtok_r(tmp, ",", &sp);
+        int f = 1;
+        while (tk) {
+            if (!f) strcat(jb, ",");
+            strcat(jb, "\""); strcat(jb, tk); strcat(jb, "\"");
+            f = 0;
+            tk = strtok_r(NULL, ",", &sp);
+        }
+    }
+    strcat(jb, "],\"ListAppRetention\":[");
+    if (ret_csv[0]) {
+        char tmp[4096];
+        snprintf(tmp, sizeof(tmp), "%s", ret_csv);
+        char *sp = NULL;
+        char *tk = strtok_r(tmp, ",", &sp);
+        int f = 1;
+        while (tk) {
+            if (!f) strcat(jb, ",");
+            strcat(jb, "\""); strcat(jb, tk); strcat(jb, "\"");
+            f = 0;
+            tk = strtok_r(NULL, ",", &sp);
+        }
+    }
+    strcat(jb, "]}");
+    strncpy(out_json, jb, out_sz - 1);
+    out_json[out_sz - 1] = '\0';
+    return 0;
+}
+
+static int update_app_lists_in_plist(const char *plist_path, const char *reset_csv, const char *retention_csv) {
+    if (!plist_path || !init_foundation_objc()) return -1;
+    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+    char tpl_plist[1024] = {0};
+    snprintf(tpl_plist, sizeof(tpl_plist), "%s/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", get_delinfo_bundle_dir());
+    ensure_dir_exists("/private/var/mobile/Library/Preferences");
+
+    fg_id dict = load_or_create_mutable_plist(plist_path, tpl_plist);
+    int rc = -1;
+    if (dict) {
+        if (reset_csv != NULL) {
+            fg_id r_arr = nsarray_from_csv(reset_csv);
+            if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
+            fg_id ig = build_ignore_apps_dict(reset_csv);
+            if (ig) nsdict_set_obj(dict, "ListIgnoreApps", ig);
+        }
+        if (retention_csv != NULL) {
+            fg_id ret_arr = nsarray_from_csv(retention_csv);
+            if (ret_arr) {
+                nsdict_set_obj(dict, "ListAppRetention", ret_arr);
+                nsdict_set_obj(dict, "XoaInfoDAccessAppRRS", ret_arr);
+            }
+        }
+        rc = save_nsdict_as_binary_plist(dict, plist_path);
+        if (rc == 0) post_xoainfo_reload_notifications();
+    }
+    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    return rc;
+}
+
+static void extract_json_array_csv(const char *json, const char *key, char *out_csv, size_t out_sz) {
+    out_csv[0] = '\0';
+    char pat[128];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return;
+    p = strchr(p, '[');
+    if (!p) return;
+    p++;
+    const char *end = strchr(p, ']');
+    if (!end) return;
+    while (p < end) {
+        const char *q1 = memchr(p, '"', (size_t)(end - p));
+        if (!q1) break;
+        q1++;
+        const char *q2 = memchr(q1, '"', (size_t)(end - q1));
+        if (!q2) break;
+        size_t l = (size_t)(q2 - q1);
+        if (l > 0 && l < 256) {
+            if (out_csv[0] != '\0' && strlen(out_csv) + 2 < out_sz) strcat(out_csv, ",");
+            if (strlen(out_csv) + l + 1 < out_sz) {
+                strncat(out_csv, q1, l);
+            }
+        }
+        p = q2 + 1;
+    }
+}
+
+static void read_managed_apps_csv(char *out_reset, size_t r_sz, char *out_ret, size_t ret_sz) {
+    if (out_reset && r_sz > 0) out_reset[0] = '\0';
+    if (out_ret && ret_sz > 0) out_ret[0] = '\0';
+
+    FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "r");
+    if (fa) {
+        char jbuf[8192];
+        size_t rd = fread(jbuf, 1, sizeof(jbuf) - 1, fa);
+        jbuf[rd] = '\0';
+        fclose(fa);
+        if (out_reset) extract_json_array_csv(jbuf, "reset_apps", out_reset, r_sz);
+        if (out_ret)   extract_json_array_csv(jbuf, "retention_apps", out_ret, ret_sz);
+        if ((out_reset && out_reset[0]) || (out_ret && out_ret[0])) return;
+    }
+
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id dict = load_or_create_mutable_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", NULL);
+        if (dict) {
+            if (out_reset) nsdict_get_array_csv(dict, "ListAppReset", out_reset, r_sz);
+            if (out_ret)   nsdict_get_array_csv(dict, "ListAppRetention", out_ret, ret_sz);
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+}
+
+static void csv_add_or_remove_exact(char *csv, size_t max_sz, const char *bid, int is_add) {
+    char items[128][256];
+    int cnt = 0;
+    int found = 0;
+
+    if (csv[0]) {
+        char copy_b[4096];
+        snprintf(copy_b, sizeof(copy_b), "%s", csv);
+        char *sp = NULL;
+        char *tk = strtok_r(copy_b, ",;\t\r\n", &sp);
+        while (tk && cnt < 128) {
+            while (*tk == ' ') tk++;
+            if (tk[0]) {
+                if (strcmp(tk, bid) == 0) {
+                    found = 1;
+                    if (!is_add) {
+                        tk = strtok_r(NULL, ",;\t\r\n", &sp);
+                        continue; // Skip to remove
+                    }
+                }
+                snprintf(items[cnt++], 256, "%s", tk);
+            }
+            tk = strtok_r(NULL, ",;\t\r\n", &sp);
+        }
+    }
+    if (is_add && !found && cnt < 128) {
+        snprintf(items[cnt++], 256, "%s", bid);
+    }
+    csv[0] = '\0';
+    for (int i = 0; i < cnt; i++) {
+        if (i > 0 && strlen(csv) + 2 < max_sz) strcat(csv, ",");
+        if (strlen(csv) + strlen(items[i]) + 1 < max_sz) strcat(csv, items[i]);
+    }
+}
+
+static void modify_single_app_in_managed_lists(const char *bundle_id, int is_add) {
+    if (!bundle_id || !bundle_id[0]) return;
+    char r_csv[4096] = {0}, ret_csv[4096] = {0};
+    read_managed_apps_csv(r_csv, sizeof(r_csv), ret_csv, sizeof(ret_csv));
+    csv_add_or_remove_exact(r_csv, sizeof(r_csv), bundle_id, is_add);
+    csv_add_or_remove_exact(ret_csv, sizeof(ret_csv), bundle_id, is_add);
+    write_managed_apps_json(r_csv, ret_csv);
+    update_app_lists_in_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", r_csv, ret_csv);
+}
+
+// ============================================================================
+// SYNC GLOBAL PREFERENCES (.GlobalPreferences.plist) ON IOS
+// ============================================================================
+static void sync_global_preferences_ios(const char *country_code) {
+    if (!init_foundation_objc()) return;
+    const char *locale = "en_US";
+    const char *lang1 = "en-US";
+    const char *lang2 = NULL;
+
+    if (country_code && country_code[0]) {
+        if (strcasecmp(country_code, "VN") == 0)      { locale = "vi_VN"; lang1 = "vi-VN"; lang2 = "en-US"; }
+        else if (strcasecmp(country_code, "MX") == 0) { locale = "es_MX"; lang1 = "es-MX"; }
+        else if (strcasecmp(country_code, "GB") == 0) { locale = "en_GB"; lang1 = "en-GB"; }
+        else if (strcasecmp(country_code, "CA") == 0) { locale = "en_CA"; lang1 = "en-CA"; }
+        else if (strcasecmp(country_code, "DE") == 0) { locale = "de_DE"; lang1 = "de-DE"; }
+        else if (strcasecmp(country_code, "FR") == 0) { locale = "fr_FR"; lang1 = "fr-FR"; }
+        else if (strcasecmp(country_code, "JP") == 0) { locale = "ja_JP"; lang1 = "ja-JP"; }
+        else if (strcasecmp(country_code, "KR") == 0) { locale = "ko_KR"; lang1 = "ko-KR"; }
+        else if (strcasecmp(country_code, "BR") == 0) { locale = "pt_BR"; lang1 = "pt-BR"; }
+        else if (strcasecmp(country_code, "AU") == 0) { locale = "en_AU"; lang1 = "en-AU"; }
+        else if (strcasecmp(country_code, "SG") == 0) { locale = "en_SG"; lang1 = "en-SG"; }
+        else if (strcasecmp(country_code, "TH") == 0) { locale = "th_TH"; lang1 = "th-TH"; lang2 = "en-US"; }
+        else if (strcasecmp(country_code, "TW") == 0) { locale = "zh_TW"; lang1 = "zh-Hant-TW"; }
+        else if (strcasecmp(country_code, "PH") == 0) { locale = "en_PH"; lang1 = "en-PH"; }
+    }
+
+    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+    const char *gp_path = "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist";
+    fg_id dict = load_or_create_mutable_plist(gp_path, NULL);
+    if (dict) {
+        nsdict_set_str(dict, "AppleLocale", locale);
+        fg_id langs = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutArr, g_fg_objc.selArrEmpty);
+        if (langs) {
+            fg_id s1 = fg_nsstr(lang1);
+            if (s1) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s1);
+            if (lang2) {
+                fg_id s2 = fg_nsstr(lang2);
+                if (s2) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s2);
+            }
+            nsdict_set_obj(dict, "AppleLanguages", langs);
+        }
+        save_nsdict_as_binary_plist(dict, gp_path);
+        chmod(gp_path, 0644);
+        chown(gp_path, 501, 501);
+    }
+    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+}
+
+// ============================================================================
+// MAIN DEVICE PROFILE RANDOMIZATION & XOAINFO MERGE ENGINE (SINGLE BRAIN)
+// ============================================================================
+static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size_t out_sz) {
+    struct timeval tv_seed;
+    gettimeofday(&tv_seed, NULL);
+    srand((unsigned int)(tv_seed.tv_sec ^ tv_seed.tv_usec ^ getpid()));
+
+    // 1. Parse Settings Directives from Tool PC (Pure GUI Directives -> DelInfo Brain)
+    char from_model[64] = {0}, to_model[64] = {0};
+    char from_ver[32] = {0}, to_ver[32] = {0};
+    char ip[64] = {0}, country[64] = {0}, country_code[16] = {0};
+    char region_name[64] = {0}, city[64] = {0};
+    char tz[64] = {0}, tz_off_str[32] = {0}, lat[32] = {0}, lon[32] = {0};
+    char apps[4096] = {0};
+
+    int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
+    int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
+    int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Default 0 matching XoaInfo.app!
+    int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
+    int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
+    int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
+    int opt_loc         = opt_troll && get_kv_flag(cmd, "opt_loc", 1);
+    int opt_rand_gps    = get_kv_flag(cmd, "opt_rand_gps", 1);
+    int opt_tz          = opt_troll && get_kv_flag(cmd, "opt_tz", 1);
+    int opt_locale      = opt_troll && get_kv_flag(cmd, "opt_locale", 1);
+    int opt_lang        = opt_troll && get_kv_flag(cmd, "opt_lang", 1);
+    int opt_carrier     = opt_troll && get_kv_flag(cmd, "opt_carrier", 1);
+    int opt_rand_carr   = get_kv_flag(cmd, "opt_rand_carrier", 1);
+    int opt_serial      = opt_troll && get_kv_flag(cmd, "opt_serial", 1);
+    int opt_serial_sys  = get_kv_flag(cmd, "opt_serial_sys", 1);
+    int opt_serial_rand = get_kv_flag(cmd, "opt_serial_rand", 1);
+    int opt_motion      = opt_troll && get_kv_flag(cmd, "opt_motion", 0);
+
+    char radius_str[16] = {0}, man_lat[32] = {0}, man_lon[32] = {0}, custom_serial[32] = {0};
+    char c_name_in[64] = {0}, c_mcc_in[16] = {0}, c_mnc_in[16] = {0}, c_iso_in[16] = {0};
+    char pack_in[64] = {0}, pack3_in[64] = {0}, pack4_in[64] = {0}, pack5_in[64] = {0}, pack6_in[512] = {0};
+    char real_model_in[32] = {0}, real_inter_in[32] = {0}, real_vercode_in[32] = {0};
+
+    get_kv(cmd, "from_model", from_model, sizeof(from_model));
+    get_kv(cmd, "to_model", to_model, sizeof(to_model));
+    get_kv(cmd, "from_ver", from_ver, sizeof(from_ver));
+    get_kv(cmd, "to_ver", to_ver, sizeof(to_ver));
+    get_kv(cmd, "ip", ip, sizeof(ip));
+    get_kv(cmd, "country", country, sizeof(country));
+    get_kv(cmd, "country_code", country_code, sizeof(country_code));
+    get_kv(cmd, "tz", tz, sizeof(tz));
+    get_kv(cmd, "lat", lat, sizeof(lat));
+    get_kv(cmd, "lon", lon, sizeof(lon));
+    get_kv(cmd, "apps", apps, sizeof(apps));
+    get_kv(cmd, "radius", radius_str, sizeof(radius_str));
+    get_kv(cmd, "man_lat", man_lat, sizeof(man_lat));
+    get_kv(cmd, "man_lon", man_lon, sizeof(man_lon));
+    get_kv(cmd, "custom_serial", custom_serial, sizeof(custom_serial));
+    get_kv(cmd, "c_name", c_name_in, sizeof(c_name_in));
+    get_kv(cmd, "c_mcc", c_mcc_in, sizeof(c_mcc_in));
+    get_kv(cmd, "c_mnc", c_mnc_in, sizeof(c_mnc_in));
+    get_kv(cmd, "c_iso", c_iso_in, sizeof(c_iso_in));
+    get_kv(cmd, "pack", pack_in, sizeof(pack_in));
+    get_kv(cmd, "pack3", pack3_in, sizeof(pack3_in));
+    get_kv(cmd, "pack4", pack4_in, sizeof(pack4_in));
+    get_kv(cmd, "pack5", pack5_in, sizeof(pack5_in));
+    get_kv(cmd, "pack6", pack6_in, sizeof(pack6_in));
+    get_kv(cmd, "real_model", real_model_in, sizeof(real_model_in));
+    get_kv(cmd, "real_inter", real_inter_in, sizeof(real_inter_in));
+    get_kv(cmd, "real_vercode", real_vercode_in, sizeof(real_vercode_in));
+
+    if (apps[0] == '\0') {
+        read_managed_apps_csv(apps, sizeof(apps), NULL, 0);
+    }
+    if (apps[0] == '\0') {
+        strcpy(apps, "com.zhiliaoapp.musically#001,com.zhiliaoapp.musically#002,com.zhiliaoapp.musically#003,com.zhiliaoapp.musically#004,com.zhiliaoapp.musically#005");
+    }
+
+    // Load Master Plist (or bundled template) up front to preserve existing Device Pack / Tokens / Settings
+    const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
+    const char *app_dir = get_delinfo_bundle_dir();
+    char tpl_plist[1024] = {0};
+    snprintf(tpl_plist, sizeof(tpl_plist), "%s/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", app_dir);
+
+    if (!init_foundation_objc()) {
+        snprintf(out_json, out_sz, "{\"status\":\"error\",\"message\":\"Foundation/ObjC unavailable\"}");
+        return -1;
+    }
+    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+    fg_id dict = load_or_create_mutable_plist(master_plist, tpl_plist);
+    if (!dict) {
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+        snprintf(out_json, out_sz, "{\"status\":\"error\",\"message\":\"Cannot initialize configuration dictionary\"}");
+        return -1;
+    }
+
+    // 2. Live IP Check directly on iPhone (over current VPN/Wi-Fi)
+    int ip_ok = 0;
+    if (opt_check_ip && ip[0] == '\0') {
+        char live_json[4096] = {0};
+        if (fetch_live_ip(live_json, sizeof(live_json)) == 0) {
+            parse_json_str(live_json, "query", ip, sizeof(ip));
+            parse_json_str(live_json, "country", country, sizeof(country));
+            parse_json_str(live_json, "countryCode", country_code, sizeof(country_code));
+            parse_json_str(live_json, "regionName", region_name, sizeof(region_name));
+            parse_json_str(live_json, "city", city, sizeof(city));
+            parse_json_str(live_json, "timezone", tz, sizeof(tz));
+            parse_json_num(live_json, "offset", tz_off_str, sizeof(tz_off_str));
+            parse_json_num(live_json, "lat", lat, sizeof(lat));
+            parse_json_num(live_json, "lon", lon, sizeof(lon));
+            if (ip[0] != '\0' && strcmp(ip, "127.0.0.1") != 0) ip_ok = 1;
+        }
+        if (!ip_ok) {
+            if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+            snprintf(out_json, out_sz, "{\"status\":\"error\",\"message\":\"Khong the lay IP tu VPN/mang tren iPhone. Vui long kiem tra ket noi mang/VPN va thu lai!\"}");
+            return -1;
+        }
+    }
+
+    if (ip[0] == '\0') strcpy(ip, "127.0.0.1");
+    if (country[0] == '\0') strcpy(country, "United States");
+    if (country_code[0] == '\0') strcpy(country_code, "US");
+    for (int i = 0; country_code[i]; i++) country_code[i] = (char)toupper((unsigned char)country_code[i]);
+    if (tz[0] == '\0') strcpy(tz, "America/New_York");
+    long long tz_offset = tz_off_str[0] ? atoll(tz_off_str) : -18000LL;
+    if (lat[0] == '\0') strcpy(lat, "33.7489");
+    if (lon[0] == '\0') strcpy(lon, "-84.3879");
+
+    // Read current realModel from dict if not in cmd
+    char cur_real_model[32] = {0}, cur_real_inter[32] = {0}, cur_real_vcode[32] = {0}, cur_real_tzid[64] = {0};
+    nsdict_get_cstr(dict, "realModel", cur_real_model, sizeof(cur_real_model));
+    nsdict_get_cstr(dict, "realInterModel", cur_real_inter, sizeof(cur_real_inter));
+    nsdict_get_cstr(dict, "realVersionCode", cur_real_vcode, sizeof(cur_real_vcode));
+    nsdict_get_cstr(dict, "realTimeZoneID", cur_real_tzid, sizeof(cur_real_tzid));
+
+    const char *eff_real_model = real_model_in[0] ? real_model_in : (cur_real_model[0] ? cur_real_model : "iPhone12,8");
+    const char *eff_real_inter = real_inter_in[0] ? real_inter_in : (cur_real_inter[0] ? cur_real_inter : "D79AP");
+    const char *eff_real_vcode = real_vercode_in[0] ? real_vercode_in : (cur_real_vcode[0] ? cur_real_vcode : "20A362");
+
+    // 3. Randomize Hardware Model within [from_model..to_model]
+    int idx_from = 0;
+    int idx_to = g_models_count - 1;
+    if (from_model[0]) {
+        int exact_f = -1, sub_f = -1;
+        for (int i = 0; i < g_models_count; i++) {
+            if (strcasecmp(g_models[i].sale_name, from_model) == 0) { exact_f = i; break; }
+            if (sub_f < 0 && strcasestr(g_models[i].sale_name, from_model)) sub_f = i;
+        }
+        if (exact_f >= 0) idx_from = exact_f;
+        else if (sub_f >= 0) idx_from = sub_f;
+    }
+    if (to_model[0]) {
+        int exact_t = -1, sub_t = -1;
+        for (int i = 0; i < g_models_count; i++) {
+            if (strcasecmp(g_models[i].sale_name, to_model) == 0) { exact_t = i; break; }
+            if (strcasestr(g_models[i].sale_name, to_model)) sub_t = i;
+        }
+        if (exact_t >= 0) idx_to = exact_t;
+        else if (sub_t >= 0) idx_to = sub_t;
+    }
+    if (idx_from > idx_to) { idx_from = 0; idx_to = g_models_count - 1; }
+
+    const DeviceModel *selected_model = NULL;
+    if (opt_model) {
+        int span = (idx_to - idx_from) + 1;
+        selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
+    } else {
+        for (int i = 0; i < g_models_count; i++) {
+            if (strcmp(g_models[i].model, eff_real_model) == 0) { selected_model = &g_models[i]; break; }
+        }
+        if (!selected_model) selected_model = &g_models[0];
+    }
+
+    // 4. Randomize iOS Version within [from_ver..to_ver] & compatible with selected_model->min_ios_code
+    int vcode_min = from_ver[0] ? parse_ver_code(from_ver) : 0;
+    int vcode_max = to_ver[0] ? parse_ver_code(to_ver) : 999999;
+    const IOSVersion *ver_candidates[64];
+    int ver_cand_count = 0;
+    int v_range_min_pos = g_versions[0].pos;
+    int v_range_max_pos = g_versions[g_versions_count - 1].pos;
+    int found_vr = 0;
+    for (int i = 0; i < g_versions_count; i++) {
+        if (g_versions[i].ver_code >= vcode_min && g_versions[i].ver_code <= vcode_max) {
+            if (!found_vr) { v_range_min_pos = g_versions[i].pos; found_vr = 1; }
+            v_range_max_pos = g_versions[i].pos;
+            if (g_versions[i].ver_code >= selected_model->min_ios_code) {
+                ver_candidates[ver_cand_count++] = &g_versions[i];
+            }
+        }
+    }
+
+    const IOSVersion *selected_ver = NULL;
+    if (opt_ver) {
+        if (ver_cand_count > 0) {
+            selected_ver = ver_candidates[hw_rand_u32((uint32_t)ver_cand_count)];
+        } else {
+            // Fallback: pick highest versions >= min_ios_code so iPhone 15/16 never gets iOS 16
+            for (int i = g_versions_count - 1; i >= 0; i--) {
+                if (g_versions[i].ver_code >= selected_model->min_ios_code) {
+                    ver_candidates[ver_cand_count++] = &g_versions[i];
+                    if (ver_cand_count >= 6) break;
+                }
+            }
+            selected_ver = (ver_cand_count > 0)
+                ? ver_candidates[hw_rand_u32((uint32_t)ver_cand_count)]
+                : &g_versions[g_versions_count - 1];
+        }
+    } else {
+        for (int i = 0; i < g_versions_count; i++) {
+            if (strcmp(g_versions[i].code, eff_real_vcode) == 0) { selected_ver = &g_versions[i]; break; }
+        }
+        if (!selected_ver) selected_ver = &g_versions[3]; // 16.0
+    }
+
+    // 5. Screen Size (Preserve real screen when opt_screen == 0 matching XoaInfo.app!)
+    const char *screen_w = opt_screen ? selected_model->screen_w : "375";
+    const char *screen_h = opt_screen ? selected_model->screen_h : "667";
+    const char *screen_scale = opt_screen ? selected_model->scale : "2";
+
+    // 6. Carrier Selection (Real Mobile Carrier Matching Country Code - Never VPN ISP!)
+    char carrier_name[64], carrier_mcc[16], carrier_mnc[16], carrier_iso[16], carrier_tech[64];
+    if (opt_carrier) {
+        if (!opt_rand_carr && c_name_in[0]) {
+            snprintf(carrier_name, sizeof(carrier_name), "%s", c_name_in);
+            snprintf(carrier_mcc, sizeof(carrier_mcc), "%s", c_mcc_in[0] ? c_mcc_in : "312");
+            snprintf(carrier_mnc, sizeof(carrier_mnc), "%s", c_mnc_in[0] ? c_mnc_in : "260");
+            snprintf(carrier_iso, sizeof(carrier_iso), "%s", c_iso_in[0] ? c_iso_in : "us");
+            strcpy(carrier_tech, "CTRadioAccessTechnologyLTE");
+        } else {
+            const CarrierSpec *cs = pick_random_carrier_for_country(country_code);
+            snprintf(carrier_name, sizeof(carrier_name), "%s", cs->name);
+            snprintf(carrier_mcc, sizeof(carrier_mcc), "%s", cs->mcc);
+            snprintf(carrier_mnc, sizeof(carrier_mnc), "%s", cs->mnc);
+            snprintf(carrier_iso, sizeof(carrier_iso), "%s", cs->iso_lower);
+            snprintf(carrier_tech, sizeof(carrier_tech), "%s", cs->tech);
+        }
+    } else {
+        strcpy(carrier_name, "Viettel");
+        strcpy(carrier_mcc, "452");
+        strcpy(carrier_mnc, "04");
+        strcpy(carrier_iso, "vn");
+        strcpy(carrier_tech, "CTRadioAccessTechnologyLTE");
+    }
+
+    // 7. GPS Location (Random jitter inside radius around live IP lat/lon, or manual coords)
+    double final_lat = atof(lat);
+    double final_lon = atof(lon);
+    double radius_km = radius_str[0] ? atof(radius_str) : 100.0;
+    if (radius_km <= 0.0) radius_km = 100.0;
+    if (opt_loc) {
+        if (opt_rand_gps) {
+            double max_deg = (radius_km / 111.0) * 0.4;
+            if (max_deg > 0.08) max_deg = 0.08;
+            double r1 = ((double)hw_rand_u32(20001) / 10000.0) - 1.0; // [-1, 1]
+            double r2 = ((double)hw_rand_u32(20001) / 10000.0) - 1.0;
+            final_lat += r1 * max_deg;
+            final_lon += r2 * max_deg;
+        } else if (man_lat[0] && man_lon[0]) {
+            final_lat = atof(man_lat);
+            final_lon = atof(man_lon);
+        }
+    }
+    if (!opt_tz) {
+        if (cur_real_tzid[0]) snprintf(tz, sizeof(tz), "%s", cur_real_tzid);
+        else strcpy(tz, "Asia/Ho_Chi_Minh");
+        tz_offset = 25200LL;
+    }
+
+    // 8. Randomize Device Identifiers, Network & Hardware Strings
+    char serial[32], imei_spaced[32], imei_raw15[32], imei2_raw15[32];
+    char udid[48], proid_hex[48], ecid_hex[32];
+    char wifimac[32], bluemac[32], iomac[32], bssid[32], ssid[96];
+    char idfa[48], idfv[48], plat_uuid[48], sess_id[48], sess_uuid[48], dev_name[64];
+
+    if (opt_serial) {
+        if (!opt_serial_rand && custom_serial[0]) {
+            snprintf(serial, sizeof(serial), "%s", custom_serial);
+        } else {
+            generate_apple_serial_10(serial);
+        }
+    } else {
+        if (!nsdict_get_cstr(dict, "realSerial", serial, sizeof(serial))) {
+            strcpy(serial, "F17XJ0ABCDEF");
+        }
+    }
+
+    generate_formatted_imei(selected_model->tac, imei_spaced, imei_raw15);
+    generate_formatted_imei(selected_model->tac, NULL, imei2_raw15);
+    generate_hex_lower(udid, 40);
+    generate_hex_lower(proid_hex, 40);
+
+    uint64_t ecid_num = (0x1000000000000ULL | ((uint64_t)arc4random() << 20) | (uint64_t)(arc4random() & 0xFFFFF));
+    snprintf(ecid_hex, sizeof(ecid_hex), "%014llX", (unsigned long long)ecid_num);
+
+    generate_apple_mac_triplet(wifimac, bluemac, iomac);
+    snprintf(bssid, sizeof(bssid), "50:%02x:%02x:%02x:17:a8",
+        10 + (unsigned int)hw_rand_u32(89),
+        10 + (unsigned int)hw_rand_u32(89),
+        10 + (unsigned int)hw_rand_u32(89));
+    snprintf(ssid, sizeof(ssid), "%s %snet",
+        g_first_names[hw_rand_u32((uint32_t)g_first_names_count)],
+        g_first_names[hw_rand_u32((uint32_t)g_first_names_count)]);
+
+    if (opt_name) {
+        snprintf(dev_name, sizeof(dev_name), "%s's iPhone",
+            g_first_names[hw_rand_u32((uint32_t)g_first_names_count)]);
+    } else {
+        strcpy(dev_name, "iPhone");
+    }
+
+    generate_uuid_upper(idfa);
+    generate_uuid_upper(idfv);
+    generate_uuid_upper(plat_uuid);
+    generate_uuid_upper(sess_id);
+    generate_uuid_upper(sess_uuid);
+
+    // Random LAN subnet (Class A / B / C matching XoaInfo)
+    int lan_class = (int)hw_rand_u32(3);
+    char lan_ip[32], lan_mask[32], lan_gw[32], ipv6[64], ipawdv6[64];
+    if (lan_class == 0) {
+        strcpy(lan_mask, "255.0.0.0");
+        unsigned int b2 = 10 + hw_rand_u32(230);
+        snprintf(lan_ip, sizeof(lan_ip), "10.%u.%u.%u", b2, 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
+        snprintf(lan_gw, sizeof(lan_gw), "10.%u.%u.%u", 10 + hw_rand_u32(230), 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
+    } else if (lan_class == 1) {
+        strcpy(lan_mask, "255.240.0.0");
+        unsigned int b2 = 16 + hw_rand_u32(16);
+        snprintf(lan_ip, sizeof(lan_ip), "172.%u.%u.%u", b2, 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
+        snprintf(lan_gw, sizeof(lan_gw), "172.%u.%u.%u", 16 + hw_rand_u32(16), 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
+    } else {
+        strcpy(lan_mask, "255.255.0.0");
+        unsigned int b2 = 1 + hw_rand_u32(250);
+        snprintf(lan_ip, sizeof(lan_ip), "192.168.%u.%u", b2, 1 + hw_rand_u32(250));
+        snprintf(lan_gw, sizeof(lan_gw), "192.168.%u.%u", 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
+    }
+    snprintf(ipv6, sizeof(ipv6), "fe80::%04x:%04x:%04x:%04x",
+        (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF),
+        (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF));
+    snprintf(ipawdv6, sizeof(ipawdv6), "fe80::%04x:%04x:%04x:%04x",
+        (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF),
+        (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF));
+
+    // User-Agent & Darwin String matching exact Apple syntax (underscores in OS version)
+    char ver_underscore[32];
+    snprintf(ver_underscore, sizeof(ver_underscore), "%s", selected_ver->ver);
+    for (int i = 0; ver_underscore[i]; i++) if (ver_underscore[i] == '.') ver_underscore[i] = '_';
+    const char *d_num = (strncmp(selected_ver->darwin, "Darwin/", 7) == 0) ? (selected_ver->darwin + 7) : selected_ver->darwin;
+
+    char user_agent[320], darwin_str[256];
+    snprintf(user_agent, sizeof(user_agent),
+        "Mozilla/5.0 (iPhone; CPU iPhone OS %s like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s Mobile/15E148 Safari/604.1",
+        ver_underscore, selected_ver->ver);
+    snprintf(darwin_str, sizeof(darwin_str),
+        "Darwin Kernel Version %s: Thu Jun  8 17:15:05 PDT 2023; root:xnu-8796.122.5~1/RELEASE_ARM64_", d_num);
+
+    time_t now_t = time(NULL);
+    long long boot_time = (long long)now_t - (long long)(50000 + hw_rand_u32(250000));
+    double battery_lvl = (double)(15 + hw_rand_u32(81)) / 100.0;
+
+    // 9. MERGE ALL KEYS INTO EXISTING NSMUTABLEDICTIONARY (PRESERVING ALL ~135 BASE XOAINFO KEYS!)
+    nsdict_set_str(dict, "fakeModel", selected_model->model);
+    nsdict_set_str(dict, "fakeSaleName", selected_model->sale_name);
+    nsdict_set_str(dict, "fakeInterModel", selected_model->inter_model);
+    nsdict_set_ll(dict,  "fakeModelPos", (long long)selected_model->pos);
+    nsdict_set_str(dict, "fakeCPUPlatform", selected_model->chip);
+    nsdict_set_str(dict, "fakeCPUCores", selected_model->cores);
+    nsdict_set_str(dict, "fakeCPUType", "16777228");
+    nsdict_set_str(dict, "fakeCPUSubType", "2");
+    nsdict_set_str(dict, "fakeCPUl2", selected_model->cpul2);
+    nsdict_set_str(dict, "fakeCPUld", "64");
+    nsdict_set_str(dict, "fakeCPUli", "128");
+    nsdict_set_str(dict, "fakeMemorySize", selected_model->ram);
+    nsdict_set_str(dict, "fakeScreenWidth", screen_w);
+    nsdict_set_str(dict, "fakeScreenHeigh", screen_h);
+    nsdict_set_str(dict, "fakeScreenScale", screen_scale);
+
+    nsdict_set_str(dict, "fakeVersion", selected_ver->ver);
+    nsdict_set_str(dict, "fakeVersionCode", selected_ver->code);
+    nsdict_set_ll(dict,  "fakeVersionPos", (long long)selected_ver->pos);
+    nsdict_set_str(dict, "fakeDarwin", selected_ver->darwin);
+    nsdict_set_str(dict, "fakeDarwinStr", darwin_str);
+    nsdict_set_str(dict, "fakeCFNetwork", selected_ver->cfnet);
+    nsdict_set_str(dict, "fakeAppleWebKit", "605.1.15");
+    nsdict_set_str(dict, "fakeUserAgent", user_agent);
+
+    nsdict_set_str(dict, "fakeSerial", serial);
+    nsdict_set_str(dict, "fakeIMEI", imei_spaced);
+    nsdict_set_str(dict, "fakeIMEI2", imei2_raw15);
+    nsdict_set_str(dict, "fakeMEID", "");
+    nsdict_set_str(dict, "fakeUDID", udid);
+    nsdict_set_str(dict, "fakePROIDHEX", proid_hex);
+    nsdict_set_str(dict, "fakeECIDHEX", ecid_hex);
+    nsdict_set_ll(dict,  "fakeECID", (long long)ecid_num);
+    nsdict_set_str(dict, "fakeWifiMac", wifimac);
+    nsdict_set_str(dict, "fakeBlueMac", bluemac);
+    nsdict_set_str(dict, "fakeIOMACADD", iomac);
+    nsdict_set_str(dict, "fakeBSSID", bssid);
+    nsdict_set_str(dict, "fakeSSID", ssid);
+    nsdict_set_str(dict, "fakeIPv4", lan_ip);
+    nsdict_set_str(dict, "fakeIPv4Mask", lan_mask);
+    nsdict_set_str(dict, "fakeIPgw", lan_gw);
+    nsdict_set_str(dict, "fakeIPv6", ipv6);
+    nsdict_set_str(dict, "fakeIPawdv6", ipawdv6);
+    nsdict_set_ll(dict,  "fakeLANClass", (long long)lan_class);
+    nsdict_set_str(dict, "RePlaceIdfa", "{idfa}");
+    nsdict_set_str(dict, "fakePlatFormUUID", plat_uuid);
+    nsdict_set_str(dict, "fakeSession", sess_id);
+    nsdict_set_str(dict, "fakeName", dev_name);
+    nsdict_set_ll(dict,  "fakeBootTimeInterval", boot_time);
+    nsdict_set_double(dict, "fakeBatteryLevel", battery_lvl);
+    nsdict_set_ll(dict,  "fakeBatteryState", 1);
+
+    nsdict_set_str(dict, "IPReset", ip);
+    nsdict_set_str(dict, "fakeTimeZoneID", tz);
+    nsdict_set_ll(dict,  "fakeTimeZone", tz_offset);
+    nsdict_set_str(dict, "fakeCarrier", carrier_name);
+    nsdict_set_str(dict, "fakeCarrierCountry", carrier_mcc);
+    nsdict_set_str(dict, "fakeCarrierNetwork", carrier_mnc);
+    nsdict_set_str(dict, "fakeCarrierISO", carrier_iso);
+    nsdict_set_str(dict, "fakeCarrierAccTech", carrier_tech);
+    if (opt_loc) {
+        nsdict_set_double(dict, "fakeipLat", final_lat);
+        nsdict_set_double(dict, "fakeipLong", final_lon);
+    } else {
+        nsdict_set_str(dict, "fakeipLat", "");
+        nsdict_set_str(dict, "fakeipLong", "");
+    }
+
+    // Option switches reflecting GUI settings (exact 126-key XoaInfo.app schema)
+    nsdict_set_ll(dict,  "FromModel", (long long)g_models[idx_from].pos);
+    nsdict_set_ll(dict,  "ToModel", (long long)g_models[idx_to].pos);
+    nsdict_set_ll(dict,  "FromVersion", (long long)v_range_min_pos);
+    nsdict_set_ll(dict,  "ToVersion", (long long)v_range_max_pos);
+
+    nsdict_set_str(dict, "optionOnOffAllow", "YES");
+    nsdict_set_str(dict, "optionTrollFake", opt_troll ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeModel", opt_model ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeVersion", opt_ver ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeName", opt_name ? "YES" : "NO");
+    nsdict_set_str(dict, "optionCheckIP", opt_check_ip ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeLocation", opt_loc ? "YES" : "NO");
+    nsdict_set_str(dict, "optionRandomLocation", (opt_loc && opt_rand_gps) ? "YES" : "NO");
+    nsdict_set_str(dict, "optionRandomRadius", radius_str[0] ? radius_str : "100");
+    nsdict_set_str(dict, "optionFakeTimeZone", opt_tz ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeLocale", opt_locale ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeLanguage", opt_lang ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeCarrier", opt_carrier ? "YES" : "NO");
+    nsdict_set_str(dict, "optionRandomCarrier", (opt_carrier && opt_rand_carr) ? "YES" : "NO");
+    nsdict_set_str(dict, "optionSerial", opt_serial ? "YES" : "NO");
+    nsdict_set_str(dict, "optionSerialRandom", (opt_serial && opt_serial_rand) ? "YES" : "NO");
+    nsdict_set_str(dict, "optionSerialSystem", (opt_serial && opt_serial_sys) ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeECID", "YES");
+
+    if (g_fg_objc.selRemKey) {
+        const char *obsolete_keys[10] = {
+            "fakeIDFA", "fakeIDFV", "fakePlatformUUID", "fakeSessionUUID",
+            "fakeipCountry", "fakeipCountryCode", "optionFakeModelPos",
+            "optionFakeScreenSize", "optionFakeFullScreen", "optionFakeMotion"
+        };
+        for (int ok_i = 0; ok_i < 10; ok_i++) {
+            fg_id rk = fg_nsstr(obsolete_keys[ok_i]);
+            if (rk) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selRemKey, rk);
+        }
+    }
+
+    nsdict_set_str(dict, "optionBlockUDP", "YES");
+    nsdict_set_str(dict, "optionBlockWebRTC", "YES");
+    nsdict_set_str(dict, "optionBlockWebGL", "YES");
+    nsdict_set_str(dict, "optionDeleteAppReceipt", "YES");
+    nsdict_set_str(dict, "optionKillallAppReset", "YES");
+    nsdict_set_str(dict, "optionTatPushNoti", "YES");
+    nsdict_set_str(dict, "optionResetApps", "YES");
+    nsdict_set_str(dict, "optionResetAppOnly", "YES");
+    nsdict_set_str(dict, "optionResetSys", "YES");
+    nsdict_set_str(dict, "optionVPNProxy", "YES");
+    nsdict_set_bool(dict, "optionOnVPN", 1);
+    nsdict_set_str(dict, "memoryC", "YES");
+
+    // Device Tokens & Real Hardware Preservation
+    if (pack_in[0] && pack6_in[0]) {
+        nsdict_set_str(dict, "Packaged", pack_in);
+        if (pack3_in[0]) nsdict_set_str(dict, "Packaged3", pack3_in);
+        if (pack4_in[0]) nsdict_set_str(dict, "Packaged4", pack4_in);
+        if (pack5_in[0]) nsdict_set_str(dict, "Packaged5", pack5_in);
+        nsdict_set_str(dict, "Packaged6", pack6_in);
+    } else {
+        char existing_p1[64] = {0}, existing_p6[512] = {0};
+        nsdict_get_cstr(dict, "Packaged", existing_p1, sizeof(existing_p1));
+        nsdict_get_cstr(dict, "Packaged6", existing_p6, sizeof(existing_p6));
+        if (!existing_p1[0] || !existing_p6[0]) {
+            nsdict_set_str(dict, "Packaged", "1937795490");
+            nsdict_set_str(dict, "Packaged3", "29369557371");
+            nsdict_set_str(dict, "Packaged4", "6294245037846");
+            nsdict_set_str(dict, "Packaged5", "27944509624937");
+            nsdict_set_str(dict, "Packaged6", "AwFvrbSWzoDQvUz/OY9ZD6r2h540fYqGLLloh/2Ygmov6txV/ru6wSAf2Qwm+j636CQlm11xEB5ybWqvALCljnnBHPZ0wOg8bdK+P4g1saqRX3rj8MxRG//emMwuzybR18TY5Grq7aYYM+NLEe28oGL4VREDmMDczhGoBHwFGpJtOEif7phlM70UQDiI5OySxvUU26ng78Bh3+rTpVi4Jkm01cciJa/wzNybhMDCpbgsxrhPs+j6DOXoPWPzlezIdWI=");
+        }
+    }
+    nsdict_set_str(dict, "realModel", eff_real_model);
+    nsdict_set_str(dict, "realInterModel", eff_real_inter);
+    nsdict_set_str(dict, "realVersionCode", eff_real_vcode);
+    {
+        char cur_pw[64] = {0}, cur_rd[64] = {0}, cur_ka[64] = {0}, cur_ofd[32] = {0};
+        if (!nsdict_get_cstr(dict, "Password", cur_pw, sizeof(cur_pw))) nsdict_set_str(dict, "Password", "dunganh1301");
+        if (!nsdict_get_cstr(dict, "realDarwin", cur_rd, sizeof(cur_rd))) nsdict_set_str(dict, "realDarwin", "Darwin/22.0.0");
+        if (!nsdict_get_cstr(dict, "KeepAlive", cur_ka, sizeof(cur_ka))) nsdict_set_str(dict, "KeepAlive", "1523");
+        if (!nsdict_get_cstr(dict, "OptionfilterDate", cur_ofd, sizeof(cur_ofd))) nsdict_set_str(dict, "OptionfilterDate", "NO");
+    }
+
+    // Clear stale RRS note linkage matching XoaInfo.app Reset behavior
+    nsdict_remove_key(dict, "LastRestoreRRS");
+    nsdict_set_str(dict, "GhiChu", "");
+
+    // Set ListAppReset and ListIgnoreApps (DO NOT overwrite ListAppRetention!)
+    fg_id r_arr = nsarray_from_csv(apps);
+    if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
+    fg_id ig_dict = build_ignore_apps_dict(apps);
+    if (ig_dict) nsdict_set_obj(dict, "ListIgnoreApps", ig_dict);
+
+    // 10. Save Master Binary Plist & Deploy Helper Files to /private/var/mobile/Library/Preferences
+    ensure_dir_exists("/private/var/mobile/Library/Preferences");
+    save_nsdict_as_binary_plist(dict, master_plist);
+
+    if (app_dir && app_dir[0]) {
+        const char *aux[3] = {"paths-deny", "AppsCrash.plist", "RemoteClasses.plist"};
+        for (int k = 0; k < 3; k++) {
+            char src_f[1024], dst_f[1024];
+            snprintf(src_f, sizeof(src_f), "%s/XoainfoConfig/%s", app_dir, aux[k]);
+            snprintf(dst_f, sizeof(dst_f), "/private/var/mobile/Library/Preferences/%s", aux[k]);
+            if (access(src_f, R_OK) == 0) copy_binary_file_501(src_f, dst_f, 0644);
+        }
+    }
+
+    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+
+    // 11. Sync System Locale on iOS if enabled
+    if (opt_locale) {
+        sync_global_preferences_ios(country_code);
+    }
+
+    // 12. Deploy EXACT 4-file XoainfoConfig Bundle ONLY to Selected Apps + Cleanup Stale XoainfoConfig/FakeInfoConfig
+    char ret_apps_csv[4096] = {0};
+    read_managed_apps_csv(NULL, 0, ret_apps_csv, sizeof(ret_apps_csv));
+
+    DIR *d = opendir("/private/var/mobile/Containers/Data/Application");
+    if (d) {
+        struct dirent *dir;
+        while ((dir = readdir(d)) != NULL) {
+            if (dir->d_name[0] == '.') continue;
+            char container_p[512];
+            snprintf(container_p, sizeof(container_p), "/private/var/mobile/Containers/Data/Application/%s", dir->d_name);
+
+            char bid[256] = {0};
+            get_container_bundle_id(container_p, bid, sizeof(bid));
+
+            char cfg_dir1[512];
+            snprintf(cfg_dir1, sizeof(cfg_dir1), "%s/Documents/XoainfoConfig", container_p);
+
+            int should_write = 0;
+            if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid))) {
+                should_write = 1;
+            }
+
+            if (should_write) {
+                deploy_xoainfo_4files_to_container(container_p, app_dir);
+            } else {
+                if (access(cfg_dir1, F_OK) == 0) {
+                    fg_remove_dir_recursive(cfg_dir1);
+                }
+                char pref_p1[1024];
+                snprintf(pref_p1, sizeof(pref_p1), "%s/Library/Preferences/com.ienthach.XoaInfoConfig.plist", container_p);
+                unlink(pref_p1);
+                cleanup_legacy_fakeinfo_dir(container_p);
+            }
+        }
+        closedir(d);
+    }
+
+    // 13. Flush cfprefsd and Broadcast Darwin Reload
+    post_xoainfo_reload_notifications();
+
+    // 14. Build Rich JSON Result for Pure View Display on Tool PC
+    char j_name[96], j_city[96], j_reg[96], j_carr[96];
+    json_sanitize_str(dev_name, j_name, sizeof(j_name));
+    json_sanitize_str(city, j_city, sizeof(j_city));
+    json_sanitize_str(region_name, j_reg, sizeof(j_reg));
+    json_sanitize_str(carrier_name, j_carr, sizeof(j_carr));
+
+    snprintf(out_json, out_sz,
+        "{\"status\":\"success\","
+        "\"fakeModel\":\"%s\","
+        "\"fakeSaleName\":\"%s\","
+        "\"fakeVersion\":\"%s\","
+        "\"fakeVersionCode\":\"%s\","
+        "\"fakeDarwin\":\"%s\","
+        "\"fakeName\":\"%s\","
+        "\"fakeSerial\":\"%s\","
+        "\"fakeIMEI\":\"%s\","
+        "\"fakeUDID\":\"%s\","
+        "\"fakeECIDHEX\":\"%s\","
+        "\"fakeWifiMac\":\"%s\","
+        "\"fakeSessionUUID\":\"%s\","
+        "\"IPReset\":\"%s\","
+        "\"fakeipCountry\":\"%s\","
+        "\"fakeipCountryCode\":\"%s\","
+        "\"regionName\":\"%s\","
+        "\"city\":\"%s\","
+        "\"fakeTimeZoneID\":\"%s\","
+        "\"fakeTimeZone\":%lld,"
+        "\"fakeCarrier\":\"%s\","
+        "\"fakeipLat\":\"%.6f\","
+        "\"fakeipLong\":\"%.6f\"}",
+        selected_model->model, selected_model->sale_name,
+        selected_ver->ver, selected_ver->code, selected_ver->darwin,
+        j_name, serial, imei_spaced, udid, ecid_hex, wifimac, sess_uuid,
+        ip, country, country_code, j_reg, j_city, tz, tz_offset, j_carr, final_lat, final_lon);
+
+    return 0;
+}
+
+#endif // FAKE_GENERATOR_H

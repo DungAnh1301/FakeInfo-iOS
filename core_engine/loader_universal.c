@@ -1,0 +1,1568 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <dlfcn.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <errno.h>
+#include <mach-o/dyld.h>
+#include <libgen.h>
+#include <copyfile.h>
+
+#include <stdint.h>
+#include <signal.h>
+#include <dirent.h>
+#include <sys/stat.h>
+
+static int kill_process_by_name(const char *proc_name);
+#include "fake_generator.h"
+
+typedef void sqlite3;
+
+static int kill_process_by_name(const char *proc_name) {
+    void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_NOW);
+    if (lp) {
+        int (*p_proc_listpids)(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize) = (int (*)(uint32_t, uint32_t, void*, int))dlsym(lp, "proc_listpids");
+        int (*p_proc_name)(int pid, void *buffer, uint32_t buffersize) = (int (*)(int, void*, uint32_t))dlsym(lp, "proc_name");
+        if (p_proc_listpids && p_proc_name) {
+            pid_t pids[2048];
+            int bytes = p_proc_listpids(1, 0, pids, sizeof(pids));
+            if (bytes > 0) {
+                int n = bytes / sizeof(pid_t);
+                int killed = 0;
+                for (int i = 0; i < n; i++) {
+                    if (pids[i] <= 1) continue;
+                    char name[256] = {0};
+                    if (p_proc_name(pids[i], name, sizeof(name)) > 0) {
+                        if (strstr(name, proc_name) != NULL) {
+                            kill(pids[i], SIGKILL);
+                            killed++;
+                        }
+                    }
+                }
+                dlclose(lp);
+                return killed;
+            }
+        }
+        dlclose(lp);
+    }
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "killall -9 %s >/dev/null 2>&1", proc_name);
+    return system(cmd);
+}
+
+extern int SecItemDelete(fg_id query);
+extern int SecItemCopyMatching(fg_id query, fg_id *result);
+extern int SecItemAdd(fg_id attributes, fg_id *result);
+extern fg_id kSecClass;
+extern fg_id kSecClassGenericPassword;
+extern fg_id kSecAttrAccessGroup;
+extern fg_id kSecMatchLimit;
+extern fg_id kSecMatchLimitAll;
+extern fg_id kSecReturnAttributes;
+extern fg_id kSecReturnPersistentRef;
+extern fg_id kSecValuePersistentRef;
+extern fg_id kSecUseAuthenticationUI;
+extern fg_id kSecUseAuthenticationUISkip;
+extern fg_id kCFBooleanTrue;
+extern fg_id CFDictionaryCreateMutable(fg_id allocator, long capacity, const void *keyCallBacks, const void *valueCallBacks);
+extern void CFDictionarySetValue(fg_id theDict, const void *key, const void *value);
+extern long CFArrayGetCount(fg_id theArray);
+extern fg_id CFArrayGetValueAtIndex(fg_id theArray, long idx);
+extern long CFDictionaryGetCount(fg_id theDict);
+extern unsigned long CFGetTypeID(fg_id cf);
+extern unsigned long CFDictionaryGetTypeID(void);
+extern fg_id CFErrorCreate(fg_id allocator, fg_id domain, long code, fg_id userInfo);
+extern fg_id kCFErrorDomainOSStatus;
+extern const char kCFTypeDictionaryKeyCallBacks;
+extern const char kCFTypeDictionaryValueCallBacks;
+extern int UIApplicationMain(int argc, char *argv[], fg_id principalClassName, fg_id delegateClassName);
+
+static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
+static int run_child_plain(const char *exe_path, char *const argv[], char *out_buf, size_t out_max);
+
+static int clean_apps_keychain_impl(const char *apps_input, char *out_buf, size_t max_len) {
+    char kc_path[1024];
+    snprintf(kc_path, sizeof(kc_path), "%s/DelInfoKC", g_app_dir);
+    if (access(kc_path, X_OK) == 0) {
+        char *args[] = {kc_path, "clean", (char *)(apps_input ? apps_input : ""), NULL};
+        out_buf[0] = '\0';
+        int rc = run_child_plain(kc_path, args, out_buf, max_len);
+        size_t len = strlen(out_buf);
+        while (len > 0 && (out_buf[len - 1] == '\n' || out_buf[len - 1] == '\r')) out_buf[--len] = '\0';
+        if (rc == 0 && out_buf[0] == '{') {
+            return 0;
+        }
+    }
+    snprintf(out_buf, max_len, "{\"status\":\"error\",\"uid\":%d,\"euid\":%d,\"message\":\"DelInfoKC missing or failed\"}", (int)getuid(), (int)geteuid());
+    return -1;
+}
+
+int clean_apps_keychain(const char *apps_input, char *out_buf, size_t max_len) {
+    return clean_apps_keychain_impl(apps_input, out_buf, max_len);
+}
+
+static int repair_keychain_diag(char *out_buf, size_t max_len) {
+    char clean_res[512] = {0};
+    clean_apps_keychain("com.zhiliaoapp.musically,com.ss.iphone.ugc.Ame", clean_res, sizeof(clean_res));
+
+    const char *kc_files[3] = {
+        "/private/var/Keychains/keychain-2.db",
+        "/private/var/Keychains/keychain-2.db-wal",
+        "/private/var/Keychains/keychain-2.db-shm"
+    };
+    char perm_info[512] = {0};
+    int fixed_owners = 0;
+    for (int i = 0; i < 3; i++) {
+        struct stat st;
+        if (stat(kc_files[i], &st) == 0) {
+            char one[128];
+            snprintf(one, sizeof(one), "%s%d:%d(%o)", (i > 0 ? "," : ""), (int)st.st_uid, (int)st.st_gid, (unsigned int)(st.st_mode & 0777));
+            strncat(perm_info, one, sizeof(perm_info) - strlen(perm_info) - 1);
+            if (st.st_uid != 64 || st.st_gid != 64) {
+                if (chown(kc_files[i], 64, 64) == 0) fixed_owners++;
+            }
+        } else {
+            strncat(perm_info, (i > 0 ? ",missing" : "missing"), sizeof(perm_info) - strlen(perm_info) - 1);
+        }
+    }
+
+    char integrity[64] = "unknown";
+    int cnt_tq = -1, cnt_858 = -1, cnt_mj = -1;
+    void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
+    if (sq) {
+        int (*p_open_v2)(const char *, sqlite3 **, int, const char *) = dlsym(sq, "sqlite3_open_v2");
+        int (*p_prep)(sqlite3 *, const char *, int, void **, const char **) = dlsym(sq, "sqlite3_prepare_v2");
+        int (*p_step)(void *) = dlsym(sq, "sqlite3_step");
+        int (*p_col_int)(void *, int) = dlsym(sq, "sqlite3_column_int");
+        const unsigned char *(*p_col_txt)(void *, int) = dlsym(sq, "sqlite3_column_text");
+        int (*p_fin)(void *) = dlsym(sq, "sqlite3_finalize");
+        int (*p_close)(sqlite3 *) = dlsym(sq, "sqlite3_close");
+        if (p_open_v2 && p_prep && p_step && p_col_int && p_col_txt && p_fin && p_close) {
+            sqlite3 *db = NULL;
+            if (p_open_v2("/private/var/Keychains/keychain-2.db", &db, 1 /* SQLITE_OPEN_READONLY */, NULL) == 0 && db) {
+                void *st = NULL;
+                if (p_prep(db, "PRAGMA integrity_check;", -1, &st, NULL) == 0 && st) {
+                    if (p_step(st) == 100) {
+                        const unsigned char *t = p_col_txt(st, 0);
+                        if (t) { strncpy(integrity, (const char *)t, sizeof(integrity) - 1); integrity[sizeof(integrity) - 1] = '\0'; }
+                    }
+                    p_fin(st);
+                }
+                const char *qs[3] = {
+                    "SELECT count(*) FROM genp WHERE agrp LIKE '%TQ62GSZBBR%';",
+                    "SELECT count(*) FROM genp WHERE agrp LIKE '%858FPG75R9%';",
+                    "SELECT count(*) FROM genp WHERE agrp LIKE '%MJ797D8U6F%';"
+                };
+                int *outs[3] = {&cnt_tq, &cnt_858, &cnt_mj};
+                for (int q = 0; q < 3; q++) {
+                    st = NULL;
+                    if (p_prep(db, qs[q], -1, &st, NULL) == 0 && st) {
+                        if (p_step(st) == 100) *outs[q] = p_col_int(st, 0);
+                        p_fin(st);
+                    }
+                }
+                p_close(db);
+            }
+        }
+    }
+
+    snprintf(out_buf, max_len,
+             "{\"status\":\"success\",\"perms\":\"%s\",\"fixed_owners\":%d,\"integrity\":\"%s\",\"tq62\":%d,\"858fpg\":%d,\"mj797\":%d}",
+             perm_info, fixed_owners, integrity, cnt_tq, cnt_858, cnt_mj);
+    return 0;
+}
+
+int clean_tiktok_keychain(char *out_buf, size_t max_len) {
+    return clean_apps_keychain("", out_buf, max_len);
+}
+
+int restore_tiktok_keychain(const char *path, char *out_buf, size_t max_len) {
+    int uid = getuid();
+    int euid = geteuid();
+
+    const char *actual_path = path;
+    if (!actual_path || strlen(actual_path) == 0 || strcmp(actual_path, "default") == 0) {
+        if (access("/private/var/mobile/Media/restore.sql", F_OK) == 0) {
+            actual_path = "/private/var/mobile/Media/restore.sql";
+        } else if (access("/var/mobile/Media/restore.sql", F_OK) == 0) {
+            actual_path = "/var/mobile/Media/restore.sql";
+        } else if (access("/private/var/mobile/Documents/restore.sql", F_OK) == 0) {
+            actual_path = "/private/var/mobile/Documents/restore.sql";
+        }
+    }
+
+    FILE *f = fopen(actual_path, "rb");
+    if (!f) {
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"Cannot open restore file %s\",\"uid\":%d}", actual_path ? actual_path : "null", uid);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long fsize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    char *buf = malloc(fsize + 1);
+    if (!buf) {
+        fclose(f);
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"malloc failed\"}");
+        return -2;
+    }
+    fread(buf, 1, fsize, f);
+    buf[fsize] = '\0';
+    fclose(f);
+
+    void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
+    if (!sq) {
+        free(buf);
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"dlopen sqlite failed\"}");
+        return -3;
+    }
+
+    int (*p_sqlite3_open)(const char *filename, sqlite3 **ppDb) = dlsym(sq, "sqlite3_open");
+    int (*p_sqlite3_exec)(sqlite3*, const char *sql, int (*callback)(void*,int,char**,char**), void *, char **errmsg) = dlsym(sq, "sqlite3_exec");
+    int (*p_sqlite3_close)(sqlite3*) = dlsym(sq, "sqlite3_close");
+
+    if (!p_sqlite3_open || !p_sqlite3_exec || !p_sqlite3_close) {
+        free(buf);
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"dlsym sqlite failed\"}");
+        return -4;
+    }
+
+    sqlite3 *db = NULL;
+    int rc = p_sqlite3_open("/private/var/Keychains/keychain-2.db", &db);
+    if (rc != 0 || !db) {
+        free(buf);
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"sqlite open failed: %d\",\"uid\":%d}", rc, uid);
+        return -5;
+    }
+
+    char *errmsg = NULL;
+    rc = p_sqlite3_exec(db, buf, NULL, NULL, &errmsg);
+    p_sqlite3_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", NULL, NULL, NULL);
+    p_sqlite3_close(db);
+    free(buf);
+
+    kill_process_by_name("securityd");
+    usleep(50000);
+
+    if (rc == 0) {
+        snprintf(out_buf, max_len, "{\"status\":\"success\",\"restored\":true,\"uid\":%d,\"euid\":%d}", uid, euid);
+        return 0;
+    } else {
+        snprintf(out_buf, max_len, "{\"status\":\"error\",\"rc\":%d,\"errmsg\":\"%s\",\"uid\":%d}", rc, errmsg ? errmsg : "unknown", uid);
+        return -6;
+    }
+}
+
+static int remove_dir_contents_recursive(const char *path, const char *keep_name1, const char *keep_name2) {
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    struct dirent *de;
+    char subpath[1024];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        if (keep_name1 && strcmp(de->d_name, keep_name1) == 0) continue;
+        if (keep_name2 && strcmp(de->d_name, keep_name2) == 0) continue;
+        
+        snprintf(subpath, sizeof(subpath), "%s/%s", path, de->d_name);
+        struct stat st;
+        if (lstat(subpath, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                remove_dir_contents_recursive(subpath, NULL, NULL);
+                rmdir(subpath);
+            } else {
+                unlink(subpath);
+            }
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static int wipe_single_container(const char *container_path) {
+    if (!container_path || strlen(container_path) == 0 || access(container_path, F_OK) != 0) {
+        return -1;
+    }
+    char p[1024];
+
+    // 1. Clean Documents (keep ONLY XoainfoConfig, automatically removes legacy FakeInfoConfig)
+    snprintf(p, sizeof(p), "%s/Documents", container_path);
+    mkdir(p, 0755);
+    remove_dir_contents_recursive(p, "XoainfoConfig", NULL);
+    chown(p, 501, 501);
+
+    // 2. Clean Library (keep Preferences & Caches)
+    snprintf(p, sizeof(p), "%s/Library", container_path);
+    mkdir(p, 0755);
+    remove_dir_contents_recursive(p, "Preferences", "Caches");
+    chown(p, 501, 501);
+
+    // 2.1 Clean Preferences (keep com.ienthach.XoaInfoConfig.plist & AppsCrash.plist)
+    snprintf(p, sizeof(p), "%s/Library/Preferences", container_path);
+    mkdir(p, 0755);
+    remove_dir_contents_recursive(p, "com.ienthach.XoaInfoConfig.plist", "AppsCrash.plist");
+    chown(p, 501, 501);
+
+    // 2.2 Clean Caches (keep com.apple.dyld)
+    snprintf(p, sizeof(p), "%s/Library/Caches", container_path);
+    mkdir(p, 0755);
+    remove_dir_contents_recursive(p, "com.apple.dyld", NULL);
+    chown(p, 501, 501);
+
+    // 3. Clean tmp completely
+    snprintf(p, sizeof(p), "%s/tmp", container_path);
+    remove_dir_contents_recursive(p, NULL, NULL);
+    mkdir(p, 0755);
+    chown(p, 501, 501);
+
+    // 4. Clean SystemData (if any)
+    snprintf(p, sizeof(p), "%s/SystemData", container_path);
+    if (access(p, F_OK) == 0) {
+        remove_dir_contents_recursive(p, NULL, NULL);
+    }
+    return 0;
+}
+
+static void wipe_shared_app_group(const char *group_path) {
+    if (!group_path || !group_path[0] || access(group_path, F_OK) != 0) return;
+    // Keep container metadata plist at root of AppGroup, clean all app data inside
+    remove_dir_contents_recursive(group_path, ".com.apple.mobile_container_manager.metadata.plist", "Library");
+    char p[1024];
+    snprintf(p, sizeof(p), "%s/Library", group_path);
+    if (access(p, F_OK) == 0) {
+        remove_dir_contents_recursive(p, "Caches", "Preferences");
+        char sub[1024];
+        snprintf(sub, sizeof(sub), "%s/Library/Caches", group_path);
+        remove_dir_contents_recursive(sub, NULL, NULL);
+        snprintf(sub, sizeof(sub), "%s/Library/Preferences", group_path);
+        remove_dir_contents_recursive(sub, NULL, NULL);
+    }
+}
+
+static void wipe_safari_system_traces(void) {
+    kill_process_by_name("MobileSafari");
+    kill_process_by_name("com.apple.WebKit.WebContent");
+    kill_process_by_name("SafariViewService");
+    unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
+    unlink("/private/var/mobile/Library/Safari/History.db");
+    unlink("/private/var/mobile/Library/Safari/History.db-wal");
+    unlink("/private/var/mobile/Library/Safari/History.db-shm");
+    unlink("/private/var/mobile/Library/Safari/BrowserState.db");
+    unlink("/private/var/mobile/Library/Safari/BrowserState.db-wal");
+    unlink("/private/var/mobile/Library/Safari/BrowserState.db-shm");
+    remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.mobilesafari", NULL, NULL);
+}
+
+static int find_container_by_bundle_id(const char *bundle_id, char *out_container_path, size_t max_len) {
+    return resolve_ios_app_paths(bundle_id, NULL, 0, out_container_path, max_len, NULL, 0, NULL);
+}
+
+static int remove_app_fake_configs(const char *bundle_id) {
+    char container_p[512] = {0};
+    if (find_container_by_bundle_id(bundle_id, container_p, sizeof(container_p)) == 0 && container_p[0] != '\0') {
+        char p[1024];
+        snprintf(p, sizeof(p), "%s/Documents/XoainfoConfig", container_p);
+        remove_dir_contents_recursive(p, NULL, NULL);
+        rmdir(p);
+
+        cleanup_legacy_fakeinfo_dir(container_p);
+
+        snprintf(p, sizeof(p), "%s/Library/Preferences/com.ienthach.XoaInfoConfig.plist", container_p);
+        unlink(p);
+        snprintf(p, sizeof(p), "%s/Library/Preferences/com.ienthach.XoaInfo.plist", container_p);
+        unlink(p);
+        snprintf(p, sizeof(p), "%s/Library/Preferences/AppsCrash.plist", container_p);
+        unlink(p);
+        return 0;
+    }
+    return -1;
+}
+
+static void scan_all_injected_apps(char *out_json, size_t max_len) {
+    char json_buf[8192] = "{\"status\":\"success\",\"injected\":[";
+    int first = 1;
+
+    // 1. Scan Injectable App Bundles (/private/var/containers/Bundle/Application)
+    DIR *d = opendir("/private/var/containers/Bundle/Application");
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char app_dir_p[512];
+            snprintf(app_dir_p, sizeof(app_dir_p), "/private/var/containers/Bundle/Application/%s", de->d_name);
+            DIR *ad = opendir(app_dir_p);
+            if (ad) {
+                struct dirent *ade;
+                while ((ade = readdir(ad)) != NULL) {
+                    size_t nlen = strlen(ade->d_name);
+                    if (nlen > 4 && strcmp(ade->d_name + nlen - 4, ".app") == 0) {
+                        char fw_p[1024], d1[1024], d2[1024];
+                        snprintf(fw_p, sizeof(fw_p), "%s/%s/Frameworks", app_dir_p, ade->d_name);
+                        snprintf(d1, sizeof(d1), "%s/XoaInfo.dylib", fw_p);
+                        snprintf(d2, sizeof(d2), "%s/FakeInfo.dylib", fw_p);
+                        if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                            char bid[256] = {0};
+                            // Primary: Container metadata (works cleanly on both App Store bplist00 & TrollStore clones!)
+                            get_container_bundle_id(app_dir_p, bid, sizeof(bid));
+                            if (bid[0] == '\0') {
+                                char ip_p[1024];
+                                snprintf(ip_p, sizeof(ip_p), "%s/%s/Info.plist", app_dir_p, ade->d_name);
+                                read_bundle_id_from_info_plist(ip_p, bid, sizeof(bid));
+                            }
+                            if (bid[0] != '\0' && strchr(bid, '.') != NULL) {
+                                if (!first) strcat(json_buf, ",");
+                                strcat(json_buf, "\"");
+                                strcat(json_buf, bid);
+                                strcat(json_buf, "\"");
+                                first = 0;
+                            }
+                        }
+                    }
+                }
+                closedir(ad);
+            }
+        }
+        closedir(d);
+    }
+
+    // 2. Scan Data Containers that have Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist (including Safari!)
+    strcat(json_buf, "],\"configured_containers\":[");
+    int first_cfg = 1;
+    DIR *dc = opendir("/private/var/mobile/Containers/Data/Application");
+    if (dc) {
+        struct dirent *de;
+        while ((de = readdir(dc)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char cp[512], cfg_plist[1024];
+            snprintf(cp, sizeof(cp), "/private/var/mobile/Containers/Data/Application/%s", de->d_name);
+            snprintf(cfg_plist, sizeof(cfg_plist), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", cp);
+            if (access(cfg_plist, F_OK) == 0) {
+                char bid[256] = {0};
+                get_container_bundle_id(cp, bid, sizeof(bid));
+                if (bid[0] != '\0' && strchr(bid, '.') != NULL) {
+                    if (!first_cfg) strcat(json_buf, ",");
+                    strcat(json_buf, "\"");
+                    strcat(json_buf, bid);
+                    strcat(json_buf, "\"");
+                    first_cfg = 0;
+                }
+            }
+        }
+        closedir(dc);
+    }
+
+    strcat(json_buf, "]}");
+    strncpy(out_json, json_buf, max_len - 1);
+    out_json[max_len - 1] = '\0';
+}
+
+static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundle_path) {
+    if (!bundle_id || !bundle_id[0]) return;
+    if (strcmp(bundle_id, "com.apple.mobilesafari") == 0) {
+        kill_process_by_name("MobileSafari");
+        kill_process_by_name("com.apple.WebKit.WebContent");
+        kill_process_by_name("SafariViewService");
+        return;
+    }
+    char bundle_p[1024] = {0};
+    if (known_bundle_path && known_bundle_path[0]) {
+        strncpy(bundle_p, known_bundle_path, sizeof(bundle_p) - 1);
+    } else {
+        resolve_ios_app_paths(bundle_id, bundle_p, sizeof(bundle_p), NULL, 0, NULL, 0, NULL);
+    }
+    if (bundle_p[0]) {
+        char info_p[1024], exe_name[256] = {0};
+        snprintf(info_p, sizeof(info_p), "%s/Info.plist", bundle_p);
+        read_executable_from_info_plist(info_p, exe_name, sizeof(exe_name));
+        if (exe_name[0]) {
+            kill_process_by_name(exe_name);
+        }
+        const char *slash = strrchr(bundle_p, '/');
+        if (slash && slash[1]) {
+            char app_base[256];
+            strncpy(app_base, slash + 1, sizeof(app_base) - 1);
+            app_base[sizeof(app_base) - 1] = '\0';
+            char *dot = strstr(app_base, ".app");
+            if (dot) *dot = '\0';
+            if (app_base[0] && (!exe_name[0] || strcmp(app_base, exe_name) != 0)) {
+                kill_process_by_name(app_base);
+            }
+        }
+    }
+    if (strstr(bundle_id, "musically") != NULL || strstr(bundle_id, "tiktok") != NULL) {
+        kill_process_by_name("TikTok");
+        kill_process_by_name("Aweme");
+    }
+}
+
+static void rrs_rotate_lsd_identifiers(void);
+
+static void wipe_system_traces_root(void) {
+    kill_process_by_name("pasted");
+    wipe_safari_system_traces();
+    rrs_rotate_lsd_identifiers();
+    kill_process_by_name("lsd");
+    remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Pasteboard", "Schema.plist", NULL);
+    remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.UIKit.pboard", NULL, NULL);
+    unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
+    unlink("/private/var/root/Library/Cookies/Cookies.binarycookies");
+    remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.itunesstored/fsCachedData", NULL, NULL);
+    unlink("/private/var/mobile/Library/Preferences/keychain.plist");
+    unlink("/var/mobile/Library/Preferences/keychain.plist");
+    unlink("/private/var/mobile/Media/XoaInfo/LastRS.txt");
+    unlink("/var/mobile/Media/XoaInfo/LastRS.txt");
+}
+
+int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
+    if (!paths_str || strlen(paths_str) == 0) {
+        if (out_buf && max_len > 0) snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"empty path\"}");
+        return -1;
+    }
+    char buf[4096];
+    strncpy(buf, paths_str, sizeof(buf)-1);
+    buf[sizeof(buf)-1] = '\0';
+
+    int wiped_count = 0;
+    int group_wiped = 0;
+    char *saveptr = NULL;
+    char *token = strtok_r(buf, ",; \t\r\n", &saveptr);
+    while (token != NULL) {
+        if (strlen(token) > 0) {
+            char target_path[1024] = {0};
+            char bundle_p[1024] = {0};
+            char eff_bid[256] = {0};
+            char group_paths[16][512];
+            int group_cnt = 0;
+
+            if (token[0] == '/') {
+                strncpy(target_path, token, sizeof(target_path)-1);
+                get_container_bundle_id(target_path, eff_bid, sizeof(eff_bid));
+                if (eff_bid[0]) {
+                    resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), NULL, 0, group_paths, 16, &group_cnt);
+                }
+            } else {
+                strncpy(eff_bid, token, sizeof(eff_bid)-1);
+                resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), target_path, sizeof(target_path), group_paths, 16, &group_cnt);
+            }
+
+            if (eff_bid[0]) {
+                kill_app_by_bundle_id(eff_bid, bundle_p);
+                if (strcmp(eff_bid, "com.apple.mobilesafari") == 0) {
+                    wipe_safari_system_traces();
+                }
+            }
+            if (target_path[0] != '\0' && wipe_single_container(target_path) == 0) {
+                wiped_count++;
+            }
+            for (int g = 0; g < group_cnt; g++) {
+                wipe_shared_app_group(group_paths[g]);
+                group_wiped++;
+            }
+        }
+        token = strtok_r(NULL, ",; \t\r\n", &saveptr);
+    }
+    if (out_buf && max_len > 0) {
+        snprintf(out_buf, max_len, "{\"status\":\"success\",\"wiped\":true,\"count\":%d,\"groups_wiped\":%d,\"uid\":%d,\"euid\":%d}", wiped_count, group_wiped, getuid(), geteuid());
+    }
+    return 0;
+}
+
+static int execute_full_reset_data(const char *cmd, char *resp_out, size_t max_resp) {
+    char apps[4096] = {0};
+    get_kv(cmd, "apps", apps, sizeof(apps));
+    if (apps[0] == '\0') {
+        read_managed_apps_csv(apps, sizeof(apps), NULL, 0);
+    }
+    if (apps[0] == '\0') {
+        strcpy(apps, "com.zhiliaoapp.musically#001,com.zhiliaoapp.musically#002,com.zhiliaoapp.musically#003,com.zhiliaoapp.musically#004,com.zhiliaoapp.musically#005");
+    }
+
+    char kc_buf[1024] = {0};
+    clean_apps_keychain(apps, kc_buf, sizeof(kc_buf));
+
+    char wipe_buf[1024] = {0};
+    wipe_containers_cmd(apps, wipe_buf, sizeof(wipe_buf));
+    wipe_system_traces_root();
+    return execute_generate_and_apply_fake(cmd, resp_out, max_resp);
+}
+
+#include "core_save_rrs.h"
+
+
+#define BUFFER_SIZE 65536
+extern char **environ;
+
+int fetch_live_ip(char *out_buffer, size_t max_len) {
+    struct hostent *server = gethostbyname("ip-api.com");
+    if (!server) {
+        snprintf(out_buffer, max_len, "{\"status\":\"fail\",\"message\":\"DNS lookup failed\"}");
+        return -1;
+    }
+
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        snprintf(out_buffer, max_len, "{\"status\":\"fail\",\"message\":\"Socket error\"}");
+        return -1;
+    }
+
+    struct timeval tv;
+    tv.tv_sec = 4;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof tv);
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof tv);
+
+    struct sockaddr_in serv_addr;
+    memset(&serv_addr, 0, sizeof(serv_addr));
+    serv_addr.sin_family = AF_INET;
+    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
+    serv_addr.sin_port = htons(80);
+
+    if (connect(sock, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) < 0) {
+        close(sock);
+        snprintf(out_buffer, max_len, "{\"status\":\"fail\",\"message\":\"Connect failed\"}");
+        return -1;
+    }
+
+    const char *req = "GET /json/?fields=status,message,country,countryCode,regionName,city,lat,lon,timezone,offset,isp,query HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: DelInfo/Universal-5.4\r\nConnection: close\r\n\r\n";
+    send(sock, req, strlen(req), 0);
+
+    const size_t raw_cap = 16384;
+    char *raw_resp = (char *)calloc(1, raw_cap);
+    if (!raw_resp) {
+        close(sock);
+        snprintf(out_buffer, max_len, "{\"status\":\"fail\",\"message\":\"Memory allocation failed\"}");
+        return -1;
+    }
+
+    int total_bytes = 0;
+    int n;
+    while (total_bytes < (int)raw_cap - 1 &&
+           (n = (int)recv(sock, raw_resp + total_bytes, raw_cap - (size_t)total_bytes - 1, 0)) > 0) {
+        total_bytes += n;
+    }
+    raw_resp[total_bytes] = '\0';
+    close(sock);
+
+    char *body = strstr(raw_resp, "\r\n\r\n");
+    if (body) {
+        body += 4;
+        strncpy(out_buffer, body, max_len - 1);
+        out_buffer[max_len - 1] = '\0';
+        free(raw_resp);
+        return 0;
+    } else {
+        snprintf(out_buffer, max_len, "{\"status\":\"fail\",\"message\":\"No HTTP body\"}");
+        free(raw_resp);
+        return -1;
+    }
+}
+
+// Helper to find executable path inside .app bundle (supports XML & bplist00)
+void get_bundle_executable(const char *bundle_path, char *out_exe, size_t max_len) {
+    char info_path[1024], exe_name[256] = {0};
+    snprintf(info_path, sizeof(info_path), "%s/Info.plist", bundle_path);
+    read_executable_from_info_plist(info_path, exe_name, sizeof(exe_name));
+    if (exe_name[0]) {
+        snprintf(out_exe, max_len, "%s/%s", bundle_path, exe_name);
+        if (access(out_exe, F_OK) == 0) return;
+    }
+
+    // Fallback: check bundle_path/TikTok
+    snprintf(out_exe, max_len, "%s/TikTok", bundle_path);
+    if (access(out_exe, F_OK) == 0) return;
+
+    // Fallback: folder name without .app
+    char *bname = strrchr(bundle_path, '/');
+    if (bname) {
+        char name_no_app[256];
+        strncpy(name_no_app, bname + 1, sizeof(name_no_app)-1);
+        char *dot = strstr(name_no_app, ".app");
+        if (dot) *dot = '\0';
+        snprintf(out_exe, max_len, "%s/%s", bundle_path, name_no_app);
+    }
+}
+
+// 1. PURE C NATIVE MACH-O INJECTOR
+int native_inject(const char *bundle_path, const char *dylib_name, char *log_buf, size_t log_max) {
+    char fw_dir[1024];
+    snprintf(fw_dir, sizeof(fw_dir), "%s/Frameworks", bundle_path);
+    mkdir(fw_dir, 0755);
+
+    char src_dylib[1024], dst_dylib[1024];
+    snprintf(src_dylib, sizeof(src_dylib), "%s/%s", g_app_dir, dylib_name);
+    snprintf(dst_dylib, sizeof(dst_dylib), "%s/%s", fw_dir, dylib_name);
+    
+    unlink(dst_dylib);
+    int cp_res = copyfile(src_dylib, dst_dylib, NULL, COPYFILE_ALL);
+    if (cp_res != 0) {
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"copyfile dylib failed: %s (src:%s dst:%s)\"}", strerror(errno), src_dylib, dst_dylib);
+        return -1;
+    }
+    chmod(dst_dylib, 0755);
+
+    char exe_path[1024];
+    get_bundle_executable(bundle_path, exe_path, sizeof(exe_path));
+
+    FILE *f = fopen(exe_path, "r+b");
+    if (!f) {
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"Cannot open executable %s: %s\"}", exe_path, strerror(errno));
+        return -1;
+    }
+
+    fseek(f, 0, SEEK_END);
+    long file_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    uint8_t header[32];
+    if (fread(header, 1, 32, f) != 32) {
+        fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"Failed to read header\"}");
+        return -1;
+    }
+
+    uint32_t magic = *(uint32_t*)&header[0];
+    if (magic != 0xfeedfacf) {
+        fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"Not 64-bit Mach-O magic: 0x%x\"}", magic);
+        return -1;
+    }
+
+    uint32_t ncmds = *(uint32_t*)&header[16];
+    uint32_t sizeofcmds = *(uint32_t*)&header[20];
+
+    uint8_t *cmds = malloc(sizeofcmds);
+    if (fread(cmds, 1, sizeofcmds, f) != sizeofcmds) {
+        free(cmds); fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"Failed to read load commands\"}");
+        return -1;
+    }
+
+    char load_path[512];
+    snprintf(load_path, sizeof(load_path), "@executable_path/Frameworks/%s", dylib_name);
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        uint32_t cmd = *(uint32_t*)&cmds[offset];
+        uint32_t cmdsize = *(uint32_t*)&cmds[offset + 4];
+        if (cmd == 0x0c || cmd == 0x80000018) {
+            uint32_t stroff = *(uint32_t*)&cmds[offset + 8];
+            char *name = (char*)&cmds[offset + stroff];
+            if (strstr(name, dylib_name)) {
+                free(cmds); fclose(f);
+                snprintf(log_buf, log_max, "{\"status\":\"success\",\"message\":\"Already injected: %s\"}", name);
+                return 0;
+            }
+        }
+        offset += cmdsize;
+    }
+
+    uint32_t min_sect_off = (uint32_t)file_size;
+    offset = 0;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        uint32_t cmd = *(uint32_t*)&cmds[offset];
+        uint32_t cmdsize = *(uint32_t*)&cmds[offset + 4];
+        if (cmd == 0x19) {
+            uint32_t nsects = *(uint32_t*)&cmds[offset + 64];
+            uint32_t s_off = offset + 72;
+            for (uint32_t j = 0; j < nsects; j++) {
+                uint32_t sec_offset = *(uint32_t*)&cmds[s_off + 48];
+                uint64_t sec_size = *(uint64_t*)&cmds[s_off + 40];
+                if (sec_size > 0 && sec_offset > 0 && sec_offset < min_sect_off) {
+                    min_sect_off = sec_offset;
+                }
+                s_off += 80;
+            }
+        }
+        offset += cmdsize;
+    }
+
+    uint32_t cmd_end = 32 + sizeofcmds;
+    uint32_t free_space = (min_sect_off > cmd_end) ? (min_sect_off - cmd_end) : 0;
+
+    uint32_t str_len = strlen(load_path) + 1;
+    uint32_t raw_cmdsize = 24 + str_len;
+    uint32_t new_cmdsize = (raw_cmdsize + 7) & ~7;
+
+    if (new_cmdsize > free_space) {
+        free(cmds); fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"error\",\"message\":\"Not enough free space in Mach-O header\"}");
+        return -1;
+    }
+
+    uint8_t *new_cmd = calloc(1, new_cmdsize);
+    *(uint32_t*)&new_cmd[0] = 0x80000018; // LC_LOAD_WEAK_DYLIB
+    *(uint32_t*)&new_cmd[4] = new_cmdsize;
+    *(uint32_t*)&new_cmd[8] = 24;
+    *(uint32_t*)&new_cmd[12] = 2;
+    memcpy(&new_cmd[24], load_path, str_len);
+
+    fseek(f, cmd_end, SEEK_SET);
+    fwrite(new_cmd, 1, new_cmdsize, f);
+    free(new_cmd);
+
+    ncmds += 1;
+    sizeofcmds += new_cmdsize;
+    *(uint32_t*)&header[16] = ncmds;
+    *(uint32_t*)&header[20] = sizeofcmds;
+
+    fseek(f, 0, SEEK_SET);
+    fwrite(header, 1, 32, f);
+    fflush(f);
+    fclose(f);
+    free(cmds);
+
+    snprintf(log_buf, log_max, "{\"status\":\"success\",\"injected\":\"%s\",\"ncmds\":%u,\"sizeofcmds\":%u}", load_path, ncmds, sizeofcmds);
+    return 0;
+}
+
+// 2. PURE C NATIVE EJECTOR
+int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
+    char fw_dir[1024];
+    snprintf(fw_dir, sizeof(fw_dir), "%s/Frameworks", bundle_path);
+    char path1[1024], path2[1024], path3[1024];
+    snprintf(path1, sizeof(path1), "%s/FakeInfo.dylib", fw_dir);
+    snprintf(path2, sizeof(path2), "%s/XoaInfo.dylib", fw_dir);
+    snprintf(path3, sizeof(path3), "%s/XoaKeyChain_Troll.dylib", fw_dir);
+    unlink(path1);
+    unlink(path2);
+    unlink(path3);
+
+    char exe_path[1024];
+    get_bundle_executable(bundle_path, exe_path, sizeof(exe_path));
+
+    FILE *f = fopen(exe_path, "r+b");
+    if (!f) {
+        snprintf(log_buf, log_max, "{\"status\":\"success\",\"ejected_files_only\":true}");
+        return 0;
+    }
+
+    uint8_t header[32];
+    if (fread(header, 1, 32, f) != 32) {
+        fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"success\",\"ejected_files_only\":true}");
+        return 0;
+    }
+
+    uint32_t magic = *(uint32_t*)&header[0];
+    if (magic != 0xfeedfacf) {
+        fclose(f);
+        snprintf(log_buf, log_max, "{\"status\":\"success\",\"ejected_files_only\":true}");
+        return 0;
+    }
+
+    uint32_t ncmds = *(uint32_t*)&header[16];
+    uint32_t sizeofcmds = *(uint32_t*)&header[20];
+
+    uint8_t *cmds = malloc(sizeofcmds);
+    fread(cmds, 1, sizeofcmds, f);
+
+    uint32_t offset = 0;
+    int ejected_count = 0;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        uint32_t cmd = *(uint32_t*)&cmds[offset];
+        uint32_t cmdsize = *(uint32_t*)&cmds[offset + 4];
+        if (cmd == 0x0c || cmd == 0x80000018) {
+            uint32_t stroff = *(uint32_t*)&cmds[offset + 8];
+            char *name = (char*)&cmds[offset + stroff];
+            if (strstr(name, "XoaInfo") || strstr(name, "FakeInfo") || strstr(name, "XoaKeyChain")) {
+                *(uint32_t*)&cmds[offset] = 0;
+                ejected_count++;
+            }
+        }
+        offset += cmdsize;
+    }
+
+    if (ejected_count > 0) {
+        fseek(f, 32, SEEK_SET);
+        fwrite(cmds, 1, sizeofcmds, f);
+        fflush(f);
+    }
+    free(cmds);
+    fclose(f);
+
+    snprintf(log_buf, log_max, "{\"status\":\"success\",\"ejected_count\":%d}", ejected_count);
+    return 0;
+}
+
+#include <spawn.h>
+#include <sys/wait.h>
+
+#define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
+extern int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr, uid_t persona_id, uint32_t flags);
+extern int posix_spawnattr_set_persona_uid_np(posix_spawnattr_t *attr, uid_t uid);
+extern int posix_spawnattr_set_persona_gid_np(posix_spawnattr_t *attr, gid_t gid);
+
+
+static char *const g_default_env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/private/var/root", NULL};
+
+
+static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_buf, size_t out_max) {
+    char tool_path[1024];
+    snprintf(tool_path, sizeof(tool_path), "%s/bin/%s", g_app_dir, tool_name);
+
+    if (access(tool_path, F_OK) != 0) {
+        if (out_buf) snprintf(out_buf, out_max, "{\"status\":\"error\",\"message\":\"Tool not found: %s\"}", tool_path);
+        return -1;
+    }
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_set_persona_np(&attr, 99, 1);
+    posix_spawnattr_set_persona_uid_np(&attr, 0);
+    posix_spawnattr_set_persona_gid_np(&attr, 0);
+
+    int pipe_fd[2];
+    if (pipe(pipe_fd) != 0) {
+        if (out_buf) snprintf(out_buf, out_max, "{\"status\":\"error\",\"message\":\"pipe failed\"}");
+        posix_spawnattr_destroy(&attr);
+        return -1;
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
+
+    pid_t pid = 0;
+    int ret = posix_spawn(&pid, tool_path, &actions, &attr, argv, g_default_env);
+    close(pipe_fd[1]);
+
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+
+    if (ret != 0) {
+        close(pipe_fd[0]);
+        if (out_buf) snprintf(out_buf, out_max, "{\"status\":\"error\",\"code\":%d}", ret);
+        return ret;
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int exit_code = WEXITSTATUS(status);
+
+    if (out_buf) {
+        memset(out_buf, 0, out_max);
+        char cmd_output[1024] = {0};
+        ssize_t rd = read(pipe_fd[0], cmd_output, sizeof(cmd_output) - 1);
+        if (rd > 0) {
+            cmd_output[rd] = '\0';
+            for (int k = 0; k < rd; k++) {
+                if (cmd_output[k] == '"' || cmd_output[k] == '\\') cmd_output[k] = 0x27;
+                if (cmd_output[k] == '\r' || cmd_output[k] == '\n') cmd_output[k] = ' ';
+            }
+        }
+        snprintf(out_buf, out_max, "{\"status\":\"%s\",\"exit_code\":%d,\"output\":\"%s\"}", 
+                 (exit_code == 0) ? "success" : "error", exit_code, cmd_output);
+    }
+    close(pipe_fd[0]);
+    return exit_code;
+}
+
+
+static int run_self_persona(char *const argv[], char *out_buf, size_t out_max, uid_t p_uid, gid_t p_gid) {
+    char exe_path[1024];
+    snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", g_app_dir);
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_set_persona_np(&attr, (p_uid == 501) ? 1000 : 99, 1);
+    posix_spawnattr_set_persona_uid_np(&attr, p_uid);
+    posix_spawnattr_set_persona_gid_np(&attr, p_gid);
+
+    int pipe_fd[2];
+    if (pipe(pipe_fd) != 0) {
+        if (out_buf) snprintf(out_buf, out_max, "{\"status\":\"error\",\"message\":\"pipe failed\"}");
+        posix_spawnattr_destroy(&attr);
+        return -1;
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
+
+    pid_t pid = 0;
+    int ret = posix_spawn(&pid, exe_path, &actions, &attr, argv, g_default_env);
+    close(pipe_fd[1]);
+
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+
+    if (ret != 0) {
+        close(pipe_fd[0]);
+        if (out_buf) snprintf(out_buf, out_max, "{\"status\":\"error\",\"message\":\"spawn failed: %d\"}", ret);
+        return ret;
+    }
+
+    if (out_buf && out_max > 0) {
+        memset(out_buf, 0, out_max);
+        size_t total_rd = 0;
+        while (total_rd < out_max - 1) {
+            ssize_t rd = read(pipe_fd[0], out_buf + total_rd, out_max - 1 - total_rd);
+            if (rd <= 0) break;
+            total_rd += (size_t)rd;
+        }
+        out_buf[total_rd] = '\0';
+        while (total_rd > 0 && (out_buf[total_rd - 1] == '\n' || out_buf[total_rd - 1] == '\r')) {
+            out_buf[--total_rd] = '\0';
+        }
+    }
+    close(pipe_fd[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WEXITSTATUS(status);
+}
+
+static int run_self_root(char *const argv[], char *out_buf, size_t out_max) {
+    return run_self_persona(argv, out_buf, out_max, 0, 0);
+}
+
+static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max) {
+    return run_self_persona(argv, out_buf, out_max, 501, 501);
+}
+
+static int run_child_plain(const char *exe_path, char *const argv[], char *out_buf, size_t out_max) {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) != 0) return -1;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
+    pid_t pid = 0;
+    int ret = posix_spawn(&pid, exe_path, &actions, NULL, argv, g_default_env);
+    close(pipe_fd[1]);
+    posix_spawn_file_actions_destroy(&actions);
+    if (ret != 0) {
+        close(pipe_fd[0]);
+        return -1;
+    }
+    size_t total = 0;
+    ssize_t n;
+    while (total < out_max - 1 && (n = read(pipe_fd[0], out_buf + total, out_max - 1 - total)) > 0) {
+        total += (size_t)n;
+    }
+    out_buf[total] = '\0';
+    close(pipe_fd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WEXITSTATUS(status);
+}
+
+
+
+static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_resp) {
+    // Ensure ALL commands execute under UID 0 (Root Persona 99) so keychain-2.db and containers are 100% accessible
+    if (getuid() != 0) {
+        char exe_path[1024];
+        snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", g_app_dir);
+        char *args[] = {exe_path, "exec_root_cmd", (char *)cmd, NULL};
+        int rc = run_self_root(args, resp_out, max_resp);
+        if (strncmp(cmd, "reset_data", 10) == 0 || strncmp(cmd, "save_rrs_reset:", 15) == 0) {
+            char kc_tmp[512] = {0};
+            clean_apps_keychain_impl("com.zhiliaoapp.musically,com.ss.iphone.ugc.Ame,com.ookla.speedtest", kc_tmp, sizeof(kc_tmp));
+        }
+        if (rc == 0 && resp_out[0] != '\0') {
+            return;
+        }
+    }
+
+    if (strncmp(cmd, "inject:", 7) == 0) {
+        char *target_bundle = (char*)cmd + 7;
+        while (*target_bundle == ' ') target_bundle++;
+
+        char bundle_p[1024] = {0}, data_p[512] = {0};
+        resolve_ios_app_paths(target_bundle, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), NULL, 0, NULL);
+        kill_app_by_bundle_id(target_bundle, bundle_p);
+
+        // 1. Apple Protected System Apps (/Applications/...) -> Configure Data Container directly
+        if (strncmp(bundle_p, "/Applications/", 14) == 0 || strcmp(target_bundle, "com.apple.mobilesafari") == 0) {
+            int cfg_rc = copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
+            if (cfg_rc == 0) {
+                modify_single_app_in_managed_lists(target_bundle, 1);
+                snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"mode\":\"container\",\"injected\":1,\"output\":\"Configured Documents/XoainfoConfig\"}");
+            } else {
+                snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"mode\":\"container\",\"injected\":0,\"output\":\"Data container not found\"}");
+            }
+            return;
+        }
+
+        // 2. Injectable App (/private/var/containers/Bundle/Application/...) -> Exact bundle_id (never strip #)
+        char tool_path[1024], dylib_path[1024];
+        snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+        snprintf(dylib_path, sizeof(dylib_path), "%s/XoaInfo.dylib", g_app_dir);
+        if (access(dylib_path, F_OK) != 0) {
+            snprintf(dylib_path, sizeof(dylib_path), "%s/FakeInfo.dylib", g_app_dir);
+        }
+
+        char *args[] = {tool_path, "inject", target_bundle, "--path", dylib_path, NULL};
+        char log_out[2048] = {0};
+        int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+
+        int physically_injected = (rc == 0);
+        if (bundle_p[0] != '\0') {
+            char d1[1200], d2[1200];
+            snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+            snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                physically_injected = 1;
+            }
+        }
+
+        if (physically_injected) {
+            copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
+            modify_single_app_in_managed_lists(target_bundle, 1);
+            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected & XoainfoConfig deployed\"}");
+        } else {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"injected\":0,\"output\":\"Inject failed (rc=%d)\"}", rc);
+        }
+
+    } else if (strncmp(cmd, "eject:", 6) == 0) {
+        char *target_bundle = (char*)cmd + 6;
+        while (*target_bundle == ' ') target_bundle++;
+
+        char bundle_p[1024] = {0}, data_p[512] = {0};
+        resolve_ios_app_paths(target_bundle, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), NULL, 0, NULL);
+        kill_app_by_bundle_id(target_bundle, bundle_p);
+
+        int rc = 0;
+        if (strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(target_bundle, "com.apple.mobilesafari") != 0) {
+            char tool_path[1024];
+            snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+            char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
+            char log_out[2048] = {0};
+            rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+            if (bundle_p[0] != '\0') {
+                char fw_p[1200];
+                snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
+                rmdir(fw_p); // Removes Frameworks/ only if empty
+            }
+        }
+
+        remove_app_fake_configs(target_bundle);
+
+        int still_injected = 0;
+        if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0) {
+            char d1[1200], d2[1200];
+            snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+            snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                still_injected = 1;
+            }
+        }
+
+        if (!still_injected) {
+            modify_single_app_in_managed_lists(target_bundle, 0);
+            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":0,\"output\":\"Ejected & XoainfoConfig removed\"}");
+        } else {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"injected\":1,\"output\":\"Eject incomplete (rc=%d)\"}", rc);
+        }
+
+    } else if (strncmp(cmd, "check_inject:", 13) == 0 || strncmp(cmd, "is_injected:", 12) == 0) {
+        char *target_bundle = (strncmp(cmd, "check_inject:", 13) == 0) ? ((char*)cmd + 13) : ((char*)cmd + 12);
+        while (*target_bundle == ' ') target_bundle++;
+
+        char bundle_p[1024] = {0}, data_p[512] = {0};
+        resolve_ios_app_paths(target_bundle, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), NULL, 0, NULL);
+
+        int is_inj = 0;
+        const char *mode_str = "bundle";
+        if (strncmp(bundle_p, "/Applications/", 14) == 0 || strcmp(target_bundle, "com.apple.mobilesafari") == 0) {
+            mode_str = "container";
+            if (data_p[0] != '\0') {
+                char cfg_p[1024];
+                snprintf(cfg_p, sizeof(cfg_p), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", data_p);
+                if (access(cfg_p, F_OK) == 0) is_inj = 1;
+            }
+        } else if (bundle_p[0] != '\0') {
+            char d1[1200], d2[1200];
+            snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+            snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                is_inj = 1;
+            }
+        }
+
+        snprintf(resp_out, max_resp, "{\"status\":\"success\",\"bundle\":\"%s\",\"mode\":\"%s\",\"injected\":%d}",
+                 target_bundle, mode_str, is_inj);
+
+    } else if (strcmp(cmd, "scan_injected") == 0 || strcmp(cmd, "check_all_injected") == 0) {
+        scan_all_injected_apps(resp_out, max_resp);
+
+    } else if (strcmp(cmd, "repair_keychain") == 0) {
+        repair_keychain_diag(resp_out, max_resp);
+
+    } else if (strstr(cmd, "clean_keychain") || strstr(cmd, "delete_keychain")) {
+        const char *apps_arg = "";
+        if (strncmp(cmd, "clean_keychain:", 15) == 0) apps_arg = cmd + 15;
+        else if (strncmp(cmd, "delete_keychain:", 16) == 0) apps_arg = cmd + 16;
+        char kc_buf[1024] = {0};
+        char exe_path[1024];
+        snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", g_app_dir);
+        char *args[] = {exe_path, "clean_keychain", (char*)apps_arg, NULL};
+        int rc = run_self_root(args, kc_buf, sizeof(kc_buf));
+        if (rc != 0 || strlen(kc_buf) == 0) {
+            clean_apps_keychain(apps_arg, kc_buf, sizeof(kc_buf));
+        }
+        snprintf(resp_out, max_resp, "%s", kc_buf);
+
+    } else if (strstr(cmd, "restore_keychain")) {
+        char *sql_path = "default";
+        if (strncmp(cmd, "restore_keychain:", 17) == 0) {
+            sql_path = (char*)cmd + 17;
+        }
+        char kc_buf[1024] = {0};
+        char exe_path[1024];
+        snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", g_app_dir);
+        char *args[] = {exe_path, "restore_keychain", sql_path, NULL};
+        int rc = run_self_root(args, kc_buf, sizeof(kc_buf));
+        if (rc != 0 || strlen(kc_buf) == 0) {
+            restore_tiktok_keychain(sql_path, kc_buf, sizeof(kc_buf));
+        }
+        snprintf(resp_out, max_resp, "%s", kc_buf);
+
+    } else if (strncmp(cmd, "wipe_app:", 9) == 0 || strncmp(cmd, "wipe_container:", 15) == 0 || strncmp(cmd, "wipe_apps:", 10) == 0) {
+        char *paths = (char*)cmd + 9;
+        if (strncmp(cmd, "wipe_container:", 15) == 0) paths = (char*)cmd + 15;
+        else if (strncmp(cmd, "wipe_apps:", 10) == 0) paths = (char*)cmd + 10;
+        
+        char wipe_buf[1024] = {0};
+        char exe_path[1024];
+        snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", g_app_dir);
+        char *args[] = {exe_path, "wipe_containers", paths, NULL};
+        int rc = run_self_root(args, wipe_buf, sizeof(wipe_buf));
+        if (rc != 0 || strlen(wipe_buf) == 0) {
+            wipe_containers_cmd(paths, wipe_buf, sizeof(wipe_buf));
+        }
+        snprintf(resp_out, max_resp, "%s", wipe_buf);
+
+    } else if (strcmp(cmd, "reset_data") == 0 || strncmp(cmd, "reset_data:", 11) == 0) {
+        execute_full_reset_data(cmd, resp_out, max_resp);
+
+    } else if (strncmp(cmd, "generate_fake:", 14) == 0 || strcmp(cmd, "generate_fake") == 0 || strncmp(cmd, "apply_fake:", 11) == 0) {
+        execute_generate_and_apply_fake(cmd, resp_out, max_resp);
+
+    } else if (strncmp(cmd, "save_rrs:", 9) == 0 || strncmp(cmd, "save_rrs_reset:", 15) == 0) {
+        execute_save_rrs_reset(cmd, resp_out, max_resp);
+
+    } else if (strncmp(cmd, "restore_rrs:", 12) == 0 || strncmp(cmd, "restore_rrs_spring:", 19) == 0) {
+        execute_restore_rrs(cmd, resp_out, max_resp);
+
+    } else if (strncmp(cmd, "dump_keychain", 13) == 0) {
+        const char *apps_arg = (strncmp(cmd, "dump_keychain:", 14) == 0) ? (cmd + 14) : "";
+        dump_keychain_to_json(apps_arg, "/private/var/mobile/Media/dump_keychain.json", resp_out, max_resp);
+
+    } else if (strcmp(cmd, "get_apps") == 0) {
+        FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "r");
+        if (fa) {
+            size_t rd = fread(resp_out, 1, max_resp - 1, fa);
+            resp_out[rd] = '\0';
+            fclose(fa);
+            if (rd == 0) {
+                get_apps_from_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", resp_out, max_resp);
+            }
+        } else {
+            get_apps_from_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", resp_out, max_resp);
+        }
+
+    } else if (strncmp(cmd, "set_apps:", 9) == 0) {
+        char apps_buf[4096];
+        strncpy(apps_buf, cmd + 9, sizeof(apps_buf) - 1);
+        apps_buf[sizeof(apps_buf) - 1] = '\0';
+        char *pipe_sep = strchr(apps_buf, '|');
+        const char *reset_csv = apps_buf;
+        const char *ret_csv = NULL;
+        if (pipe_sep) {
+            *pipe_sep = '\0';
+            ret_csv = pipe_sep + 1;
+        }
+        write_managed_apps_json(reset_csv, ret_csv ? ret_csv : reset_csv);
+        update_app_lists_in_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", reset_csv, ret_csv);
+
+        char union_buf[4096];
+        if (ret_csv && ret_csv[0]) {
+            snprintf(union_buf, sizeof(union_buf), "%s,%s", reset_csv, ret_csv);
+        } else {
+            snprintf(union_buf, sizeof(union_buf), "%s", reset_csv);
+        }
+        char *sp = NULL;
+        char *tk = strtok_r(union_buf, ",;\t\r\n", &sp);
+        while (tk) {
+            while (*tk == ' ') tk++;
+            if (*tk) copy_xoainfo_to_documents_for_app(tk, get_delinfo_bundle_dir());
+            tk = strtok_r(NULL, ",;\t\r\n", &sp);
+        }
+        snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0}");
+
+    } else if (strstr(cmd, "respring")) {
+        kill_process_by_name("SpringBoard");
+        kill_process_by_name("backboardd");
+        snprintf(resp_out, max_resp, "{\"status\":\"success\"}");
+
+    } else if (strncmp(cmd, "exec:", 5) == 0) {
+        const char *sh_cmd = cmd + 5;
+        FILE *p = popen(sh_cmd, "r");
+        if (p) {
+            size_t rd = fread(resp_out, 1, max_resp - 1, p);
+            resp_out[rd] = '\0';
+            pclose(p);
+        } else {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"output\":\"popen failed\"}");
+        }
+
+    } else {
+        fetch_live_ip(resp_out, max_resp);
+    }
+}
+
+void *ipc_worker(void *arg) {
+    char *home = getenv("HOME");
+    char req_file[512], resp_file[512], status_file[512];
+    
+    if (home) {
+        snprintf(req_file, sizeof(req_file), "%s/Documents/request.txt", home);
+        snprintf(resp_file, sizeof(resp_file), "%s/Documents/response.json", home);
+        snprintf(status_file, sizeof(status_file), "%s/Documents/status.txt", home);
+    } else {
+        snprintf(req_file, sizeof(req_file), "/private/var/mobile/Documents/request.txt");
+        snprintf(resp_file, sizeof(resp_file), "/private/var/mobile/Documents/response.json");
+        snprintf(status_file, sizeof(status_file), "/private/var/mobile/Documents/status.txt");
+    }
+
+    const char *media_req = "/private/var/mobile/Media/request.txt";
+    const char *media_resp = "/private/var/mobile/Media/response.json";
+
+    FILE *fs = fopen(status_file, "w");
+    if (fs) {
+        fprintf(fs, "DelInfo Active PID %d UID %d GID %d [Universal v5.4 Root/69-Entitlements]\n", getpid(), getuid(), getgid());
+        fclose(fs);
+    }
+
+    if (access(media_req, F_OK) != 0 && access(req_file, F_OK) != 0) {
+        char initial_ip[4096];
+        if (fetch_live_ip(initial_ip, sizeof(initial_ip)) == 0) {
+            FILE *fi = fopen(resp_file, "w");
+            if (fi) {
+                fputs(initial_ip, fi);
+                fclose(fi);
+            }
+            FILE *fm = fopen(media_resp, "w");
+            if (fm) {
+                fputs(initial_ip, fm);
+                fclose(fm);
+            }
+        }
+    }
+
+    while (1) {
+        char cur_req[512] = {0};
+        char cur_resp[512] = {0};
+
+        if (access(media_req, F_OK) == 0) {
+            strncpy(cur_req, media_req, sizeof(cur_req)-1);
+            strncpy(cur_resp, media_resp, sizeof(cur_resp)-1);
+        } else if (access(req_file, F_OK) == 0) {
+            strncpy(cur_req, req_file, sizeof(cur_req)-1);
+            strncpy(cur_resp, resp_file, sizeof(cur_resp)-1);
+        }
+
+        if (cur_req[0] != '\0') {
+            FILE *f = fopen(cur_req, "r");
+            char cmd[8192] = {0};
+            if (f) {
+                if (!fgets(cmd, sizeof(cmd), f)) cmd[0] = '\0';
+                fclose(f);
+            }
+            unlink(cur_req);
+
+            cmd[strcspn(cmd, "\r\n")] = 0;
+
+            static char file_resp_buf[16384];
+            memset(file_resp_buf, 0, sizeof(file_resp_buf));
+            execute_delinfo_command(cmd, file_resp_buf, sizeof(file_resp_buf));
+
+            FILE *fo = fopen(cur_resp, "w");
+            if (fo) {
+                fputs(file_resp_buf, fo);
+                fclose(fo);
+            }
+        }
+        usleep(80000); // 80ms
+    }
+    return NULL;
+}
+
+static void *tcp_server_worker(void *arg) {
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) return NULL;
+    int opt = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(21115);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(srv);
+        return NULL;
+    }
+    listen(srv, 20);
+    
+    while (1) {
+        struct sockaddr_in caddr;
+        socklen_t clen = sizeof(caddr);
+        int client = accept(srv, (struct sockaddr *)&caddr, &clen);
+        if (client < 0) continue;
+        
+        struct timeval tv;
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+        
+        char in_buf[8192] = {0};
+        ssize_t total = 0;
+        while (total < (ssize_t)sizeof(in_buf) - 1) {
+            ssize_t n = recv(client, in_buf + total, sizeof(in_buf) - 1 - (size_t)total, 0);
+            if (n <= 0) break;
+            total += n;
+            in_buf[total] = '\0';
+            if (strchr(in_buf, '\n') != NULL) break;
+        }
+        if (total > 0) {
+            in_buf[total] = '\0';
+            in_buf[strcspn(in_buf, "\r\n")] = '\0';
+            
+            static char out_buf[16384];
+            memset(out_buf, 0, sizeof(out_buf));
+            execute_delinfo_command(in_buf, out_buf, sizeof(out_buf));
+            
+            size_t out_len = strlen(out_buf);
+            send(client, out_buf, out_len, 0);
+            send(client, "\n", 1, 0);
+        }
+        close(client);
+        if (strncmp(in_buf, "restore_rrs_spring:", 19) == 0) {
+            usleep(200000);
+            char sp_out[256] = {0};
+            execute_delinfo_command("respring", sp_out, sizeof(sp_out));
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char *argv[]) {
+    if (argc >= 2 && strcmp(argv[1], "clean_keychain_mobile") == 0) {
+        get_delinfo_bundle_dir();
+        char buf[1024] = {0};
+        const char *p = (argc >= 3) ? argv[2] : "";
+        clean_apps_keychain_impl(p, buf, sizeof(buf));
+        printf("%s\n", buf);
+        return 0;
+    }
+
+    // 1. ELEVATE TO ROOT UID 0 & RESOLVE BUNDLE DIR IMMEDIATELY
+    get_delinfo_bundle_dir();
+
+    if (argc >= 2) {
+        setuid(0);
+        setgid(0);
+        if (strcmp(argv[1], "exec_root_cmd") == 0) {
+            static char root_resp[16384];
+            memset(root_resp, 0, sizeof(root_resp));
+            const char *full_c = (argc >= 3) ? argv[2] : "";
+            execute_delinfo_command(full_c, root_resp, sizeof(root_resp));
+            printf("%s\n", root_resp);
+            return 0;
+        } else if (strcmp(argv[1], "clean_keychain") == 0) {
+            char buf[1024] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            clean_apps_keychain(p, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strcmp(argv[1], "restore_keychain") == 0) {
+            char buf[1024] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "default";
+            restore_tiktok_keychain(p, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strcmp(argv[1], "wipe_containers") == 0 || strcmp(argv[1], "wipe_app") == 0) {
+            char buf[1024] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            wipe_containers_cmd(p, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strncmp(argv[1], "reset_data", 10) == 0) {
+            char buf[4096] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            execute_full_reset_data(p, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strncmp(argv[1], "generate_fake", 13) == 0) {
+            char buf[4096] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            execute_generate_and_apply_fake(p, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strncmp(argv[1], "save_rrs", 8) == 0) {
+            char buf[4096] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            char full_cmd[2048];
+            snprintf(full_cmd, sizeof(full_cmd), "%s:%s", argv[1], p);
+            execute_save_rrs_reset(full_cmd, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strncmp(argv[1], "restore_rrs", 11) == 0) {
+            char buf[4096] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            char full_cmd[2048];
+            snprintf(full_cmd, sizeof(full_cmd), "%s:%s", argv[1], p);
+            execute_restore_rrs(full_cmd, buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (strcmp(argv[1], "dump_keychain") == 0) {
+            char buf[1024] = {0};
+            const char *p = (argc >= 3) ? argv[2] : "";
+            dump_keychain_to_json(p, "/private/var/mobile/Media/dump_keychain.json", buf, sizeof(buf));
+            printf("%s\n", buf);
+            return 0;
+        } else if (argc >= 3 && (strcmp(argv[1], "inject") == 0 || strcmp(argv[1], "eject") == 0)) {
+            char cmd_buf[1024], resp_buf[2048] = {0};
+            snprintf(cmd_buf, sizeof(cmd_buf), "%s:%s", argv[1], argv[2]);
+            execute_delinfo_command(cmd_buf, resp_buf, sizeof(resp_buf));
+            printf("%s\n", resp_buf);
+            return 0;
+        }
+    }
+
+    // 3. START WORKER THREADS (Direct TCP Socket on port 21115 + Fallback AFC file IPC, 2MB stack each)
+    pthread_t tid_ipc, tid_tcp;
+    pthread_attr_t tattr;
+    pthread_attr_init(&tattr);
+    pthread_attr_setstacksize(&tattr, 2 * 1024 * 1024);
+    pthread_attr_setdetachstate(&tattr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&tid_ipc, &tattr, ipc_worker, NULL);
+    pthread_create(&tid_tcp, &tattr, tcp_server_worker, NULL);
+    pthread_attr_destroy(&tattr);
+
+    void *uikit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW);
+    if (uikit) {
+        int (*pUIApplicationMain)(int, char**, void*, void*) = dlsym(uikit, "UIApplicationMain");
+        if (pUIApplicationMain) {
+            return pUIApplicationMain(argc, argv, NULL, NULL);
+        }
+    }
+
+    while (1) sleep(10);
+    return 0;
+}

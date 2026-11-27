@@ -1,0 +1,6 @@
+build/
+releases/
+*.o
+*.raw
+__pycache__/
+.DS_Store
