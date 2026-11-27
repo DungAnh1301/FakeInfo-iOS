@@ -20,6 +20,8 @@
 #include <signal.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 static int kill_process_by_name(const char *proc_name);
 #include "fake_generator.h"
