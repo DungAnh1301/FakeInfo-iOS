@@ -212,8 +212,22 @@
         return;
     }
     BOOL hasKey = ([cfg[@"Packaged"] length] > 0 && [cfg[@"Packaged6"] length] > 0);
+    NSString *lastRRS = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
+    NSString *rrsDisplay = @"(Máy mới - Chưa restore RRS)";
+    if (lastRRS.length > 0) {
+        NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
+        NSString *ghichu = [NSString stringWithContentsOfFile:ghichuPath encoding:NSUTF8StringEncoding error:nil];
+        NSString *noteName = @"";
+        if (ghichu.length > 0) {
+            NSArray *lines = [ghichu componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+            if (lines.count > 0) noteName = [lines[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        }
+        rrsDisplay = noteName.length > 0
+            ? [NSString stringWithFormat:@"%@ (%@)", noteName, lastRRS]
+            : lastRRS;
+    }
     self.deviceInfoLabel.text = [NSString stringWithFormat:
-        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@",
+        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nĐang chạy RRS: %@\nKey Packaged: %@",
         cfg[@"fakeSaleName"] ?: @"-",
         cfg[@"fakeModel"] ?: @"-",
         cfg[@"fakeVersion"] ?: @"-",
@@ -221,6 +235,7 @@
         cfg[@"IPReset"] ?: @"-",
         cfg[@"fakeSerial"] ?: @"-",
         cfg[@"fakeIMEI"] ?: @"-",
+        rrsDisplay,
         hasKey ? @"✅ Đã có" : @"❌ Chưa có (Bấm Lấy Key)"
     ];
 }
