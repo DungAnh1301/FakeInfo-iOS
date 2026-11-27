@@ -3,6 +3,7 @@
 #import "AppListViewController.h"
 #import "RRSListViewController.h"
 #import "FakeSettingsViewController.h"
+#include <sys/utsname.h>
 
 @interface MainViewController ()
 @property (strong, nonatomic) UILabel *ipLabel;
@@ -32,8 +33,6 @@
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
-    UIBarButtonItem *ipBtn = [[UIBarButtonItem alloc] initWithTitle:@"Check IP" style:UIBarButtonItemStylePlain target:self action:@selector(onCheckIP)];
-    self.navigationItem.leftBarButtonItem = ipBtn;
     self.navigationItem.rightBarButtonItem = spinItem;
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
@@ -53,16 +52,28 @@
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20]
     ]];
 
-    // 1. Card IP VPN
-    UIView *ipCard = [self makeCard];
+    // 1. Card Môi trường & Máy gốc (giống XoaInfo.app)
+    UIView *envCard = [self makeCard];
     self.ipLabel = [[UILabel alloc] init];
     self.ipLabel.numberOfLines = 0;
-    self.ipLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
-    self.ipLabel.text = @"IP VPN: Đang kiểm tra...";
+    self.ipLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    struct utsname sysInfo;
+    uname(&sysInfo);
+    NSString *hwModel = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iPhone";
+    NSDictionary *realNames = @{
+        @"iPhone12,8": @"iPhone SE 2", @"iPhone14,6": @"iPhone SE 3",
+        @"iPhone12,1": @"iPhone 11", @"iPhone12,3": @"iPhone 11 Pro", @"iPhone12,5": @"iPhone 11 Pro Max",
+        @"iPhone13,1": @"iPhone 12 mini", @"iPhone13,2": @"iPhone 12", @"iPhone13,3": @"iPhone 12 Pro", @"iPhone13,4": @"iPhone 12 Pro Max",
+        @"iPhone14,4": @"iPhone 13 mini", @"iPhone14,5": @"iPhone 13", @"iPhone14,2": @"iPhone 13 Pro", @"iPhone14,3": @"iPhone 13 Pro Max",
+        @"iPhone14,7": @"iPhone 14", @"iPhone14,8": @"iPhone 14 Plus", @"iPhone15,2": @"iPhone 14 Pro", @"iPhone15,3": @"iPhone 14 Pro Max"
+    };
+    NSString *realSale = realNames[hwModel] ?: hwModel;
+    self.ipLabel.text = [NSString stringWithFormat:@"TrollStore  |  Máy gốc: %@ (%@) - iOS %@",
+        realSale, hwModel, [[UIDevice currentDevice] systemVersion]];
     self.ipLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [ipCard addSubview:self.ipLabel];
-    [self pinLabel:self.ipLabel inCard:ipCard];
-    [stack addArrangedSubview:ipCard];
+    [envCard addSubview:self.ipLabel];
+    [self pinLabel:self.ipLabel inCard:envCard];
+    [stack addArrangedSubview:envCard];
 
     // 2. Card Thông số thiết bị & RRS đang chọn
     UIView *devCard = [self makeCard];
@@ -111,8 +122,6 @@
     self.logView.layer.cornerRadius = 10;
     [self.logView.heightAnchor constraintEqualToConstant:130].active = YES;
     [stack addArrangedSubview:self.logView];
-
-    [self onCheckIP];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -203,10 +212,9 @@
         self.deviceInfoLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
         return;
     }
-    NSString *selRRS = self.selectedRRSNote.length ? [NSString stringWithFormat:@"%@ (%@)", self.selectedRRSNote, self.selectedRRSFolder] : (cfg[@"LastRestoreRRS"] ?: @"Chưa chọn");
     BOOL hasKey = ([cfg[@"Packaged"] length] > 0 && [cfg[@"Packaged6"] length] > 0);
     self.deviceInfoLabel.text = [NSString stringWithFormat:
-        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@\nRRS đang chọn: %@",
+        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@",
         cfg[@"fakeSaleName"] ?: @"-",
         cfg[@"fakeModel"] ?: @"-",
         cfg[@"fakeVersion"] ?: @"-",
@@ -214,8 +222,7 @@
         cfg[@"IPReset"] ?: @"-",
         cfg[@"fakeSerial"] ?: @"-",
         cfg[@"fakeIMEI"] ?: @"-",
-        hasKey ? @"✅ Đã có" : @"❌ Chưa có (Bấm Lấy Key)",
-        selRRS
+        hasKey ? @"✅ Đã có" : @"❌ Chưa có (Bấm Lấy Key)"
     ];
 }
 
