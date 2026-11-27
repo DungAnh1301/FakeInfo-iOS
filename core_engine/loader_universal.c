@@ -53,9 +53,15 @@ static int kill_process_by_name(const char *proc_name) {
         }
         dlclose(lp);
     }
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "killall -9 %s >/dev/null 2>&1", proc_name);
-    return system(cmd);
+    char *const kargv[] = {(char *)"killall", (char *)"-9", (char *)proc_name, NULL};
+    pid_t kpid = -1;
+    extern char **environ;
+    if (posix_spawn(&kpid, "/usr/bin/killall", NULL, NULL, kargv, environ) == 0 && kpid > 0) {
+        int st = 0;
+        waitpid(kpid, &st, 0);
+        return st;
+    }
+    return -1;
 }
 
 extern int SecItemDelete(fg_id query);
