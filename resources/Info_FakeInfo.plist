@@ -8,6 +8,21 @@
     <string>FakeInfo</string>
     <key>CFBundleExecutable</key>
     <string>FakeInfo</string>
+    <key>CFBundleIconFiles</key>
+    <array>
+        <string>AppIcon60x60</string>
+        <string>AppIcon76x76</string>
+    </array>
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon60x60</string>
+            </array>
+        </dict>
+    </dict>
     <key>CFBundleIdentifier</key>
     <string>com.ienthach.fakeinfo</string>
     <key>CFBundleInfoDictionaryVersion</key>

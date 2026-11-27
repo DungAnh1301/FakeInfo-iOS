@@ -50,6 +50,7 @@ jobs:
       - name: Bundle resources & package FakeInfo.tipa
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
+          cp resources/AppIcon*.png build/Payload/FakeInfo.app/
           cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
