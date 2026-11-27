@@ -97,10 +97,10 @@
     [stack addArrangedSubview:row2];
     [stack addArrangedSubview:btnGetKey];
 
-    // 4. 3 NÚT CHỦ ĐẠO: RESET DATA | LƯU RRS + RESET DATA | RESTORE + SPRING
+    // 4. 3 NÚT CHỦ ĐẠO: RESET DATA | LƯU RRS + RESET DATA | RESTORE + SPRING (Mở Kho RRS)
     UIButton *btnReset = [self makePrimaryButton:@"🔄 RESET DATA" color:[UIColor systemBlueColor] action:@selector(onResetData)];
     UIButton *btnSaveReset = [self makePrimaryButton:@"💾 LƯU RRS + RESET DATA" color:[UIColor systemIndigoColor] action:@selector(onSaveRRSAndReset)];
-    UIButton *btnRestoreSpring = [self makePrimaryButton:@"♻️ RESTORE + SPRING" color:[UIColor systemGreenColor] action:@selector(onRestoreSpring)];
+    UIButton *btnRestoreSpring = [self makePrimaryButton:@"♻️ RESTORE + SPRING (KHO RRS)" color:[UIColor systemGreenColor] action:@selector(onOpenVaultRRS)];
 
     [stack addArrangedSubview:btnReset];
     [stack addArrangedSubview:btnSaveReset];
@@ -327,12 +327,6 @@
 
 - (void)onOpenVaultRRS {
     RRSListViewController *vc = [[RRSListViewController alloc] init];
-    __weak typeof(self) weakSelf = self;
-    vc.onSelectRRS = ^(NSString *folderName, NSString *noteName) {
-        weakSelf.selectedRRSFolder = folderName;
-        weakSelf.selectedRRSNote = noteName;
-        [weakSelf refreshDashboard];
-    };
     [self.navigationController pushViewController:vc animated:YES];
 }
 
