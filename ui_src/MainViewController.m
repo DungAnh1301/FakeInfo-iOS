@@ -33,9 +33,8 @@
     self.spinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
     UIBarButtonItem *ipBtn = [[UIBarButtonItem alloc] initWithTitle:@"Check IP" style:UIBarButtonItemStylePlain target:self action:@selector(onCheckIP)];
-    UIBarButtonItem *setBtn = [[UIBarButtonItem alloc] initWithTitle:@"⚙️ Setting" style:UIBarButtonItemStylePlain target:self action:@selector(onOpenSettings)];
     self.navigationItem.leftBarButtonItem = ipBtn;
-    self.navigationItem.rightBarButtonItems = @[setBtn, spinItem];
+    self.navigationItem.rightBarButtonItem = spinItem;
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
