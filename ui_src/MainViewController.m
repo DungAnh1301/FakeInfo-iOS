@@ -35,6 +35,28 @@
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
     self.navigationItem.rightBarButtonItem = spinItem;
 
+    struct utsname sysInfo;
+    uname(&sysInfo);
+    NSString *hwModel = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iPhone";
+    NSDictionary *realNames = @{
+        @"iPhone12,8": @"SE 2", @"iPhone14,6": @"SE 3",
+        @"iPhone12,1": @"11", @"iPhone12,3": @"11 Pro", @"iPhone12,5": @"11 Pro Max",
+        @"iPhone13,1": @"12 mini", @"iPhone13,2": @"12", @"iPhone13,3": @"12 Pro", @"iPhone13,4": @"12 Pro Max",
+        @"iPhone14,4": @"13 mini", @"iPhone14,5": @"13", @"iPhone14,2": @"13 Pro", @"iPhone14,3": @"13 Pro Max",
+        @"iPhone14,7": @"14", @"iPhone14,8": @"14 Plus", @"iPhone15,2": @"14 Pro", @"iPhone15,3": @"14 Pro Max"
+    };
+    NSString *realSale = realNames[hwModel] ?: hwModel;
+    UILabel *leftInfo = [[UILabel alloc] init];
+    leftInfo.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+    if (@available(iOS 13.0, *)) {
+        leftInfo.textColor = [UIColor secondaryLabelColor];
+    } else {
+        leftInfo.textColor = [UIColor darkGrayColor];
+    }
+    leftInfo.text = [NSString stringWithFormat:@"TrollStore · %@ (%@)", realSale, [[UIDevice currentDevice] systemVersion]];
+    [leftInfo sizeToFit];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:leftInfo];
+
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:scroll];
@@ -51,29 +73,6 @@
         [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16],
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20]
     ]];
-
-    // 1. Card Môi trường & Máy gốc (giống XoaInfo.app)
-    UIView *envCard = [self makeCard];
-    self.ipLabel = [[UILabel alloc] init];
-    self.ipLabel.numberOfLines = 0;
-    self.ipLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    struct utsname sysInfo;
-    uname(&sysInfo);
-    NSString *hwModel = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iPhone";
-    NSDictionary *realNames = @{
-        @"iPhone12,8": @"iPhone SE 2", @"iPhone14,6": @"iPhone SE 3",
-        @"iPhone12,1": @"iPhone 11", @"iPhone12,3": @"iPhone 11 Pro", @"iPhone12,5": @"iPhone 11 Pro Max",
-        @"iPhone13,1": @"iPhone 12 mini", @"iPhone13,2": @"iPhone 12", @"iPhone13,3": @"iPhone 12 Pro", @"iPhone13,4": @"iPhone 12 Pro Max",
-        @"iPhone14,4": @"iPhone 13 mini", @"iPhone14,5": @"iPhone 13", @"iPhone14,2": @"iPhone 13 Pro", @"iPhone14,3": @"iPhone 13 Pro Max",
-        @"iPhone14,7": @"iPhone 14", @"iPhone14,8": @"iPhone 14 Plus", @"iPhone15,2": @"iPhone 14 Pro", @"iPhone15,3": @"iPhone 14 Pro Max"
-    };
-    NSString *realSale = realNames[hwModel] ?: hwModel;
-    self.ipLabel.text = [NSString stringWithFormat:@"TrollStore  |  Máy gốc: %@ (%@) - iOS %@",
-        realSale, hwModel, [[UIDevice currentDevice] systemVersion]];
-    self.ipLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [envCard addSubview:self.ipLabel];
-    [self pinLabel:self.ipLabel inCard:envCard];
-    [stack addArrangedSubview:envCard];
 
     // 2. Card Thông số thiết bị & RRS đang chọn
     UIView *devCard = [self makeCard];
