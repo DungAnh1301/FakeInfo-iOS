@@ -5,6 +5,9 @@
 #import "RRSListViewController.h"
 #import "FakeSettingsViewController.h"
 #include <sys/utsname.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <arpa/inet.h>
 
 @interface MainViewController ()
 @property (strong, nonatomic) UILabel *ipLabel;
@@ -295,6 +298,11 @@
     }
     [self.btnVaultRRS setTitle:[NSString stringWithFormat:@"📂 KHO LƯU RRS (%lu)", (unsigned long)rrsCount] forState:UIControlStateNormal];
 
+    if ([self.ipLabel.text hasPrefix:@"IP VPN: Chưa"] || [self.ipLabel.text hasPrefix:@"🟢 VPN"] || [self.ipLabel.text hasPrefix:@"🔴 VPN"]) {
+        BOOL vpn = [self isVPNConnected];
+        self.ipLabel.text = vpn ? @"🟢 VPN ON · Bấm Check IP để xem IP" : @"🔴 VPN OFF · Chưa kết nối VPN";
+    }
+
     if (!cfg) {
         self.rrsStatusLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
         self.deviceInfoLabel.text = @"";
@@ -474,13 +482,53 @@
     }];
 }
 
+- (BOOL)isVPNConnected {
+    struct ifaddrs *interfaces = NULL;
+    BOOL vpnUp = NO;
+    if (getifaddrs(&interfaces) == 0) {
+        for (struct ifaddrs *ifa = interfaces; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+            unsigned int flags = ifa->ifa_flags;
+            if (!(flags & IFF_UP) || !(flags & IFF_RUNNING)) continue;
+            if (strncmp(ifa->ifa_name, "utun", 4) == 0 || strncmp(ifa->ifa_name, "ipsec", 5) == 0 || strncmp(ifa->ifa_name, "ppp", 3) == 0) {
+                if (ifa->ifa_addr->sa_family == AF_INET) {
+                    char ip[INET_ADDRSTRLEN] = {0};
+                    struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+                    inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+                    if (ip[0] && strncmp(ip, "127.", 4) != 0 && strncmp(ip, "169.254.", 8) != 0) {
+                        vpnUp = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        freeifaddrs(interfaces);
+    }
+    return vpnUp;
+}
+
+- (BOOL)shouldWarnMissingVPN {
+    NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
+    id val = cfg[@"optionCheckIP"];
+    BOOL checkEnabled = ([val isKindOfClass:[NSString class]] && [[val uppercaseString] isEqualToString:@"YES"]) ||
+                        ([val isKindOfClass:[NSNumber class]] && [val boolValue]);
+    return checkEnabled && ![self isVPNConnected];
+}
+
 - (void)onResetData {
-    NSString *msg = self.currentRRSDisplay.length > 0
-        ? [NSString stringWithFormat:@"Máy đang chạy RRS \"%@\".\nReset Data sẽ XOÁ dữ liệu các app đã chọn mà KHÔNG lưu RRS mới. Bạn chắc chắn muốn tiếp tục?", self.currentRRSDisplay]
-        : @"Xoá sạch dữ liệu các app đã chọn và sinh máy fake mới theo IP VPN hiện tại?";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xác nhận Reset Data" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    BOOL missingVPN = [self shouldWarnMissingVPN];
+    NSString *title = missingVPN ? @"⚠️ Chưa bật VPN!" : @"Xác nhận Reset Data";
+    NSString *msg;
+    if (missingVPN) {
+        msg = @"Không phát hiện kết nối VPN (utun/ipsec) trong khi đang bật 'Kiểm tra IP VPN'.\nBạn nên bật VPN trước khi Reset Data để tránh lộ IP thật!";
+    } else if (self.currentRRSDisplay.length > 0) {
+        msg = [NSString stringWithFormat:@"Máy đang chạy RRS \"%@\".\nReset Data sẽ XOÁ dữ liệu các app đã chọn mà KHÔNG lưu RRS mới. Bạn chắc chắn muốn tiếp tục?", self.currentRRSDisplay];
+    } else {
+        msg = @"Xoá sạch dữ liệu các app đã chọn và sinh máy fake mới theo IP VPN hiện tại?";
+    }
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Reset Data" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+    [ac addAction:[UIAlertAction actionWithTitle:(missingVPN ? @"Vẫn Reset" : @"Reset Data") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         [self executeResetDataNow];
     }]];
     [self presentViewController:ac animated:YES completion:nil];

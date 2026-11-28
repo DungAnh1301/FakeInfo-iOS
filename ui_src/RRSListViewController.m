@@ -122,6 +122,9 @@
 @property (copy, nonatomic) NSString *selectedFolder;
 @property (copy, nonatomic) NSString *activeRRSFolder;
 @property (copy, nonatomic) NSString *customNoteFilter;
+@property (assign, nonatomic) NSTimeInterval filterFromTs;
+@property (assign, nonatomic) NSTimeInterval filterToTs;
+@property (copy, nonatomic) NSString *dateFilterLabel;
 @property (assign, nonatomic) BOOL sortNewestFirst;
 @end
 
@@ -151,7 +154,7 @@
     self.spinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
     self.sortBtn = [[UIBarButtonItem alloc] initWithTitle:@"Cũ ↑" style:UIBarButtonItemStylePlain target:self action:@selector(onToggleSort)];
-    UIBarButtonItem *filterBtn = [[UIBarButtonItem alloc] initWithTitle:@"Lọc Note" style:UIBarButtonItemStylePlain target:self action:@selector(onFilterByNote)];
+    UIBarButtonItem *filterBtn = [[UIBarButtonItem alloc] initWithTitle:@"Lọc" style:UIBarButtonItemStylePlain target:self action:@selector(onOpenFilterMenu)];
     self.navigationItem.rightBarButtonItems = @[self.sortBtn, filterBtn, spinItem];
 
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
@@ -287,6 +290,75 @@
     [self sortAndFilter];
 }
 
+- (void)onOpenFilterMenu {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Bộ lọc Kho RRS" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📝 Lọc theo Ghi chú" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self onFilterByNote];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📅 Lọc: Hôm nay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSCalendar *cal = [NSCalendar currentCalendar];
+        NSDate *start = [cal startOfDayForDate:[NSDate date]];
+        self.filterFromTs = [start timeIntervalSince1970];
+        self.filterToTs = 0;
+        self.dateFilterLabel = @"Hôm nay";
+        [self applyFilter];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📅 Lọc: 3 ngày gần đây" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        self.filterFromTs = [[NSDate date] timeIntervalSince1970] - 3 * 86400;
+        self.filterToTs = 0;
+        self.dateFilterLabel = @"3 ngày";
+        [self applyFilter];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📅 Lọc: 7 ngày gần đây" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        self.filterFromTs = [[NSDate date] timeIntervalSince1970] - 7 * 86400;
+        self.filterToTs = 0;
+        self.dateFilterLabel = @"7 ngày";
+        [self applyFilter];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📅 Lọc: 30 ngày gần đây" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        self.filterFromTs = [[NSDate date] timeIntervalSince1970] - 30 * 86400;
+        self.filterToTs = 0;
+        self.dateFilterLabel = @"30 ngày";
+        [self applyFilter];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"📆 Nhập khoảng ngày (DD/MM/YYYY)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self onFilterCustomDateRange];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"🧹 Xoá tất cả bộ lọc" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        self.customNoteFilter = @"";
+        self.filterFromTs = 0;
+        self.filterToTs = 0;
+        self.dateFilterLabel = nil;
+        [self applyFilter];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)onFilterCustomDateRange {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lọc theo khoảng ngày" message:@"Định dạng DD/MM/YYYY (để trống = không giới hạn):" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Từ ngày (vd: 01/11/2026)";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Đến ngày (vd: 30/11/2026)";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Áp dụng" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"dd/MM/yyyy";
+        NSString *sFrom = [ac.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *sTo = [ac.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSDate *dFrom = sFrom.length ? [df dateFromString:sFrom] : nil;
+        NSDate *dTo = sTo.length ? [df dateFromString:sTo] : nil;
+        self.filterFromTs = dFrom ? [dFrom timeIntervalSince1970] : 0;
+        self.filterToTs = dTo ? ([dTo timeIntervalSince1970] + 86399) : 0;
+        self.dateFilterLabel = (dFrom || dTo) ? [NSString stringWithFormat:@"%@..%@", sFrom.length ? sFrom : @"*", sTo.length ? sTo : @"*"] : nil;
+        [self applyFilter];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)onFilterByNote {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lọc theo Ghi chú" message:@"Nhập từ khoá ghi chú để lọc (để trống = hiện tất cả):" preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
@@ -318,12 +390,23 @@
         if (nq.length > 0 && ![it.noteName localizedCaseInsensitiveContainsString:nq] && ![it.rawGhiChu localizedCaseInsensitiveContainsString:nq]) {
             continue;
         }
+        if (self.filterFromTs > 0 && it.createdTs < self.filterFromTs) {
+            continue;
+        }
+        if (self.filterToTs > 0 && it.createdTs > self.filterToTs) {
+            continue;
+        }
         if (sq.length > 0 && ![it.noteName localizedCaseInsensitiveContainsString:sq] && ![it.folderName localizedCaseInsensitiveContainsString:sq] && ![it.ipLine localizedCaseInsensitiveContainsString:sq]) {
             continue;
         }
         [arr addObject:it];
     }
     self.filteredItems = arr;
+    if (self.dateFilterLabel.length > 0 || nq.length > 0) {
+        self.title = [NSString stringWithFormat:@"Kho RRS (%lu · lọc)", (unsigned long)arr.count];
+    } else {
+        self.title = [NSString stringWithFormat:@"Kho Lưu RRS (%lu)", (unsigned long)arr.count];
+    }
     [self.tableView reloadData];
 }
 

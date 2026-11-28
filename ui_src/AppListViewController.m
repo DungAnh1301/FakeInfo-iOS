@@ -13,6 +13,7 @@
 @property (assign, nonatomic) BOOL isInjected;
 @property (assign, nonatomic) BOOL isBusy;
 @property (assign, nonatomic) NSUInteger keepCount;
+@property (copy, nonatomic) NSString *sizeText;
 @end
 
 @implementation AppEntry
@@ -144,9 +145,39 @@
             e.isBusy = NO;
             NSArray *igArr = [igMap[bid] isKindOfClass:[NSArray class]] ? igMap[bid] : @[];
             e.keepCount = igArr.count;
+            e.sizeText = @"";
             [self.allApps addObject:e];
         }
         [self updateSearchResultsForSearchController:self.searchController];
+
+        // Tính dung lượng Data Container ở nền để danh sách mở tức thì không bị khựng
+        NSArray<AppEntry *> *snapshot = [self.allApps copy];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            NSFileManager *fm = [NSFileManager defaultManager];
+            for (AppEntry *e in snapshot) {
+                if (e.containerPath.length == 0) continue;
+                unsigned long long total = 0;
+                NSDirectoryEnumerator *en = [fm enumeratorAtPath:e.containerPath];
+                NSString *sub = nil;
+                NSUInteger lim = 0;
+                while ((sub = [en nextObject]) != nil && lim < 1200) {
+                    lim++;
+                    NSDictionary *at = [en fileAttributes];
+                    if ([at[NSFileType] isEqualToString:NSFileTypeRegular]) {
+                        total += [at[NSFileSize] unsignedLongLongValue];
+                    }
+                }
+                NSString *sz;
+                if (total == 0) sz = @"0 KB";
+                else if (total < 1024) sz = [NSString stringWithFormat:@"%llu B", total];
+                else if (total < 1024 * 1024) sz = [NSString stringWithFormat:@"%.0f KB", (double)total / 1024.0];
+                else sz = [NSString stringWithFormat:@"%.1f MB", (double)total / (1024.0 * 1024.0)];
+                e.sizeText = sz;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.tableView reloadData];
+            });
+        });
     }];
 }
 
@@ -234,8 +265,9 @@
     } else {
         statusStr = e.isInjected ? @"Dylib: ON ✅" : @"Dylib: OFF";
     }
-    NSString *keepStr = (e.keepCount > 0) ? [NSString stringWithFormat:@" · Giữ: %lu", (unsigned long)e.keepCount] : @"";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@%@", e.bundleId, statusStr, keepStr];
+    NSString *keepStr = (e.keepCount > 0) ? [NSString stringWithFormat:@" · Giữ:%lu", (unsigned long)e.keepCount] : @"";
+    NSString *szStr = (e.sizeText.length > 0) ? [NSString stringWithFormat:@" · %@", e.sizeText] : @"";
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@%@%@", e.bundleId, statusStr, szStr, keepStr];
     if (@available(iOS 13.0, *)) {
         if (e.isSystem) cell.detailTextLabel.textColor = [UIColor systemBlueColor];
         else cell.detailTextLabel.textColor = e.isInjected ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
