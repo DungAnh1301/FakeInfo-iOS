@@ -81,15 +81,17 @@
                 NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? [proxy performSelector:@selector(applicationIdentifier)] : nil;
                 NSString *atype = [proxy respondsToSelector:@selector(applicationType)] ? [proxy performSelector:@selector(applicationType)] : @"";
                 if (!bid.length) continue;
-                BOOL isSys = ![atype isEqualToString:@"User"];
-                BOOL includeSys = [bid isEqualToString:@"com.apple.mobilesafari"] ||
-                                  [bid isEqualToString:@"com.apple.AppStore"] ||
-                                  [bid isEqualToString:@"com.apple.Preferences"];
-                if (!isSys || includeSys) {
+                if ([bid isEqualToString:@"com.ienthach.fakeinfo"]) continue;
+                BOOL isAppleSys = [bid hasPrefix:@"com.apple."];
+                BOOL isUserOrTrollStore = [atype isEqualToString:@"User"] || !isAppleSys;
+                BOOL includeAppleSys = [bid isEqualToString:@"com.apple.mobilesafari"] ||
+                                       [bid isEqualToString:@"com.apple.AppStore"] ||
+                                       [bid isEqualToString:@"com.apple.Preferences"];
+                if (isUserOrTrollStore || includeAppleSys) {
                     NSString *name = [proxy respondsToSelector:@selector(localizedName)] ? [proxy performSelector:@selector(localizedName)] : bid;
                     [seen addObject:bid];
                     names[bid] = name.length ? name : bid;
-                    if (isSys) [sysSet addObject:bid];
+                    if (isAppleSys) [sysSet addObject:bid];
                 }
             }
         }
