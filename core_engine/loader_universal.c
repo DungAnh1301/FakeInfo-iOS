@@ -296,22 +296,32 @@ static int remove_dir_contents_recursive(const char *path, const char *keep_name
 
 static int load_ignore_list_for_bundle(const char *bundle_id, char ignores[][256], int max_items) {
     if (!bundle_id || !bundle_id[0] || max_items <= 0) return 0;
-    fg_id pool = ((fg_id(*)(fg_id, fg_SEL))objc_msgSend)(((fg_id(*)(fg_id, fg_SEL))objc_msgSend)(objc_getClass("NSAutoreleasePool"), sel_registerName("alloc")), sel_registerName("init"));
+    if (fg_objc_init() != 0) return 0;
+    fg_id (*m0)(fg_id, fg_SEL) = (fg_id(*)(fg_id, fg_SEL))g_fg_objc.msg;
+    fg_id (*m1)(fg_id, fg_SEL, fg_id) = (fg_id(*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg;
+    fg_id (*m1s)(fg_id, fg_SEL, const char *) = (fg_id(*)(fg_id, fg_SEL, const char *))g_fg_objc.msg;
+    fg_id (*m1u)(fg_id, fg_SEL, unsigned long) = (fg_id(*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg;
+    int (*m1i)(fg_id, fg_SEL, fg_id) = (int(*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg;
+    unsigned long (*m0u)(fg_id, fg_SEL) = (unsigned long(*)(fg_id, fg_SEL))g_fg_objc.msg;
+    const char *(*m0s)(fg_id, fg_SEL) = (const char *(*)(fg_id, fg_SEL))g_fg_objc.msg;
+    void (*m0v)(fg_id, fg_SEL) = (void(*)(fg_id, fg_SEL))g_fg_objc.msg;
+
+    fg_id pool = m0(m0(g_fg_objc.getClass("NSAutoreleasePool"), g_fg_objc.sel("alloc")), g_fg_objc.sel("init"));
     int count = 0;
-    fg_id nsPath = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist");
-    fg_id dict = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(objc_getClass("NSDictionary"), sel_registerName("dictionaryWithContentsOfFile:"), nsPath);
+    fg_id nsPath = m1s(g_fg_objc.getClass("NSString"), g_fg_objc.sel("stringWithUTF8String:"), "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist");
+    fg_id dict = m1(g_fg_objc.getClass("NSDictionary"), g_fg_objc.sel("dictionaryWithContentsOfFile:"), nsPath);
     if (dict) {
-        fg_id kIg = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "ListIgnoreApps");
-        fg_id igMap = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(dict, sel_registerName("objectForKey:"), kIg);
-        if (igMap && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(igMap, sel_registerName("isKindOfClass:"), objc_getClass("NSDictionary"))) {
-            fg_id kBid = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), bundle_id);
-            fg_id arr = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(igMap, sel_registerName("objectForKey:"), kBid);
-            if (arr && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(arr, sel_registerName("isKindOfClass:"), objc_getClass("NSArray"))) {
-                unsigned long n = ((unsigned long(*)(fg_id, fg_SEL))objc_msgSend)(arr, sel_registerName("count"));
+        fg_id kIg = m1s(g_fg_objc.getClass("NSString"), g_fg_objc.sel("stringWithUTF8String:"), "ListIgnoreApps");
+        fg_id igMap = m1(dict, g_fg_objc.sel("objectForKey:"), kIg);
+        if (igMap && m1i(igMap, g_fg_objc.sel("isKindOfClass:"), g_fg_objc.getClass("NSDictionary"))) {
+            fg_id kBid = m1s(g_fg_objc.getClass("NSString"), g_fg_objc.sel("stringWithUTF8String:"), bundle_id);
+            fg_id arr = m1(igMap, g_fg_objc.sel("objectForKey:"), kBid);
+            if (arr && m1i(arr, g_fg_objc.sel("isKindOfClass:"), g_fg_objc.getClass("NSArray"))) {
+                unsigned long n = m0u(arr, g_fg_objc.sel("count"));
                 for (unsigned long i = 0; i < n && count < max_items; i++) {
-                    fg_id item = ((fg_id(*)(fg_id, fg_SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), i);
-                    if (item && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(item, sel_registerName("isKindOfClass:"), objc_getClass("NSString"))) {
-                        const char *s = ((const char *(*)(fg_id, fg_SEL))objc_msgSend)(item, sel_registerName("UTF8String"));
+                    fg_id item = m1u(arr, g_fg_objc.sel("objectAtIndex:"), i);
+                    if (item && m1i(item, g_fg_objc.sel("isKindOfClass:"), g_fg_objc.getClass("NSString"))) {
+                        const char *s = m0s(item, g_fg_objc.sel("UTF8String"));
                         if (s && s[0]) {
                             snprintf(ignores[count], 256, "%s", s);
                             count++;
@@ -321,7 +331,7 @@ static int load_ignore_list_for_bundle(const char *bundle_id, char ignores[][256
             }
         }
     }
-    if (pool) ((void(*)(fg_id, fg_SEL))objc_msgSend)(pool, sel_registerName("drain"));
+    if (pool) m0v(pool, g_fg_objc.sel("drain"));
     return count;
 }
 
