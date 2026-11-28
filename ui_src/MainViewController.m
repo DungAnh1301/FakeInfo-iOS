@@ -8,6 +8,10 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <arpa/inet.h>
+#include <dlfcn.h>
+
+static NSString *const kCloudKeySheetURL   = @"https://script.google.com/macros/s/AKfycbwcniJbNdK3T6s5PBXGlYTFDcymnghPXTuyX60zVAEAT5rt3HRhdconJCe54J_CXvHVEg/exec";
+static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
 @interface MainViewController ()
 @property (strong, nonatomic) UILabel *ipLabel;
@@ -348,11 +352,109 @@
     ];
 }
 
-- (void)onGetKey {
+- (NSString *)realHardwareUDID {
+    void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+    if (h) {
+        typedef CFTypeRef (*MGCopyAnswerFn)(CFStringRef);
+        MGCopyAnswerFn fn = (MGCopyAnswerFn)dlsym(h, "MGCopyAnswer");
+        if (fn) {
+            CFTypeRef val = fn(CFSTR("UniqueDeviceID"));
+            if (val && CFGetTypeID(val) == CFStringGetTypeID()) {
+                NSString *udid = [(__bridge_transfer NSString *)val copy];
+                if (udid.length > 0) return udid;
+            } else if (val) {
+                CFRelease(val);
+            }
+            CFTypeRef ser = fn(CFSTR("SerialNumber"));
+            if (ser && CFGetTypeID(ser) == CFStringGetTypeID()) {
+                NSString *s = [(__bridge_transfer NSString *)ser copy];
+                if (s.length > 0) return s;
+            } else if (ser) {
+                CFRelease(ser);
+            }
+        }
+    }
+    return [[[UIDevice currentDevice] identifierForVendor] UUIDString] ?: @"UNKNOWN-DEVICE";
+}
+
+- (void)uploadKeyDictToCloud:(NSDictionary *)keyDict udid:(NSString *)udid completion:(void (^)(NSString *cloudNote))completion {
+    struct utsname sysInfo;
+    uname(&sysInfo);
+    NSString *hwModel = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iPhone";
+    NSDictionary *body = @{
+        @"token": kCloudKeySheetToken,
+        @"udid": udid ?: @"",
+        @"device_name": [[UIDevice currentDevice] name] ?: @"iPhone",
+        @"model": hwModel,
+        @"ios": [[UIDevice currentDevice] systemVersion] ?: @"",
+        @"data": keyDict ?: @{}
+    };
+    NSData *jsonBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    if (!jsonBody) {
+        if (completion) completion(@"Không mã hoá được JSON");
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kCloudKeySheetURL]];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = jsonBody;
+    req.timeoutInterval = 15;
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSString *msg = @"Chưa đẩy được lên Sheet";
+        if (!err && data) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSString *st = obj[@"status"] ?: @"";
+                if ([st isEqualToString:@"created"] || [st isEqualToString:@"updated"]) {
+                    msg = [NSString stringWithFormat:@"☁️ Đã đồng bộ lên Google Sheet (%@)", st];
+                } else {
+                    msg = [NSString stringWithFormat:@"Sheet báo: %@", obj[@"message"] ?: st];
+                }
+            }
+        } else if (err) {
+            msg = [NSString stringWithFormat:@"Lỗi mạng Sheet: %@", err.localizedDescription];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(msg);
+        });
+    }] resume];
+}
+
+- (void)applyKeyDictToMaster:(NSDictionary *)keyDict keyNames:(NSArray *)keyNames completion:(void (^)(BOOL ok))completion {
     NSString *xoaDir = @"/private/var/mobile/Media/XoaInfo";
     NSString *masterPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
-    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableDictionary *exportDict = [NSMutableDictionary dictionary];
+    NSMutableDictionary *master = [[FakeInfoBridge readMasterConfigPlist] mutableCopy] ?: [NSMutableDictionary dictionary];
+    for (NSString *k in keyNames) {
+        if (keyDict[k]) {
+            master[k] = keyDict[k];
+            exportDict[k] = keyDict[k];
+        }
+    }
+    NSData *jOut = [NSJSONSerialization dataWithJSONObject:exportDict options:NSJSONWritingPrettyPrinted error:nil];
+    if (jOut) [jOut writeToFile:[xoaDir stringByAppendingPathComponent:@"device_key.json"] atomically:YES];
 
+    NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_key.plist";
+    NSData *binData = [NSPropertyListSerialization dataWithPropertyList:master format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (binData && [binData writeToFile:tmpPath atomically:YES]) {
+        NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, masterPath];
+        [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+            BOOL ok = (result && [result[@"status"] isEqualToString:@"success"]);
+            if (completion) completion(ok);
+        }];
+    } else {
+        if (completion) completion(NO);
+    }
+}
+
+- (void)onGetKey {
+    NSString *xoaDir = @"/private/var/mobile/Media/XoaInfo";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *keyNames = @[@"Packaged", @"Packaged2", @"Packaged3", @"Packaged4", @"Packaged5", @"Packaged6", @"realModel", @"realInterModel", @"realVersionCode"];
+    NSString *udid = [self realHardwareUDID];
+
+    // 1. Kiểm tra file Key cục bộ trong /var/mobile/Media/XoaInfo/
     NSDictionary *foundKeyDict = nil;
     NSString *foundSource = nil;
     NSArray *files = [fm contentsOfDirectoryAtPath:xoaDir error:nil] ?: @[];
@@ -383,55 +485,83 @@
         }
     }
 
-    NSArray *keyNames = @[@"Packaged", @"Packaged2", @"Packaged3", @"Packaged4", @"Packaged5", @"Packaged6", @"realModel", @"realInterModel", @"realVersionCode"];
+    // 2. Nếu chưa có file trong XoaInfo, kiểm tra trong XoaInfoConfig.plist hiện tại
+    if (!foundKeyDict) {
+        NSDictionary *curCfg = [FakeInfoBridge readMasterConfigPlist];
+        if ([curCfg[@"Packaged"] length] > 0 && [curCfg[@"Packaged6"] length] > 0) {
+            foundKeyDict = curCfg;
+            foundSource = @"XoaInfoConfig.plist";
+        }
+    }
 
     if (foundKeyDict) {
-        NSMutableDictionary *master = [[FakeInfoBridge readMasterConfigPlist] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *cleanDict = [NSMutableDictionary dictionary];
         for (NSString *k in keyNames) {
-            if (foundKeyDict[k]) master[k] = foundKeyDict[k];
+            if (foundKeyDict[k]) cleanDict[k] = foundKeyDict[k];
         }
-        NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_key.plist";
-        NSData *binData = [NSPropertyListSerialization dataWithPropertyList:master format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-        if (binData && [binData writeToFile:tmpPath atomically:YES]) {
-            NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, masterPath];
-            [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        [self setBusy:YES];
+        [self appendLog:[NSString stringWithFormat:@"[LẤY KEY] Đang nạp từ %@ & đẩy lên Sheet (UDID: %@)...", foundSource, udid]];
+        [self applyKeyDictToMaster:cleanDict keyNames:keyNames completion:^(BOOL ok) {
+            [self uploadKeyDictToCloud:cleanDict udid:udid completion:^(NSString *cloudNote) {
+                [self setBusy:NO];
                 [self refreshDashboard];
-                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] Đã nạp Key từ /var/mobile/Media/XoaInfo/%@", foundSource]];
+                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] %@ | %@", foundSource, cloudNote]];
                 UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
-                    message:[NSString stringWithFormat:@"Đã nạp Key (Packaged..Packaged6) từ file \"%@\" trong thư mục XoaInfo.", foundSource]
+                    message:[NSString stringWithFormat:@"Nguồn: %@\nUDID: %@\n%@", foundSource, udid, cloudNote]
                     preferredStyle:UIAlertControllerStyleAlert];
                 [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:ac animated:YES completion:nil];
             }];
-            return;
-        }
-    }
-
-    NSDictionary *curCfg = [FakeInfoBridge readMasterConfigPlist];
-    if ([curCfg[@"Packaged"] length] > 0 && [curCfg[@"Packaged6"] length] > 0) {
-        NSMutableDictionary *exportDict = [NSMutableDictionary dictionary];
-        for (NSString *k in keyNames) {
-            if (curCfg[k]) exportDict[k] = curCfg[k];
-        }
-        NSData *jOut = [NSJSONSerialization dataWithJSONObject:exportDict options:NSJSONWritingPrettyPrinted error:nil];
-        NSString *backupPath = [xoaDir stringByAppendingPathComponent:@"device_key.json"];
-        if (jOut) [jOut writeToFile:backupPath atomically:YES];
-        [self refreshDashboard];
-        [self appendLog:@"[LẤY KEY OK] Đã lấy Key từ XoaInfo.app và lưu thành device_key.json"];
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
-            message:@"Đã lấy Key từ XoaInfo.app (com.ienthach.XoaInfoConfig.plist) và lưu dự phòng tại:\n/var/mobile/Media/XoaInfo/device_key.json"
-            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
+        }];
         return;
     }
 
-    [self appendLog:@"[LẤY KEY] Không tìm thấy Packaged trong XoaInfo hoặc XoaInfoConfig.plist"];
-    UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Không kết nối / Chưa có Key"
-        message:@"Không tìm thấy Key (Packaged..Packaged6) trong thư mục /var/mobile/Media/XoaInfo/ cũng như từ XoaInfo.app.\n\nVui lòng chép file key (device_key.json) từ máy tính vào /var/mobile/Media/XoaInfo/ hoặc bấm Reset Data 1 lần trên XoaInfo.app rồi thử lại."
-        preferredStyle:UIAlertControllerStyleAlert];
-    [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:errAc animated:YES completion:nil];
+    // 3. Cục bộ chưa có -> Tự động kiểm tra & tải về từ Google Sheet theo UDID thật
+    [self setBusy:YES];
+    [self appendLog:[NSString stringWithFormat:@"[CLOUD KEY] Đang kiểm tra UDID %@ trên Google Sheet...", udid]];
+    NSString *encUdid = [udid stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: udid;
+    NSString *urlStr = [NSString stringWithFormat:@"%@?token=%@&udid=%@", kCloudKeySheetURL, kCloudKeySheetToken, encUdid];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
+    req.timeoutInterval = 15;
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSDictionary *cloudKey = nil;
+        NSString *errMsg = nil;
+        if (err) {
+            errMsg = err.localizedDescription;
+        } else if (data) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]] && [obj[@"status"] isEqualToString:@"found"] && [obj[@"data"] isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *d = obj[@"data"];
+                if ([d[@"Packaged"] length] > 0 && [d[@"Packaged6"] length] > 0) {
+                    cloudKey = d;
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cloudKey) {
+                [self applyKeyDictToMaster:cloudKey keyNames:keyNames completion:^(BOOL ok) {
+                    [self setBusy:NO];
+                    [self refreshDashboard];
+                    [self appendLog:[NSString stringWithFormat:@"[CLOUD KEY OK] Đã tải Key từ Google Sheet cho UDID %@", udid]];
+                    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"☁️ Tải Key từ Sheet thành công!"
+                        message:[NSString stringWithFormat:@"Đã nhận diện máy UDID:\n%@\nvà nạp tự động Packaged..Packaged6 + lưu device_key.json.", udid]
+                        preferredStyle:UIAlertControllerStyleAlert];
+                    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [self presentViewController:ac animated:YES completion:nil];
+                }];
+            } else {
+                [self setBusy:NO];
+                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY] Chưa có Key trên máy & chưa có trên Sheet (UDID: %@)", udid]];
+                NSString *m = errMsg
+                    ? [NSString stringWithFormat:@"Không kết nối được Google Sheet: %@\nUDID máy: %@", errMsg, udid]
+                    : [NSString stringWithFormat:@"Chưa tìm thấy Key trên máy và UDID này chưa có trên Google Sheet:\n%@\n\nHãy lấy Key 1 lần đầu (từ XoaInfo.app hoặc device_key.json) rồi bấm Lấy Key để tự lưu lên Sheet.", udid];
+                UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Chưa có Key" message:m preferredStyle:UIAlertControllerStyleAlert];
+                [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:errAc animated:YES completion:nil];
+            }
+        });
+    }] resume];
 }
 
 #pragma mark - Navigation
