@@ -26,6 +26,7 @@ jobs:
             ui_src/MainViewController.m \
             ui_src/FakeInfoDetailViewController.m \
             ui_src/AppListViewController.m \
+            ui_src/KeepFoldersViewController.m \
             ui_src/RRSListViewController.m \
             ui_src/FakeSettingsViewController.m \
             -o build/Payload/FakeInfo.app/FakeInfo

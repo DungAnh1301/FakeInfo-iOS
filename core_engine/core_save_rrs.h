@@ -1892,6 +1892,22 @@ static int execute_save_rrs_reset(const char *cmd, char *out_json, size_t out_sz
                     packed_count++;
                     total_packed_files += fcnt;
                 }
+                if (strcmp(ptok, "com.apple.mobilesafari") == 0 && access("/private/var/mobile/Library/Safari", F_OK) == 0) {
+                    char saf_tar[600], tar_bin[1024];
+                    snprintf(saf_tar, sizeof(saf_tar), "%s/SafariLib.tar.gzip", profile_dir);
+                    snprintf(tar_bin, sizeof(tar_bin), "%s/bin/tar", get_delinfo_bundle_dir());
+                    if (access(tar_bin, X_OK) == 0) {
+                        char *const targv[] = {tar_bin, (char *)"-czf", saf_tar, (char *)"-C", (char *)"/", (char *)"private/var/mobile/Library/Safari", NULL};
+                        pid_t tpid = -1;
+                        extern char **environ;
+                        if (posix_spawn(&tpid, tar_bin, NULL, NULL, targv, environ) == 0 && tpid > 0) {
+                            int st = 0;
+                            waitpid(tpid, &st, 0);
+                            chown(saf_tar, 501, 501);
+                            chmod(saf_tar, 0644);
+                        }
+                    }
+                }
             }
             ptok = strtok_r(NULL, ",; \t\r\n", &sp);
         }
@@ -2018,6 +2034,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
             struct dirent *de;
             while ((de = readdir(dp)) != NULL) {
                 size_t l = strlen(de->d_name);
+                if (strcmp(de->d_name, "SafariLib.tar.gzip") == 0) continue;
                 if (l > 9 && strcmp(de->d_name + l - 9, ".tar.gzip") == 0) {
                     char bid[256];
                     size_t bl = l - 9;
@@ -2237,6 +2254,23 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                 }
             }
             tok = strtok_r(NULL, ",; \t\r\n", &sp);
+        }
+    }
+
+    // 3.1 Restore SafariLib.tar.gzip (/private/var/mobile/Library/Safari) if present in RRS (1:1 XoaInfo.app)
+    {
+        char saf_tar[600], tar_bin[1024];
+        snprintf(saf_tar, sizeof(saf_tar), "%s/SafariLib.tar.gzip", profile_dir);
+        snprintf(tar_bin, sizeof(tar_bin), "%s/bin/tar", app_dir);
+        if (access(saf_tar, R_OK) == 0 && access(tar_bin, X_OK) == 0) {
+            kill_process_by_name("MobileSafari");
+            char *const targv[] = {tar_bin, (char *)"-xzf", saf_tar, (char *)"-C", (char *)"/", NULL};
+            pid_t tpid = -1;
+            extern char **environ;
+            if (posix_spawn(&tpid, tar_bin, NULL, NULL, targv, environ) == 0 && tpid > 0) {
+                int st = 0;
+                waitpid(tpid, &st, 0);
+            }
         }
     }
 

@@ -294,48 +294,146 @@ static int remove_dir_contents_recursive(const char *path, const char *keep_name
     return 0;
 }
 
-static int wipe_single_container(const char *container_path) {
+static int load_ignore_list_for_bundle(const char *bundle_id, char ignores[][256], int max_items) {
+    if (!bundle_id || !bundle_id[0] || max_items <= 0) return 0;
+    const char *plist_path = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
+    FILE *f = fopen(plist_path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(f); return 0; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return 0; }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+
+    int count = 0;
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, buf, (CFIndex)rd);
+    free(buf);
+    if (!data) return 0;
+    CFPropertyListRef plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListImmutable, NULL, NULL);
+    CFRelease(data);
+    if (!plist) return 0;
+
+    if (CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
+        CFDictionaryRef dict = (CFDictionaryRef)plist;
+        CFTypeRef igObj = CFDictionaryGetValue(dict, CFSTR("ListIgnoreApps"));
+        if (igObj && CFGetTypeID(igObj) == CFDictionaryGetTypeID()) {
+            CFStringRef kBid = CFStringCreateWithCString(kCFAllocatorDefault, bundle_id, kCFStringEncodingUTF8);
+            if (kBid) {
+                CFTypeRef arrObj = CFDictionaryGetValue((CFDictionaryRef)igObj, kBid);
+                CFRelease(kBid);
+                if (arrObj && CFGetTypeID(arrObj) == CFArrayGetTypeID()) {
+                    CFArrayRef arr = (CFArrayRef)arrObj;
+                    CFIndex n = CFArrayGetCount(arr);
+                    for (CFIndex i = 0; i < n && count < max_items; i++) {
+                        CFTypeRef item = CFArrayGetValueAtIndex(arr, i);
+                        if (item && CFGetTypeID(item) == CFStringGetTypeID()) {
+                            if (CFStringGetCString((CFStringRef)item, ignores[count], 256, kCFStringEncodingUTF8) && ignores[count][0]) {
+                                count++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CFRelease(plist);
+    return count;
+}
+
+static int path_match_mode(const char *rel, char ignores[][256], int ig_cnt) {
+    // Returns: 2 = exact/inside ignored (keep completely), 1 = parent of an ignored path (recurse), 0 = safe to delete
+    // Always keep essential metadata & XoaInfo config files
+    static const char *always_keep[] = {
+        ".com.apple.mobile_container_manager.metadata.plist",
+        "Documents/XoainfoConfig",
+        "Library/Preferences/com.ienthach.XoaInfoConfig.plist",
+        "Library/Preferences/AppsCrash.plist",
+        "Library/Caches/com.apple.dyld"
+    };
+    int ak_cnt = (int)(sizeof(always_keep) / sizeof(always_keep[0]));
+    size_t rlen = strlen(rel);
+    int mode = 0;
+
+    for (int i = 0; i < ak_cnt; i++) {
+        const char *k = always_keep[i];
+        size_t klen = strlen(k);
+        if (strcmp(rel, k) == 0 || (rlen > klen && strncmp(rel, k, klen) == 0 && rel[klen] == '/')) return 2;
+        if (klen > rlen && strncmp(k, rel, rlen) == 0 && k[rlen] == '/') mode = 1;
+    }
+    for (int i = 0; i < ig_cnt; i++) {
+        const char *k = ignores[i];
+        while (*k == '/') k++;
+        size_t klen = strlen(k);
+        while (klen > 0 && k[klen - 1] == '/') klen--;
+        if (klen == 0) continue;
+        if (rlen == klen && strncmp(rel, k, klen) == 0) return 2;
+        if (rlen > klen && strncmp(rel, k, klen) == 0 && rel[klen] == '/') return 2;
+        if (klen > rlen && strncmp(k, rel, rlen) == 0 && k[rlen] == '/') mode = 1;
+    }
+    return mode;
+}
+
+static void wipe_container_respecting_ignores(const char *root_path, const char *rel_prefix, char ignores[][256], int ig_cnt) {
+    char dir_path[1024];
+    if (rel_prefix && rel_prefix[0]) snprintf(dir_path, sizeof(dir_path), "%s/%s", root_path, rel_prefix);
+    else snprintf(dir_path, sizeof(dir_path), "%s", root_path);
+
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char child_rel[512];
+        if (rel_prefix && rel_prefix[0]) snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, ent->d_name);
+        else snprintf(child_rel, sizeof(child_rel), "%s", ent->d_name);
+
+        char child_full[1024];
+        snprintf(child_full, sizeof(child_full), "%s/%s", dir_path, ent->d_name);
+
+        int m = path_match_mode(child_rel, ignores, ig_cnt);
+        if (m == 2) continue;
+
+        struct stat st;
+        if (lstat(child_full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (m == 1) {
+                wipe_container_respecting_ignores(root_path, child_rel, ignores, ig_cnt);
+            } else {
+                remove_dir_contents_recursive(child_full, NULL, NULL);
+                rmdir(child_full);
+            }
+        } else {
+            unlink(child_full);
+        }
+    }
+    closedir(d);
+}
+
+static int wipe_single_container_ex(const char *container_path, const char *bundle_id) {
     if (!container_path || strlen(container_path) == 0 || access(container_path, F_OK) != 0) {
         return -1;
     }
-    char p[1024];
+    char ignores[64][256];
+    int ig_cnt = load_ignore_list_for_bundle(bundle_id, ignores, 64);
 
-    // 1. Clean Documents (keep ONLY XoainfoConfig, automatically removes legacy FakeInfoConfig)
-    snprintf(p, sizeof(p), "%s/Documents", container_path);
-    mkdir(p, 0755);
-    remove_dir_contents_recursive(p, "XoainfoConfig", NULL);
-    chown(p, 501, 501);
+    wipe_container_respecting_ignores(container_path, "", ignores, ig_cnt);
 
-    // 2. Clean Library (keep Preferences & Caches)
-    snprintf(p, sizeof(p), "%s/Library", container_path);
-    mkdir(p, 0755);
-    remove_dir_contents_recursive(p, "Preferences", "Caches");
-    chown(p, 501, 501);
-
-    // 2.1 Clean Preferences (keep com.ienthach.XoaInfoConfig.plist & AppsCrash.plist)
-    snprintf(p, sizeof(p), "%s/Library/Preferences", container_path);
-    mkdir(p, 0755);
-    remove_dir_contents_recursive(p, "com.ienthach.XoaInfoConfig.plist", "AppsCrash.plist");
-    chown(p, 501, 501);
-
-    // 2.2 Clean Caches (keep com.apple.dyld)
-    snprintf(p, sizeof(p), "%s/Library/Caches", container_path);
-    mkdir(p, 0755);
-    remove_dir_contents_recursive(p, "com.apple.dyld", NULL);
-    chown(p, 501, 501);
-
-    // 3. Clean tmp completely
-    snprintf(p, sizeof(p), "%s/tmp", container_path);
-    remove_dir_contents_recursive(p, NULL, NULL);
-    mkdir(p, 0755);
-    chown(p, 501, 501);
-
-    // 4. Clean SystemData (if any)
-    snprintf(p, sizeof(p), "%s/SystemData", container_path);
-    if (access(p, F_OK) == 0) {
-        remove_dir_contents_recursive(p, NULL, NULL);
+    // Ensure standard iOS container skeleton directories exist with mobile:mobile (501:501)
+    const char *skeleton[] = {"Documents", "Library", "Library/Preferences", "Library/Caches", "tmp"};
+    for (int i = 0; i < 5; i++) {
+        char p[1024];
+        snprintf(p, sizeof(p), "%s/%s", container_path, skeleton[i]);
+        mkdir(p, 0755);
+        chown(p, 501, 501);
     }
     return 0;
+}
+
+static int wipe_single_container(const char *container_path) {
+    return wipe_single_container_ex(container_path, NULL);
 }
 
 static void wipe_shared_app_group(const char *group_path) {
@@ -566,7 +664,7 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
                     wipe_safari_system_traces();
                 }
             }
-            if (target_path[0] != '\0' && wipe_single_container(target_path) == 0) {
+            if (target_path[0] != '\0' && wipe_single_container_ex(target_path, eff_bid) == 0) {
                 wiped_count++;
             }
             for (int g = 0; g < group_cnt; g++) {

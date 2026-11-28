@@ -1,15 +1,18 @@
 #import "AppListViewController.h"
+#import "KeepFoldersViewController.h"
 #import "FakeInfoBridge.h"
 #import <objc/runtime.h>
 
 @interface AppEntry : NSObject
 @property (copy, nonatomic) NSString *bundleId;
 @property (copy, nonatomic) NSString *displayName;
+@property (copy, nonatomic) NSString *containerPath;
 @property (assign, nonatomic) BOOL isSystem;
 @property (assign, nonatomic) BOOL inReset;
 @property (assign, nonatomic) BOOL inRetention;
 @property (assign, nonatomic) BOOL isInjected;
 @property (assign, nonatomic) BOOL isBusy;
+@property (assign, nonatomic) NSUInteger keepCount;
 @end
 
 @implementation AppEntry
@@ -58,7 +61,10 @@
     UIBarButtonItem *saveBtn = [[UIBarButtonItem alloc] initWithTitle:@"Lưu" style:UIBarButtonItemStyleDone target:self action:@selector(onSaveLists)];
     UIBarButtonItem *scanBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadAll)];
     self.navigationItem.rightBarButtonItems = @[saveBtn, scanBtn];
+}
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self reloadAll];
 }
 
@@ -70,6 +76,7 @@
     [self.allApps removeAllObjects];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *containers = [NSMutableDictionary dictionary];
     NSMutableSet<NSString *> *sysSet = [NSMutableSet set];
 
     Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
@@ -82,15 +89,19 @@
                 NSString *atype = [proxy respondsToSelector:@selector(applicationType)] ? [proxy performSelector:@selector(applicationType)] : @"";
                 if (!bid.length) continue;
                 if ([bid isEqualToString:@"com.ienthach.fakeinfo"]) continue;
+
+                NSURL *cURL = [proxy respondsToSelector:@selector(dataContainerURL)] ? [proxy performSelector:@selector(dataContainerURL)] : nil;
+                NSString *cPath = cURL.path ?: @"";
+
                 BOOL isAppleSys = [bid hasPrefix:@"com.apple."];
                 BOOL isUserOrTrollStore = [atype isEqualToString:@"User"] || !isAppleSys;
-                BOOL includeAppleSys = [bid isEqualToString:@"com.apple.mobilesafari"] ||
-                                       [bid isEqualToString:@"com.apple.AppStore"] ||
-                                       [bid isEqualToString:@"com.apple.Preferences"];
+                // Include ALL Apple system apps that have a real Data Container (1:1 XoaInfo.app: Safari, App Store, Calendar, Mail, Maps, Notes, Weather, etc.)
+                BOOL includeAppleSys = isAppleSys && (cPath.length > 0 || [bid isEqualToString:@"com.apple.mobilesafari"]);
                 if (isUserOrTrollStore || includeAppleSys) {
                     NSString *name = [proxy respondsToSelector:@selector(localizedName)] ? [proxy performSelector:@selector(localizedName)] : bid;
                     [seen addObject:bid];
                     names[bid] = name.length ? name : bid;
+                    if (cPath.length > 0) containers[bid] = cPath;
                     if (isAppleSys) [sysSet addObject:bid];
                 }
             }
@@ -100,6 +111,7 @@
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
     NSSet *resetSet = [NSSet setWithArray:([cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[])];
     NSSet *retSet = [NSSet setWithArray:([cfg[@"ListAppRetention"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppRetention"] : @[])];
+    NSDictionary *igMap = [cfg[@"ListIgnoreApps"] isKindOfClass:[NSDictionary class]] ? cfg[@"ListIgnoreApps"] : @{};
     for (NSString *b in resetSet) [seen addObject:b];
     for (NSString *b in retSet) [seen addObject:b];
 
@@ -111,7 +123,12 @@
             BOOL aTick = (self.mode == AppListModeReset) ? [resetSet containsObject:a] : [retSet containsObject:a];
             BOOL bTick = (self.mode == AppListModeReset) ? [resetSet containsObject:b] : [retSet containsObject:b];
             if (aTick != bTick) return aTick ? NSOrderedAscending : NSOrderedDescending;
-            return [a caseInsensitiveCompare:b];
+            BOOL aSys = [sysSet containsObject:a] || [a hasPrefix:@"com.apple."];
+            BOOL bSys = [sysSet containsObject:b] || [b hasPrefix:@"com.apple."];
+            if (aSys != bSys) return aSys ? NSOrderedDescending : NSOrderedAscending;
+            NSString *na = names[a] ?: a;
+            NSString *nb = names[b] ?: b;
+            return [na caseInsensitiveCompare:nb];
         }];
 
         [self.allApps removeAllObjects];
@@ -119,11 +136,14 @@
             AppEntry *e = [[AppEntry alloc] init];
             e.bundleId = bid;
             e.displayName = names[bid] ?: bid;
+            e.containerPath = containers[bid] ?: @"";
             e.isSystem = [sysSet containsObject:bid] || [bid hasPrefix:@"com.apple."];
             e.inReset = [resetSet containsObject:bid];
             e.inRetention = [retSet containsObject:bid];
             e.isInjected = [injSet containsObject:bid];
             e.isBusy = NO;
+            NSArray *igArr = [igMap[bid] isKindOfClass:[NSArray class]] ? igMap[bid] : @[];
+            e.keepCount = igArr.count;
             [self.allApps addObject:e];
         }
         [self updateSearchResultsForSearchController:self.searchController];
@@ -173,6 +193,23 @@
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+- (void)onOpenKeepFolders:(UIButton *)sender {
+    NSInteger row = sender.tag;
+    if (row < 0 || row >= (NSInteger)self.filteredApps.count) return;
+    AppEntry *e = self.filteredApps[row];
+    if (e.containerPath.length == 0) {
+        [self showAlertTitle:@"Không có Data Container" msg:[NSString stringWithFormat:@"%@ không có thư mục dữ liệu riêng.", e.displayName]];
+        return;
+    }
+    KeepFoldersViewController *vc = [[KeepFoldersViewController alloc] initWithBundleId:e.bundleId
+                                                                            displayName:e.displayName
+                                                                          containerPath:e.containerPath
+                                                                            relativeDir:@""
+                                                                            sharedKeeps:[NSMutableSet set]
+                                                                                 isRoot:YES];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return self.filteredApps.count;
 }
@@ -185,25 +222,41 @@
     }
     AppEntry *e = self.filteredApps[indexPath.row];
     BOOL checked = (self.mode == AppListModeReset) ? e.inReset : e.inRetention;
-    cell.textLabel.text = e.isSystem ? [NSString stringWithFormat:@"🌐 %@", e.displayName] : e.displayName;
 
-    NSString *statusStr = e.isBusy ? @"Đang xử lý..." : (e.isInjected ? @"Dylib: ON ✅" : @"Dylib: OFF");
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", e.bundleId, statusStr];
-    if (@available(iOS 13.0, *)) {
-        cell.detailTextLabel.textColor = e.isInjected ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
+    NSString *prefix = checked ? @"☑️ " : @"⬜️ ";
+    cell.textLabel.text = [NSString stringWithFormat:@"%@%@%@", prefix, e.isSystem ? @"🌐 " : @"", e.displayName];
+
+    NSString *statusStr;
+    if (e.isBusy) {
+        statusStr = @"Đang xử lý...";
+    } else if (e.isSystem) {
+        statusStr = @"Hệ thống (Data Container)";
     } else {
-        cell.detailTextLabel.textColor = e.isInjected ? [UIColor colorWithRed:0 green:0.55 blue:0.2 alpha:1] : [UIColor grayColor];
+        statusStr = e.isInjected ? @"Dylib: ON ✅" : @"Dylib: OFF";
+    }
+    NSString *keepStr = (e.keepCount > 0) ? [NSString stringWithFormat:@" · Giữ: %lu", (unsigned long)e.keepCount] : @"";
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@%@", e.bundleId, statusStr, keepStr];
+    if (@available(iOS 13.0, *)) {
+        if (e.isSystem) cell.detailTextLabel.textColor = [UIColor systemBlueColor];
+        else cell.detailTextLabel.textColor = e.isInjected ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
     }
 
     if (e.isBusy) {
         UIActivityIndicatorView *sp = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
         [sp startAnimating];
         cell.accessoryView = sp;
-        cell.accessoryType = UITableViewCellAccessoryNone;
+    } else if (e.containerPath.length > 0) {
+        UIButton *folderBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        folderBtn.frame = CGRectMake(0, 0, 38, 34);
+        folderBtn.tag = indexPath.row;
+        [folderBtn setTitle:@"📁" forState:UIControlStateNormal];
+        folderBtn.titleLabel.font = [UIFont systemFontOfSize:19];
+        [folderBtn addTarget:self action:@selector(onOpenKeepFolders:) forControlEvents:UIControlEventTouchUpInside];
+        cell.accessoryView = folderBtn;
     } else {
         cell.accessoryView = nil;
-        cell.accessoryType = checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     }
+    cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
 }
 
@@ -221,8 +274,13 @@
         nowChecked = e.inRetention;
     }
 
+    // Apple system apps (/Applications/...) are read-only SSV -> never inject/eject dylib, only manage Data Container & SafariLib!
+    if (e.isSystem) {
+        [self.tableView reloadData];
+        return;
+    }
+
     if (nowChecked && !e.isInjected) {
-        // Tự động tiêm dylib khi tích chọn
         e.isBusy = YES;
         [self.tableView reloadData];
         NSString *cmd = [NSString stringWithFormat:@"inject:%@", e.bundleId];
@@ -236,7 +294,6 @@
             [self.tableView reloadData];
         }];
     } else if (!nowChecked && !e.inReset && !e.inRetention && e.isInjected) {
-        // Tự động gỡ tiêm dylib khi bỏ tích hoàn toàn khỏi cả Reset & Lưu RRS
         e.isBusy = YES;
         [self.tableView reloadData];
         NSString *cmd = [NSString stringWithFormat:@"eject:%@", e.bundleId];
