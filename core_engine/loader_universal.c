@@ -1350,7 +1350,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         } else {
             char target[1024];
             snprintf(target, sizeof(target), "/private/var/mobile/Media/XoaInfo/%s", folder);
-            remove_dir_recursive(target);
+            fg_remove_dir_recursive(target);
             snprintf(resp_out, max_resp, "{\"status\":\"success\",\"deleted\":\"%s\"}", folder);
         }
 
