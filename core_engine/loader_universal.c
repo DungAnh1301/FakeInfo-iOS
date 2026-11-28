@@ -22,7 +22,6 @@
 #include <sys/stat.h>
 #include <spawn.h>
 #include <sys/wait.h>
-#include <CoreFoundation/CoreFoundation.h>
 
 static int kill_process_by_name(const char *proc_name);
 #include "fake_generator.h"
@@ -297,50 +296,32 @@ static int remove_dir_contents_recursive(const char *path, const char *keep_name
 
 static int load_ignore_list_for_bundle(const char *bundle_id, char ignores[][256], int max_items) {
     if (!bundle_id || !bundle_id[0] || max_items <= 0) return 0;
-    const char *plist_path = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
-    FILE *f = fopen(plist_path, "rb");
-    if (!f) return 0;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(f); return 0; }
-    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
-    if (!buf) { fclose(f); return 0; }
-    size_t rd = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-
+    fg_id pool = ((fg_id(*)(fg_id, fg_SEL))objc_msgSend)(((fg_id(*)(fg_id, fg_SEL))objc_msgSend)(objc_getClass("NSAutoreleasePool"), sel_registerName("alloc")), sel_registerName("init"));
     int count = 0;
-    CFDataRef data = CFDataCreate(kCFAllocatorDefault, buf, (CFIndex)rd);
-    free(buf);
-    if (!data) return 0;
-    CFPropertyListRef plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListImmutable, NULL, NULL);
-    CFRelease(data);
-    if (!plist) return 0;
-
-    if (CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
-        CFDictionaryRef dict = (CFDictionaryRef)plist;
-        CFTypeRef igObj = CFDictionaryGetValue(dict, CFSTR("ListIgnoreApps"));
-        if (igObj && CFGetTypeID(igObj) == CFDictionaryGetTypeID()) {
-            CFStringRef kBid = CFStringCreateWithCString(kCFAllocatorDefault, bundle_id, kCFStringEncodingUTF8);
-            if (kBid) {
-                CFTypeRef arrObj = CFDictionaryGetValue((CFDictionaryRef)igObj, kBid);
-                CFRelease(kBid);
-                if (arrObj && CFGetTypeID(arrObj) == CFArrayGetTypeID()) {
-                    CFArrayRef arr = (CFArrayRef)arrObj;
-                    CFIndex n = CFArrayGetCount(arr);
-                    for (CFIndex i = 0; i < n && count < max_items; i++) {
-                        CFTypeRef item = CFArrayGetValueAtIndex(arr, i);
-                        if (item && CFGetTypeID(item) == CFStringGetTypeID()) {
-                            if (CFStringGetCString((CFStringRef)item, ignores[count], 256, kCFStringEncodingUTF8) && ignores[count][0]) {
-                                count++;
-                            }
+    fg_id nsPath = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist");
+    fg_id dict = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(objc_getClass("NSDictionary"), sel_registerName("dictionaryWithContentsOfFile:"), nsPath);
+    if (dict) {
+        fg_id kIg = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "ListIgnoreApps");
+        fg_id igMap = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(dict, sel_registerName("objectForKey:"), kIg);
+        if (igMap && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(igMap, sel_registerName("isKindOfClass:"), objc_getClass("NSDictionary"))) {
+            fg_id kBid = ((fg_id(*)(fg_id, fg_SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), bundle_id);
+            fg_id arr = ((fg_id(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(igMap, sel_registerName("objectForKey:"), kBid);
+            if (arr && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(arr, sel_registerName("isKindOfClass:"), objc_getClass("NSArray"))) {
+                unsigned long n = ((unsigned long(*)(fg_id, fg_SEL))objc_msgSend)(arr, sel_registerName("count"));
+                for (unsigned long i = 0; i < n && count < max_items; i++) {
+                    fg_id item = ((fg_id(*)(fg_id, fg_SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), i);
+                    if (item && ((int(*)(fg_id, fg_SEL, fg_id))objc_msgSend)(item, sel_registerName("isKindOfClass:"), objc_getClass("NSString"))) {
+                        const char *s = ((const char *(*)(fg_id, fg_SEL))objc_msgSend)(item, sel_registerName("UTF8String"));
+                        if (s && s[0]) {
+                            snprintf(ignores[count], 256, "%s", s);
+                            count++;
                         }
                     }
                 }
             }
         }
     }
-    CFRelease(plist);
+    if (pool) ((void(*)(fg_id, fg_SEL))objc_msgSend)(pool, sel_registerName("drain"));
     return count;
 }
 
@@ -999,7 +980,6 @@ int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
 
 #include <spawn.h>
 #include <sys/wait.h>
-#include <CoreFoundation/CoreFoundation.h>
 
 #define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
 extern int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr, uid_t persona_id, uint32_t flags);
