@@ -500,14 +500,14 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             if (foundKeyDict[k]) cleanDict[k] = foundKeyDict[k];
         }
         [self setBusy:YES];
-        [self appendLog:[NSString stringWithFormat:@"[LẤY KEY] Đang nạp từ %@ & đẩy lên Sheet (UDID: %@)...", foundSource, udid]];
+        [self appendLog:@"[LẤY KEY] Đang nạp Key..."];
         [self applyKeyDictToMaster:cleanDict keyNames:keyNames completion:^(BOOL ok) {
             [self uploadKeyDictToCloud:cleanDict udid:udid completion:^(NSString *cloudNote) {
                 [self setBusy:NO];
                 [self refreshDashboard];
-                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] %@ | %@", foundSource, cloudNote]];
+                [self appendLog:@"[LẤY KEY OK] Đã kích hoạt Key thành công"];
                 UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
-                    message:[NSString stringWithFormat:@"Nguồn: %@\nUDID: %@\n%@", foundSource, udid, cloudNote]
+                    message:@"Đã nạp và kích hoạt Key cho thiết bị này."
                     preferredStyle:UIAlertControllerStyleAlert];
                 [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:ac animated:YES completion:nil];
@@ -516,9 +516,9 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         return;
     }
 
-    // 3. Cục bộ chưa có -> Tự động kiểm tra & tải về từ Google Sheet theo UDID thật
+    // 3. Cục bộ chưa có -> Tự động kiểm tra & tải Key ngầm theo UDID
     [self setBusy:YES];
-    [self appendLog:[NSString stringWithFormat:@"[CLOUD KEY] Đang kiểm tra UDID %@ trên Google Sheet...", udid]];
+    [self appendLog:@"[LẤY KEY] Đang kiểm tra Key..."];
     NSString *encUdid = [udid stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: udid;
     NSString *urlStr = [NSString stringWithFormat:@"%@?token=%@&udid=%@", kCloudKeySheetURL, kCloudKeySheetToken, encUdid];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
@@ -543,19 +543,19 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
                 [self applyKeyDictToMaster:cloudKey keyNames:keyNames completion:^(BOOL ok) {
                     [self setBusy:NO];
                     [self refreshDashboard];
-                    [self appendLog:[NSString stringWithFormat:@"[CLOUD KEY OK] Đã tải Key từ Google Sheet cho UDID %@", udid]];
-                    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"☁️ Tải Key từ Sheet thành công!"
-                        message:[NSString stringWithFormat:@"Đã nhận diện máy UDID:\n%@\nvà nạp tự động Packaged..Packaged6 + lưu device_key.json.", udid]
+                    [self appendLog:@"[LẤY KEY OK] Đã kích hoạt Key thành công"];
+                    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
+                        message:@"Đã nạp và kích hoạt Key cho thiết bị này."
                         preferredStyle:UIAlertControllerStyleAlert];
                     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                     [self presentViewController:ac animated:YES completion:nil];
                 }];
             } else {
                 [self setBusy:NO];
-                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY] Chưa có Key trên máy & chưa có trên Sheet (UDID: %@)", udid]];
+                [self appendLog:@"[LẤY KEY] Không kết nối / Chưa có Key"];
                 NSString *m = errMsg
-                    ? [NSString stringWithFormat:@"Không kết nối được Google Sheet: %@\nUDID máy: %@", errMsg, udid]
-                    : [NSString stringWithFormat:@"Chưa tìm thấy Key trên máy và UDID này chưa có trên Google Sheet:\n%@\n\nHãy lấy Key 1 lần đầu (từ XoaInfo.app hoặc device_key.json) rồi bấm Lấy Key để tự lưu lên Sheet.", udid];
+                    ? @"Không kết nối được máy chủ Key. Vui lòng kiểm tra mạng rồi thử lại."
+                    : @"Chưa tìm thấy Key cho thiết bị này.";
                 UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Chưa có Key" message:m preferredStyle:UIAlertControllerStyleAlert];
                 [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:errAc animated:YES completion:nil];
