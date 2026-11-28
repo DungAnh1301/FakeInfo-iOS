@@ -296,7 +296,7 @@ static int remove_dir_contents_recursive(const char *path, const char *keep_name
 
 static int load_ignore_list_for_bundle(const char *bundle_id, char ignores[][256], int max_items) {
     if (!bundle_id || !bundle_id[0] || max_items <= 0) return 0;
-    if (fg_objc_init() != 0) return 0;
+    if (!init_foundation_objc()) return 0;
     fg_id (*m0)(fg_id, fg_SEL) = (fg_id(*)(fg_id, fg_SEL))g_fg_objc.msg;
     fg_id (*m1)(fg_id, fg_SEL, fg_id) = (fg_id(*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg;
     fg_id (*m1s)(fg_id, fg_SEL, const char *) = (fg_id(*)(fg_id, fg_SEL, const char *))g_fg_objc.msg;
