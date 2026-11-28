@@ -1229,6 +1229,38 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         return -1;
     }
 
+    // 1.1 Respect saved Settings from master plist when not overridden by cmd directives (standalone FakeInfo.app!)
+    {
+        char vbuf[64];
+        #define APPLY_DICT_OPT(cmd_key, plist_key, var_name) do { \
+            if (!strstr(cmd, cmd_key "=")) { \
+                if (nsdict_get_cstr(dict, plist_key, vbuf, sizeof(vbuf))) { \
+                    var_name = (strcasecmp(vbuf, "YES") == 0 || strcmp(vbuf, "1") == 0 || strcasecmp(vbuf, "true") == 0) ? 1 : 0; \
+                } \
+            } \
+        } while (0)
+        APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
+        APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
+        APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
+        APPLY_DICT_OPT("opt_screen",       "optionFakeScreenSize", opt_screen);
+        APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
+        APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);
+        APPLY_DICT_OPT("opt_check_ip",     "optionCheckIP",        opt_check_ip);
+        APPLY_DICT_OPT("opt_loc",          "optionFakeLocation",   opt_loc);
+        APPLY_DICT_OPT("opt_tz",           "optionFakeTimeZone",   opt_tz);
+        APPLY_DICT_OPT("opt_locale",       "optionFakeLocale",     opt_locale);
+        APPLY_DICT_OPT("opt_lang",         "optionFakeLanguage",   opt_lang);
+        APPLY_DICT_OPT("opt_carrier",      "optionFakeCarrier",    opt_carrier);
+        APPLY_DICT_OPT("opt_rand_carrier", "optionRandomCarrier",  opt_rand_carr);
+        APPLY_DICT_OPT("opt_serial",       "optionSerial",         opt_serial);
+        APPLY_DICT_OPT("opt_serial_sys",   "optionSerialSystem",   opt_serial_sys);
+        APPLY_DICT_OPT("opt_motion",       "optionFakeMotion",     opt_motion);
+        #undef APPLY_DICT_OPT
+        if (!opt_troll) {
+            opt_model = opt_ver = opt_screen = opt_fullscreen = opt_name = opt_loc = opt_tz = opt_locale = opt_lang = opt_carrier = opt_serial = opt_motion = 0;
+        }
+    }
+
     // 2. Live IP Check directly on iPhone (over current VPN/Wi-Fi)
     int ip_ok = 0;
     if (opt_check_ip && ip[0] == '\0') {
@@ -1283,6 +1315,14 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         }
         if (exact_f >= 0) idx_from = exact_f;
         else if (sub_f >= 0) idx_from = sub_f;
+    } else {
+        char pbuf[32];
+        if (nsdict_get_cstr(dict, "FromModel", pbuf, sizeof(pbuf))) {
+            int fpos = atoi(pbuf);
+            for (int i = 0; i < g_models_count; i++) {
+                if (g_models[i].pos >= fpos) { idx_from = i; break; }
+            }
+        }
     }
     if (to_model[0]) {
         int exact_t = -1, sub_t = -1;
@@ -1292,6 +1332,14 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         }
         if (exact_t >= 0) idx_to = exact_t;
         else if (sub_t >= 0) idx_to = sub_t;
+    } else {
+        char pbuf[32];
+        if (nsdict_get_cstr(dict, "ToModel", pbuf, sizeof(pbuf))) {
+            int tpos = atoi(pbuf);
+            for (int i = g_models_count - 1; i >= 0; i--) {
+                if (g_models[i].pos <= tpos) { idx_to = i; break; }
+            }
+        }
     }
     if (idx_from > idx_to) { idx_from = 0; idx_to = g_models_count - 1; }
 
@@ -1309,6 +1357,24 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     // 4. Randomize iOS Version within [from_ver..to_ver] & compatible with selected_model->min_ios_code
     int vcode_min = from_ver[0] ? parse_ver_code(from_ver) : 0;
     int vcode_max = to_ver[0] ? parse_ver_code(to_ver) : 999999;
+    if (!from_ver[0]) {
+        char pbuf[32];
+        if (nsdict_get_cstr(dict, "FromVersion", pbuf, sizeof(pbuf))) {
+            int fvpos = atoi(pbuf);
+            for (int i = 0; i < g_versions_count; i++) {
+                if (g_versions[i].pos >= fvpos) { vcode_min = g_versions[i].ver_code; break; }
+            }
+        }
+    }
+    if (!to_ver[0]) {
+        char pbuf[32];
+        if (nsdict_get_cstr(dict, "ToVersion", pbuf, sizeof(pbuf))) {
+            int tvpos = atoi(pbuf);
+            for (int i = g_versions_count - 1; i >= 0; i--) {
+                if (g_versions[i].pos <= tvpos) { vcode_max = g_versions[i].ver_code; break; }
+            }
+        }
+    }
     const IOSVersion *ver_candidates[64];
     int ver_cand_count = 0;
     int v_range_min_pos = g_versions[0].pos;

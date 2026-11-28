@@ -549,14 +549,19 @@
 }
 
 - (void)onSaveRRSAndReset {
+    NSString *lastNote = [[NSUserDefaults standardUserDefaults] stringForKey:@"FakeInfo_LastRRSNote"] ?: @"";
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lưu RRS + Reset Data" message:@"Nhập tên ghi chú cho bản RRS này:" preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"Ví dụ: US-Acc-01";
+        tf.placeholder = @"Ví dụ: US-132";
+        tf.text = lastNote;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Lưu & Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         NSString *note = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (note.length == 0) note = @"FakeInfo-RRS";
+        [[NSUserDefaults standardUserDefaults] setObject:note forKey:@"FakeInfo_LastRRSNote"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
         NSString *cmd = [NSString stringWithFormat:@"save_rrs_reset:%@", note];
         [self setBusy:YES];
         [self appendLog:[NSString stringWithFormat:@"[LƯU RRS + RESET] Note=%@...", note]];
