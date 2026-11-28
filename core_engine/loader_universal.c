@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <CoreFoundation/CoreFoundation.h>
 
 static int kill_process_by_name(const char *proc_name);
 #include "fake_generator.h"
@@ -998,6 +999,7 @@ int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
 
 #include <spawn.h>
 #include <sys/wait.h>
+#include <CoreFoundation/CoreFoundation.h>
 
 #define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
 extern int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr, uid_t persona_id, uint32_t flags);
