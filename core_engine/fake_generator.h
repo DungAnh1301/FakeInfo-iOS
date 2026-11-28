@@ -1521,7 +1521,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_str(dict, "fakeSerial", serial);
     nsdict_set_str(dict, "fakeIMEI", imei_spaced);
     nsdict_set_str(dict, "fakeIMEI2", imei2_raw15);
-    nsdict_set_str(dict, "fakeMEID", "");
+    {
+        char meid14[16] = {0};
+        int mi = 0;
+        for (const char *p = imei_spaced; *p && mi < 14; p++) {
+            if (*p >= '0' && *p <= '9') meid14[mi++] = *p;
+        }
+        meid14[mi] = '\0';
+        nsdict_set_str(dict, "fakeMEID", meid14);
+    }
     nsdict_set_str(dict, "fakeUDID", udid);
     nsdict_set_str(dict, "fakePROIDHEX", proid_hex);
     nsdict_set_str(dict, "fakeECIDHEX", ecid_hex);
