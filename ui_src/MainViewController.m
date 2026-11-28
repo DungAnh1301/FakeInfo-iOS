@@ -1,5 +1,6 @@
 #import "MainViewController.h"
 #import "FakeInfoBridge.h"
+#import "FakeInfoDetailViewController.h"
 #import "AppListViewController.h"
 #import "RRSListViewController.h"
 #import "FakeSettingsViewController.h"
@@ -7,7 +8,10 @@
 
 @interface MainViewController ()
 @property (strong, nonatomic) UILabel *ipLabel;
+@property (strong, nonatomic) UIButton *btnCheckIP;
 @property (strong, nonatomic) UILabel *deviceInfoLabel;
+@property (strong, nonatomic) UILabel *rrsStatusLabel;
+@property (strong, nonatomic) UIButton *btnMoreInfo;
 @property (strong, nonatomic) UIButton *btnAppReset;
 @property (strong, nonatomic) UIButton *btnAppRRS;
 @property (strong, nonatomic) UIButton *btnVaultRRS;
@@ -17,6 +21,7 @@
 @property (strong, nonatomic) NSArray<UIButton *> *allButtons;
 @property (copy, nonatomic) NSString *selectedRRSFolder;
 @property (copy, nonatomic) NSString *selectedRRSNote;
+@property (copy, nonatomic) NSString *currentRRSDisplay;
 @end
 
 @implementation MainViewController
@@ -63,25 +68,89 @@
 
     UIStackView *stack = [[UIStackView alloc] init];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 12;
+    stack.spacing = 10;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [scroll addSubview:stack];
 
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:12],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:16],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:10],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-14],
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20]
     ]];
 
-    // 2. Card Thông số thiết bị & RRS đang chọn
+    // 1. Thanh IP VPN nhanh + nút Check IP
+    UIView *ipCard = [self makeCard];
+    self.ipLabel = [[UILabel alloc] init];
+    self.ipLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+    self.ipLabel.numberOfLines = 2;
+    self.ipLabel.text = @"IP VPN: Chưa kiểm tra";
+    self.ipLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.btnCheckIP = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.btnCheckIP setTitle:@"🌐 Check IP" forState:UIControlStateNormal];
+    self.btnCheckIP.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    self.btnCheckIP.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.btnCheckIP setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.btnCheckIP setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.btnCheckIP addTarget:self action:@selector(onCheckIP) forControlEvents:UIControlEventTouchUpInside];
+
+    [ipCard addSubview:self.ipLabel];
+    [ipCard addSubview:self.btnCheckIP];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.ipLabel.topAnchor constraintEqualToAnchor:ipCard.topAnchor constant:9],
+        [self.ipLabel.bottomAnchor constraintEqualToAnchor:ipCard.bottomAnchor constant:-9],
+        [self.ipLabel.leadingAnchor constraintEqualToAnchor:ipCard.leadingAnchor constant:12],
+        [self.btnCheckIP.leadingAnchor constraintEqualToAnchor:self.ipLabel.trailingAnchor constant:8],
+        [self.btnCheckIP.trailingAnchor constraintEqualToAnchor:ipCard.trailingAnchor constant:-12],
+        [self.btnCheckIP.centerYAnchor constraintEqualToAnchor:ipCard.centerYAnchor]
+    ]];
+    [stack addArrangedSubview:ipCard];
+
+    // 2. Card Thông số thiết bị Fake + nút "Xem thêm ›"
     UIView *devCard = [self makeCard];
+
+    UILabel *cardTitle = [[UILabel alloc] init];
+    cardTitle.text = @"Thông tin Fake";
+    cardTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightBold];
+    cardTitle.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.btnMoreInfo = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.btnMoreInfo setTitle:@"Xem thêm ›" forState:UIControlStateNormal];
+    self.btnMoreInfo.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    self.btnMoreInfo.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.btnMoreInfo addTarget:self action:@selector(onOpenFullFakeInfo) forControlEvents:UIControlEventTouchUpInside];
+
+    self.rrsStatusLabel = [[UILabel alloc] init];
+    self.rrsStatusLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    self.rrsStatusLabel.numberOfLines = 2;
+    self.rrsStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
     self.deviceInfoLabel = [[UILabel alloc] init];
     self.deviceInfoLabel.numberOfLines = 0;
-    self.deviceInfoLabel.font = [UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular];
+    self.deviceInfoLabel.font = [UIFont monospacedSystemFontOfSize:11.8 weight:UIFontWeightRegular];
     self.deviceInfoLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [devCard addSubview:cardTitle];
+    [devCard addSubview:self.btnMoreInfo];
+    [devCard addSubview:self.rrsStatusLabel];
     [devCard addSubview:self.deviceInfoLabel];
-    [self pinLabel:self.deviceInfoLabel inCard:devCard];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [cardTitle.topAnchor constraintEqualToAnchor:devCard.topAnchor constant:10],
+        [cardTitle.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
+        [self.btnMoreInfo.centerYAnchor constraintEqualToAnchor:cardTitle.centerYAnchor],
+        [self.btnMoreInfo.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
+
+        [self.rrsStatusLabel.topAnchor constraintEqualToAnchor:cardTitle.bottomAnchor constant:6],
+        [self.rrsStatusLabel.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
+        [self.rrsStatusLabel.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
+
+        [self.deviceInfoLabel.topAnchor constraintEqualToAnchor:self.rrsStatusLabel.bottomAnchor constant:6],
+        [self.deviceInfoLabel.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
+        [self.deviceInfoLabel.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
+        [self.deviceInfoLabel.bottomAnchor constraintEqualToAnchor:devCard.bottomAnchor constant:-10]
+    ]];
     [stack addArrangedSubview:devCard];
 
     // 3. Hàng nút phụ trợ 2x2: App Reset | App Lưu RRS / Lấy Key | Setting
@@ -112,14 +181,38 @@
     [stack addArrangedSubview:btnSaveReset];
     [stack addArrangedSubview:self.btnVaultRRS];
 
-    self.allButtons = @[self.btnAppReset, self.btnAppRRS, btnGetKey, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
+    self.allButtons = @[self.btnCheckIP, self.btnMoreInfo, self.btnAppReset, self.btnAppRRS, btnGetKey, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
 
-    // 5. Log mini
+    // 5. Log mini + nút Xoá log
+    UIView *logHeader = [[UIView alloc] init];
+    UILabel *logTitle = [[UILabel alloc] init];
+    logTitle.text = @"Nhật ký hoạt động";
+    logTitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    if (@available(iOS 13.0, *)) logTitle.textColor = [UIColor secondaryLabelColor];
+    logTitle.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButton *btnClearLog = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btnClearLog setTitle:@"Xoá log" forState:UIControlStateNormal];
+    btnClearLog.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    btnClearLog.translatesAutoresizingMaskIntoConstraints = NO;
+    [btnClearLog addTarget:self action:@selector(onClearLog) forControlEvents:UIControlEventTouchUpInside];
+
+    [logHeader addSubview:logTitle];
+    [logHeader addSubview:btnClearLog];
+    [NSLayoutConstraint activateConstraints:@[
+        [logTitle.leadingAnchor constraintEqualToAnchor:logHeader.leadingAnchor constant:4],
+        [logTitle.topAnchor constraintEqualToAnchor:logHeader.topAnchor],
+        [logTitle.bottomAnchor constraintEqualToAnchor:logHeader.bottomAnchor],
+        [btnClearLog.trailingAnchor constraintEqualToAnchor:logHeader.trailingAnchor constant:-4],
+        [btnClearLog.centerYAnchor constraintEqualToAnchor:logTitle.centerYAnchor]
+    ]];
+    [stack addArrangedSubview:logHeader];
+
     self.logView = [[UITextView alloc] init];
     self.logView.editable = NO;
-    self.logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.logView.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
     self.logView.layer.cornerRadius = 10;
-    [self.logView.heightAnchor constraintEqualToConstant:130].active = YES;
+    [self.logView.heightAnchor constraintEqualToConstant:115].active = YES;
     [stack addArrangedSubview:self.logView];
 }
 
@@ -139,15 +232,6 @@
     return v;
 }
 
-- (void)pinLabel:(UILabel *)lbl inCard:(UIView *)card {
-    [NSLayoutConstraint activateConstraints:@[
-        [lbl.topAnchor constraintEqualToAnchor:card.topAnchor constant:11],
-        [lbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:13],
-        [lbl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-13],
-        [lbl.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-11]
-    ]];
-}
-
 - (UIButton *)makeSmallButton:(NSString *)title action:(SEL)sel {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
@@ -158,7 +242,7 @@
         btn.backgroundColor = [UIColor whiteColor];
     }
     btn.layer.cornerRadius = 10;
-    [btn.heightAnchor constraintEqualToConstant:42].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:40].active = YES;
     [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -167,10 +251,10 @@
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
     [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    btn.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
     btn.backgroundColor = color;
     btn.layer.cornerRadius = 12;
-    [btn.heightAnchor constraintEqualToConstant:52].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:48].active = YES;
     [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -192,6 +276,10 @@
     }
 }
 
+- (void)onClearLog {
+    self.logView.text = @"";
+}
+
 - (void)refreshDashboard {
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
     NSArray *rApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
@@ -208,12 +296,13 @@
     [self.btnVaultRRS setTitle:[NSString stringWithFormat:@"📂 KHO LƯU RRS (%lu)", (unsigned long)rrsCount] forState:UIControlStateNormal];
 
     if (!cfg) {
-        self.deviceInfoLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
+        self.rrsStatusLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
+        self.deviceInfoLabel.text = @"";
         return;
     }
     BOOL hasKey = ([cfg[@"Packaged"] length] > 0 && [cfg[@"Packaged6"] length] > 0);
     NSString *lastRRS = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
-    NSString *rrsDisplay = @"(Máy mới - Chưa restore RRS)";
+    NSString *rrsDisplay = @"";
     if (lastRRS.length > 0) {
         NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
         NSString *ghichu = [NSString stringWithContentsOfFile:ghichuPath encoding:NSUTF8StringEncoding error:nil];
@@ -225,9 +314,21 @@
         rrsDisplay = noteName.length > 0
             ? [NSString stringWithFormat:@"%@ (%@)", noteName, lastRRS]
             : lastRRS;
+        self.currentRRSDisplay = rrsDisplay;
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"🟢 Đang chạy RRS: %@", rrsDisplay];
+        self.rrsStatusLabel.textColor = [UIColor systemGreenColor];
+    } else {
+        self.currentRRSDisplay = nil;
+        self.rrsStatusLabel.text = @"⚪️ Đang chạy: Máy mới (Chưa restore RRS)";
+        if (@available(iOS 13.0, *)) {
+            self.rrsStatusLabel.textColor = [UIColor secondaryLabelColor];
+        } else {
+            self.rrsStatusLabel.textColor = [UIColor darkGrayColor];
+        }
     }
+
     self.deviceInfoLabel.text = [NSString stringWithFormat:
-        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nĐang chạy RRS: %@\nKey Packaged: %@",
+        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@",
         cfg[@"fakeSaleName"] ?: @"-",
         cfg[@"fakeModel"] ?: @"-",
         cfg[@"fakeVersion"] ?: @"-",
@@ -235,7 +336,6 @@
         cfg[@"IPReset"] ?: @"-",
         cfg[@"fakeSerial"] ?: @"-",
         cfg[@"fakeIMEI"] ?: @"-",
-        rrsDisplay,
         hasKey ? @"✅ Đã có" : @"❌ Chưa có (Bấm Lấy Key)"
     ];
 }
@@ -245,7 +345,6 @@
     NSString *masterPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    // 1. Kiểm tra thư mục /var/mobile/Media/XoaInfo xem đã có file Key từ PC bắn vào chưa
     NSDictionary *foundKeyDict = nil;
     NSString *foundSource = nil;
     NSArray *files = [fm contentsOfDirectoryAtPath:xoaDir error:nil] ?: @[];
@@ -279,7 +378,6 @@
     NSArray *keyNames = @[@"Packaged", @"Packaged2", @"Packaged3", @"Packaged4", @"Packaged5", @"Packaged6", @"realModel", @"realInterModel", @"realVersionCode"];
 
     if (foundKeyDict) {
-        // Nạp key từ thư mục XoaInfo vào com.ienthach.XoaInfoConfig.plist
         NSMutableDictionary *master = [[FakeInfoBridge readMasterConfigPlist] mutableCopy] ?: [NSMutableDictionary dictionary];
         for (NSString *k in keyNames) {
             if (foundKeyDict[k]) master[k] = foundKeyDict[k];
@@ -301,7 +399,6 @@
         }
     }
 
-    // 2. Nếu thư mục XoaInfo chưa có file Key, kiểm tra trong XoaInfoConfig.plist (lấy từ XoaInfo.app sau Reset Data)
     NSDictionary *curCfg = [FakeInfoBridge readMasterConfigPlist];
     if ([curCfg[@"Packaged"] length] > 0 && [curCfg[@"Packaged6"] length] > 0) {
         NSMutableDictionary *exportDict = [NSMutableDictionary dictionary];
@@ -321,7 +418,6 @@
         return;
     }
 
-    // 3. Cả 2 nơi đều chưa có -> báo Không kết nối / Chưa có Key
     [self appendLog:@"[LẤY KEY] Không tìm thấy Packaged trong XoaInfo hoặc XoaInfoConfig.plist"];
     UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Không kết nối / Chưa có Key"
         message:@"Không tìm thấy Key (Packaged..Packaged6) trong thư mục /var/mobile/Media/XoaInfo/ cũng như từ XoaInfo.app.\n\nVui lòng chép file key (device_key.json) từ máy tính vào /var/mobile/Media/XoaInfo/ hoặc bấm Reset Data 1 lần trên XoaInfo.app rồi thử lại."
@@ -331,6 +427,11 @@
 }
 
 #pragma mark - Navigation
+
+- (void)onOpenFullFakeInfo {
+    FakeInfoDetailViewController *vc = [[FakeInfoDetailViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    [self.navigationController pushViewController:vc animated:YES];
+}
 
 - (void)onOpenAppReset {
     AppListViewController *vc = [[AppListViewController alloc] initWithMode:AppListModeReset];
@@ -356,6 +457,7 @@
 
 - (void)onCheckIP {
     [self setBusy:YES];
+    self.ipLabel.text = @"IP VPN: Đang kiểm tra...";
     [FakeInfoBridge runCoreCommand:@"ping" completion:^(NSDictionary *result, NSString *raw, NSError *error) {
         [self setBusy:NO];
         if (result && [result[@"status"] isEqualToString:@"success"]) {
@@ -364,22 +466,34 @@
                 result[@"city"] ?: @"",
                 result[@"countryCode"] ?: @"",
                 result[@"isp"] ?: @""];
-            [self appendLog:[NSString stringWithFormat:@"[IP] %@ (%@)", result[@"query"] ?: @"-", result[@"isp"] ?: @"-"]];
+            [self appendLog:[NSString stringWithFormat:@"[IP] %@ · %@, %@ (%@)", result[@"query"] ?: @"-", result[@"city"] ?: @"", result[@"countryCode"] ?: @"", result[@"isp"] ?: @"-"]];
         } else {
-            self.ipLabel.text = [NSString stringWithFormat:@"IP VPN lỗi: %@", error.localizedDescription ?: raw];
+            self.ipLabel.text = [NSString stringWithFormat:@"IP VPN lỗi: %@", error.localizedDescription ?: (result[@"message"] ?: raw)];
             [self appendLog:[NSString stringWithFormat:@"[IP ERR] %@", error.localizedDescription ?: raw]];
         }
     }];
 }
 
 - (void)onResetData {
+    NSString *msg = self.currentRRSDisplay.length > 0
+        ? [NSString stringWithFormat:@"Máy đang chạy RRS \"%@\".\nReset Data sẽ XOÁ dữ liệu các app đã chọn mà KHÔNG lưu RRS mới. Bạn chắc chắn muốn tiếp tục?", self.currentRRSDisplay]
+        : @"Xoá sạch dữ liệu các app đã chọn và sinh máy fake mới theo IP VPN hiện tại?";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xác nhận Reset Data" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Reset Data" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [self executeResetDataNow];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)executeResetDataNow {
     [self setBusy:YES];
     [self appendLog:@"[RESET DATA] Đang xoá dữ liệu & sinh máy mới..."];
     [FakeInfoBridge runCoreCommand:@"reset_data" completion:^(NSDictionary *result, NSString *raw, NSError *error) {
         [self setBusy:NO];
         [self refreshDashboard];
         if (result && [result[@"status"] isEqualToString:@"success"]) {
-            [self appendLog:[NSString stringWithFormat:@"[RESET OK] %@ | iOS %@ | %@", result[@"fakeSaleName"] ?: @"", result[@"fakeVersion"] ?: @"", result[@"fakeSerial"] ?: @""]];
+            [self appendLog:[NSString stringWithFormat:@"[RESET OK] %@ | iOS %@ | %@ | IP:%@", result[@"fakeSaleName"] ?: @"", result[@"fakeVersion"] ?: @"", result[@"fakeSerial"] ?: @"", result[@"IPReset"] ?: @"-"]];
         } else {
             [self appendLog:[NSString stringWithFormat:@"[RESET ERR] %@", error.localizedDescription ?: raw]];
         }

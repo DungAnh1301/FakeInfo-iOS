@@ -18,6 +18,7 @@
 
 @interface RRSDetailViewController : UIViewController
 @property (strong, nonatomic) RRSItem *item;
+@property (strong, nonatomic) UITextView *textView;
 @end
 
 @implementation RRSDetailViewController
@@ -31,6 +32,19 @@
         self.view.backgroundColor = [UIColor whiteColor];
     }
 
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"✏️ Sửa Note" style:UIBarButtonItemStylePlain target:self action:@selector(onEditNote)];
+
+    self.textView = [[UITextView alloc] initWithFrame:self.view.bounds];
+    self.textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.textView.editable = NO;
+    self.textView.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    [self.view addSubview:self.textView];
+
+    [self renderDetail];
+}
+
+- (void)renderDetail {
+    self.title = self.item.noteName ?: @"Chi tiết RRS";
     NSString *dirPath = [@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:self.item.folderName];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *files = [[fm contentsOfDirectoryAtPath:dirPath error:nil] ?: @[] sortedArrayUsingSelector:@selector(compare:)];
@@ -52,13 +66,40 @@
     if (self.item.rawGhiChu.length) {
         [detail appendFormat:@"\n--- Nội dung GhiChu ---\n%@\n", self.item.rawGhiChu];
     }
+    self.textView.text = detail;
+}
 
-    UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
-    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tv.editable = NO;
-    tv.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
-    tv.text = detail;
-    [self.view addSubview:tv];
+- (void)onEditNote {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Sửa tên Ghi chú" message:@"Nhập tên ghi chú mới (giữ nguyên IP & danh sách app bên dưới):" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = self.item.noteName ?: @"";
+        tf.placeholder = @"Tên ghi chú mới";
+        tf.clearButtonMode = UITextFieldViewModeAlways;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *newNote = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (newNote.length == 0) return;
+
+        NSMutableArray *lines = [[(self.item.rawGhiChu ?: @"") componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] mutableCopy];
+        if (lines.count == 0) [lines addObject:newNote];
+        else lines[0] = newNote;
+        NSString *updatedContent = [lines componentsJoinedByString:@"\n"];
+
+        NSString *dirPath = [@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:self.item.folderName];
+        NSString *dstPath = [dirPath stringByAppendingPathComponent:@"GhiChu"];
+        NSString *tmpPath = @"/private/var/mobile/Media/XoaInfo/.tmp_ghichu";
+        NSError *wErr = nil;
+        if ([updatedContent writeToFile:tmpPath atomically:YES encoding:NSUTF8StringEncoding error:&wErr]) {
+            NSString *cmd = [NSString stringWithFormat:@"exec:mv \"%@\" \"%@\" && chown 501:501 \"%@\" && chmod 644 \"%@\"", tmpPath, dstPath, dstPath, dstPath];
+            [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+                self.item.noteName = newNote;
+                self.item.rawGhiChu = updatedContent;
+                [self renderDetail];
+            }];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
@@ -68,11 +109,14 @@
 @property (strong, nonatomic) UIButton *btnRestoreSpring;
 @property (strong, nonatomic) UIButton *btnDelete;
 @property (strong, nonatomic) UIActivityIndicatorView *spinner;
+@property (strong, nonatomic) UIBarButtonItem *sortBtn;
 @property (strong, nonatomic) NSMutableArray<RRSItem *> *allItems;
 @property (strong, nonatomic) NSArray<RRSItem *> *filteredItems;
 @property (strong, nonatomic) UISearchController *searchController;
 @property (copy, nonatomic) NSString *selectedFolder;
+@property (copy, nonatomic) NSString *activeRRSFolder;
 @property (copy, nonatomic) NSString *customNoteFilter;
+@property (assign, nonatomic) BOOL sortNewestFirst;
 @end
 
 @implementation RRSListViewController
@@ -88,6 +132,7 @@
 
     self.allItems = [NSMutableArray array];
     self.filteredItems = @[];
+    self.sortNewestFirst = NO;
 
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
@@ -99,18 +144,16 @@
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
+    self.sortBtn = [[UIBarButtonItem alloc] initWithTitle:@"Cũ ↑" style:UIBarButtonItemStylePlain target:self action:@selector(onToggleSort)];
     UIBarButtonItem *filterBtn = [[UIBarButtonItem alloc] initWithTitle:@"Lọc Note" style:UIBarButtonItemStylePlain target:self action:@selector(onFilterByNote)];
-    UIBarButtonItem *refreshBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadRRS)];
-    self.navigationItem.rightBarButtonItems = @[refreshBtn, filterBtn, spinItem];
+    self.navigationItem.rightBarButtonItems = @[self.sortBtn, filterBtn, spinItem];
 
-    // TableView
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.tableView];
 
-    // Bottom Bar with RESTORE + SPRING and DELETE
     UIView *bottomBar = [[UIView alloc] init];
     if (@available(iOS 13.0, *)) {
         bottomBar.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
@@ -169,8 +212,30 @@
     [self reloadRRS];
 }
 
+- (void)onToggleSort {
+    self.sortNewestFirst = !self.sortNewestFirst;
+    self.sortBtn.title = self.sortNewestFirst ? @"Mới ↓" : @"Cũ ↑";
+    [self sortAndFilter];
+}
+
+- (void)sortAndFilter {
+    [self.allItems sortUsingComparator:^NSComparisonResult(RRSItem *a, RRSItem *b) {
+        if (a.createdTs != b.createdTs) {
+            if (self.sortNewestFirst) {
+                return (a.createdTs > b.createdTs) ? NSOrderedAscending : NSOrderedDescending;
+            }
+            return (a.createdTs < b.createdTs) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a.folderName compare:b.folderName];
+    }];
+    [self applyFilter];
+}
+
 - (void)reloadRRS {
     [self.allItems removeAllObjects];
+    NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
+    self.activeRRSFolder = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
+
     NSString *base = @"/private/var/mobile/Media/XoaInfo";
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *dirs = [fm contentsOfDirectoryAtPath:base error:nil] ?: @[];
@@ -213,14 +278,7 @@
         [self.allItems addObject:item];
     }
 
-    // Sắp xếp theo thời gian: LÂU NHẤT TRÊN ĐẦU -> MỚI NHẤT DƯỚI CÙNG
-    [self.allItems sortUsingComparator:^NSComparisonResult(RRSItem *a, RRSItem *b) {
-        if (a.createdTs < b.createdTs) return NSOrderedAscending;
-        if (a.createdTs > b.createdTs) return NSOrderedDescending;
-        return [a.folderName compare:b.folderName];
-    }];
-
-    [self applyFilter];
+    [self sortAndFilter];
 }
 
 - (void)onFilterByNote {
@@ -277,7 +335,7 @@
 
 - (void)onRestoreSpringTapped {
     if (self.selectedFolder.length == 0) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Chưa tích chọn RRS" message:@"Hãy tích vào ô tròn bên trái bản RRS rồi bấm RESTORE + SPRING." preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Chưa tích chọn RRS" message:@"Hãy tích vào ô vuông bên phải bản RRS rồi bấm RESTORE + SPRING." preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
         return;
@@ -337,6 +395,7 @@
     }
     RRSItem *it = self.filteredItems[indexPath.row];
     BOOL isSel = [self.selectedFolder isEqualToString:it.folderName];
+    BOOL isActive = (self.activeRRSFolder.length > 0 && [self.activeRRSFolder isEqualToString:it.folderName]);
 
     UIButton *chk = [UIButton buttonWithType:UIButtonTypeSystem];
     chk.frame = CGRectMake(0, 0, 34, 34);
@@ -346,7 +405,10 @@
     [chk addTarget:self action:@selector(onToggleSelect:) forControlEvents:UIControlEventTouchUpInside];
 
     cell.accessoryView = chk;
-    cell.textLabel.text = it.noteName;
+    cell.textLabel.text = isActive ? [NSString stringWithFormat:@"🟢 %@ (Đang chạy)", it.noteName] : it.noteName;
+    if (@available(iOS 13.0, *)) {
+        cell.textLabel.textColor = isActive ? [UIColor systemGreenColor] : [UIColor labelColor];
+    }
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%.1f MB | %@ | %@", (double)it.totalBytes / (1024.0 * 1024.0), it.ipLine ?: @"", it.folderName];
     return cell;
 }

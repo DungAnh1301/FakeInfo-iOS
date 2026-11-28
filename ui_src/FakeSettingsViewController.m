@@ -59,6 +59,7 @@
     ];
 
     self.toggleItems = @[
+        @{@"key": @"optionCheckIP", @"title": @"Kiểm tra IP VPN trước khi Reset"},
         @{@"key": @"optionFakeModel", @"title": @"Fake Model (Đời máy)"},
         @{@"key": @"optionFakeVersion", @"title": @"Fake iOS Version"},
         @{@"key": @"optionFakeName", @"title": @"Fake Device Name"},
@@ -68,9 +69,13 @@
         @{@"key": @"optionFakeLocation", @"title": @"Fake GPS Location"},
         @{@"key": @"optionFakeLanguage", @"title": @"Fake Language"},
         @{@"key": @"optionFakeLocale", @"title": @"Fake Locale"},
+        @{@"key": @"optionFakeScreenSize", @"title": @"Fake Screen Size"},
+        @{@"key": @"optionFakeFullScreen", @"title": @"Fake Full Screen"},
+        @{@"key": @"optionFakeMotion", @"title": @"Fake Motion Sensors"},
         @{@"key": @"optionFakeECID", @"title": @"Fake ECID"},
-        @{@"key": @"optionBlockWebGL", @"title": @"Block WebGL Fingerprint"},
+        @{@"key": @"optionSerial", @"title": @"Fake Serial"},
         @{@"key": @"optionSerialSystem", @"title": @"Fake Serial System"},
+        @{@"key": @"optionBlockWebGL", @"title": @"Block WebGL Fingerprint"},
         @{@"key": @"optionVPNProxy", @"title": @"VPN Proxy Mode"},
         @{@"key": @"optionTrollFake", @"title": @"TrollStore Fake Mode"}
     ];

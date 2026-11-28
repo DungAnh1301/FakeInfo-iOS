@@ -1253,6 +1253,9 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         }
         snprintf(resp_out, max_resp, "%s", wipe_buf);
 
+    } else if (strcmp(cmd, "ping") == 0 || strcmp(cmd, "get_ip") == 0) {
+        fetch_live_ip(resp_out, max_resp);
+
     } else if (strcmp(cmd, "reset_data") == 0 || strncmp(cmd, "reset_data:", 11) == 0) {
         execute_full_reset_data(cmd, resp_out, max_resp);
 

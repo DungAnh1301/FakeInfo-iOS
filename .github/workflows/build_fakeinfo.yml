@@ -24,6 +24,7 @@ jobs:
             ui_src/FakeInfoAppDelegate.m \
             ui_src/FakeInfoBridge.m \
             ui_src/MainViewController.m \
+            ui_src/FakeInfoDetailViewController.m \
             ui_src/AppListViewController.m \
             ui_src/RRSListViewController.m \
             ui_src/FakeSettingsViewController.m \
