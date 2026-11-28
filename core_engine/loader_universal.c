@@ -1319,6 +1319,41 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         kill_process_by_name("backboardd");
         snprintf(resp_out, max_resp, "{\"status\":\"success\"}");
 
+    } else if (strncmp(cmd, "write_file_mv:", 14) == 0) {
+        const char *arg = cmd + 14;
+        const char *pipe = strchr(arg, '|');
+        if (!pipe) {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"message\":\"Missing pipe separator\"}");
+        } else {
+            char src[1024] = {0}, dst[1024] = {0};
+            size_t slen = (size_t)(pipe - arg);
+            if (slen >= sizeof(src)) slen = sizeof(src) - 1;
+            memcpy(src, arg, slen);
+            src[slen] = '\0';
+            snprintf(dst, sizeof(dst), "%s", pipe + 1);
+            if (rename(src, dst) == 0) {
+                chown(dst, 501, 501);
+                chmod(dst, 0644);
+                if (strstr(dst, "XoaInfoConfig.plist") != NULL) {
+                    kill_process_by_name("cfprefsd");
+                }
+                snprintf(resp_out, max_resp, "{\"status\":\"success\"}");
+            } else {
+                snprintf(resp_out, max_resp, "{\"status\":\"error\",\"message\":\"rename failed errno=%d\"}", errno);
+            }
+        }
+
+    } else if (strncmp(cmd, "delete_rrs:", 11) == 0) {
+        const char *folder = cmd + 11;
+        if (!folder[0] || strchr(folder, '/') != NULL || strstr(folder, "..") != NULL) {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"message\":\"Invalid folder name\"}");
+        } else {
+            char target[1024];
+            snprintf(target, sizeof(target), "/private/var/mobile/Media/XoaInfo/%s", folder);
+            remove_dir_recursive(target);
+            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"deleted\":\"%s\"}", folder);
+        }
+
     } else if (strncmp(cmd, "exec:", 5) == 0) {
         const char *sh_cmd = cmd + 5;
         FILE *p = popen(sh_cmd, "r");

@@ -385,7 +385,7 @@
         NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_key.plist";
         NSData *binData = [NSPropertyListSerialization dataWithPropertyList:master format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
         if (binData && [binData writeToFile:tmpPath atomically:YES]) {
-            NSString *cmd = [NSString stringWithFormat:@"exec:mv \"%@\" \"%@\" && chown 501:501 \"%@\" && chmod 644 \"%@\" && killall -9 cfprefsd", tmpPath, masterPath, masterPath, masterPath];
+            NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, masterPath];
             [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
                 [self refreshDashboard];
                 [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] Đã nạp Key từ /var/mobile/Media/XoaInfo/%@", foundSource]];

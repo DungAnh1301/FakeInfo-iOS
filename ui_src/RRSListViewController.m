@@ -91,11 +91,17 @@
         NSString *tmpPath = @"/private/var/mobile/Media/XoaInfo/.tmp_ghichu";
         NSError *wErr = nil;
         if ([updatedContent writeToFile:tmpPath atomically:YES encoding:NSUTF8StringEncoding error:&wErr]) {
-            NSString *cmd = [NSString stringWithFormat:@"exec:mv \"%@\" \"%@\" && chown 501:501 \"%@\" && chmod 644 \"%@\"", tmpPath, dstPath, dstPath, dstPath];
+            NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, dstPath];
             [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
-                self.item.noteName = newNote;
-                self.item.rawGhiChu = updatedContent;
-                [self renderDetail];
+                if (result && [result[@"status"] isEqualToString:@"success"]) {
+                    self.item.noteName = newNote;
+                    self.item.rawGhiChu = updatedContent;
+                    [self renderDetail];
+                } else {
+                    UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"Lỗi sửa Note" message:(error.localizedDescription ?: raw) preferredStyle:UIAlertControllerStyleAlert];
+                    [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [self presentViewController:errAc animated:YES completion:nil];
+                }
             }];
         }
     }]];
@@ -371,8 +377,7 @@
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Xoá RRS" message:[NSString stringWithFormat:@"Xoá bản %@?", folder] preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Xoá" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        NSString *path = [@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:folder];
-        NSString *cmd = [NSString stringWithFormat:@"exec:rm -rf \"%@\"", path];
+        NSString *cmd = [NSString stringWithFormat:@"delete_rrs:%@", folder];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             self.selectedFolder = nil;
             [self reloadRRS];

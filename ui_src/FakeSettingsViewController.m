@@ -114,9 +114,12 @@
         return;
     }
     [binData writeToFile:tmpPath atomically:YES];
-    NSString *cmd = [NSString stringWithFormat:@"exec:mv \"%@\" \"%@\" && chown 501:501 \"%@\" && chmod 644 \"%@\" && killall -9 cfprefsd", tmpPath, dstPath, dstPath, dstPath];
+    NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, dstPath];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Cài đặt & Bộ lọc" message:@"Đã lưu bộ lọc Đời máy / iOS và tuỳ chọn vào XoaInfoConfig.plist." preferredStyle:UIAlertControllerStyleAlert];
+        BOOL ok = (result && [result[@"status"] isEqualToString:@"success"]);
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:(ok ? @"Cài đặt & Bộ lọc" : @"Lỗi lưu cài đặt")
+            message:(ok ? @"Đã lưu bộ lọc Đời máy / iOS và tuỳ chọn vào XoaInfoConfig.plist." : (error.localizedDescription ?: raw))
+            preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
     }];
