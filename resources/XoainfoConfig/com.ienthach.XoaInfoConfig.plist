@@ -209,7 +209,7 @@
 	<key>optionFakeECID</key>
 	<string>YES</string>
 	<key>optionFakeLanguage</key>
-	<string>YES</string>
+	<string>NO</string>
 	<key>optionFakeLocale</key>
 	<string>YES</string>
 	<key>optionFakeLocation</key>

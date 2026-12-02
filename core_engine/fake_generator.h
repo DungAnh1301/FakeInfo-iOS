@@ -1260,6 +1260,61 @@ static void sync_global_preferences_ios(const char *country_code, int set_locale
     }
 }
 
+static void sync_system_timezone_ios(const char *tz_id) {
+    if (!tz_id || !tz_id[0] || strstr(tz_id, "..") != NULL) return;
+
+    const char *zone_bases[3] = {
+        "/var/db/timezone/zoneinfo",
+        "/usr/share/zoneinfo",
+        "/usr/share/zoneinfo.default"
+    };
+    char target_zone[512] = {0};
+    for (int i = 0; i < 3; i++) {
+        char cand[512];
+        snprintf(cand, sizeof(cand), "%s/%s", zone_bases[i], tz_id);
+        if (access(cand, F_OK) == 0) {
+            snprintf(target_zone, sizeof(target_zone), "%s", cand);
+            break;
+        }
+    }
+
+    if (target_zone[0]) {
+        unlink("/private/var/db/timezone/localtime");
+        symlink(target_zone, "/private/var/db/timezone/localtime");
+    }
+
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        const char *dt_plist = "/private/var/mobile/Library/Preferences/com.apple.preferences.datetime.plist";
+        fg_id dt = load_or_create_mutable_plist(dt_plist, NULL);
+        if (dt) {
+            nsdict_set_bool(dt, "timezonesetautomatically", 0);
+            save_nsdict_as_plist_format(dt, dt_plist, 200UL, 0644);
+        }
+        const char *timed_plist = "/private/var/mobile/Library/Preferences/com.apple.timed.plist";
+        fg_id td = load_or_create_mutable_plist(timed_plist, NULL);
+        if (td) {
+            nsdict_set_bool(td, "TMAutomaticTimeZoneEnabled", 0);
+            save_nsdict_as_plist_format(td, timed_plist, 200UL, 0644);
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+
+    kill_process_by_name("timed");
+    kill_process_by_name("Preferences");
+
+    void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
+    if (!lib) lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW);
+    if (lib) {
+        uint32_t (*p_notify_post)(const char *) = (uint32_t (*)(const char *))dlsym(lib, "notify_post");
+        if (p_notify_post) {
+            p_notify_post("SignificantTimeChangeNotification");
+            p_notify_post("AppleTimePreferencesChangedNotification");
+            p_notify_post("com.apple.timed.timezone.changed");
+        }
+    }
+}
+
 // ============================================================================
 // MAIN DEVICE PROFILE RANDOMIZATION & XOAINFO MERGE ENGINE (SINGLE BRAIN)
 // ============================================================================
@@ -1877,9 +1932,12 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
 
-    // 11. Sync System Locale/Region & Language on iOS if enabled
+    // 11. Sync System Locale/Region, Language & TimeZone on iOS if enabled
     if (opt_locale || opt_lang) {
         sync_global_preferences_ios(country_code, opt_locale, opt_lang);
+    }
+    if (opt_tz) {
+        sync_system_timezone_ios(tz);
     }
 
     // 12. Deploy EXACT 4-file XoainfoConfig Bundle ONLY to Selected Apps + Cleanup Stale XoainfoConfig/FakeInfoConfig
