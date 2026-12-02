@@ -1007,23 +1007,29 @@ static uint8_t *rrs_build_keychain_bplist(const char *apps_input, size_t *out_le
             char *dargs[] = {kc_bin, "dump", (char *)(apps_input ? apps_input : ""), (char *)tmp_dump, NULL};
             char dout[1024] = {0};
             if (run_child_plain(kc_bin, dargs, dout, sizeof(dout)) == 0 && strstr(dout, "\"status\":\"success\"")) {
-                size_t dl = 0;
-                uint8_t *db = rrs_read_file_bytes(tmp_dump, &dl);
-                unlink(tmp_dump);
-                if (db && dl > 0) {
-                    const char *live_kc = "/private/var/mobile/Library/Preferences/keychain.plist";
-                    FILE *fk = fopen(live_kc, "wb");
-                    if (fk) {
-                        fwrite(db, 1, dl, fk);
-                        fclose(fk);
-                        chmod(live_kc, 0666);
-                        chown(live_kc, 501, 501);
+                char *p_cnt = strstr(dout, "\"count\":");
+                int kc_cnt = p_cnt ? atoi(p_cnt + 8) : 0;
+                if (kc_cnt > 0) {
+                    size_t dl = 0;
+                    uint8_t *db = rrs_read_file_bytes(tmp_dump, &dl);
+                    unlink(tmp_dump);
+                    if (db && dl > 0) {
+                        const char *live_kc = "/private/var/mobile/Library/Preferences/keychain.plist";
+                        FILE *fk = fopen(live_kc, "wb");
+                        if (fk) {
+                            fwrite(db, 1, dl, fk);
+                            fclose(fk);
+                            chmod(live_kc, 0666);
+                            chown(live_kc, 501, 501);
+                        }
+                        *out_len = dl;
+                        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+                        return db;
                     }
-                    *out_len = dl;
-                    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
-                    return db;
+                    if (db) free(db);
+                } else {
+                    unlink(tmp_dump);
                 }
-                if (db) free(db);
             }
         }
     }

@@ -108,18 +108,109 @@ extern int UIApplicationMain(int argc, char *argv[], fg_id principalClassName, f
 static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 static int run_child_plain(const char *exe_path, char *const argv[], char *out_buf, size_t out_max);
 
+static int clean_apps_keychain_sqlite_root(const char *apps_input) {
+    if (getuid() != 0 || !apps_input || !apps_input[0]) return 0;
+    void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
+    if (!sq) return 0;
+
+    int (*p_open)(const char *, sqlite3 **) = (int (*)(const char*, sqlite3**))dlsym(sq, "sqlite3_open");
+    int (*p_exec)(sqlite3 *, const char *, void*, void*, char **) = (int (*)(sqlite3*, const char*, void*, void*, char**))dlsym(sq, "sqlite3_exec");
+    int (*p_changes)(sqlite3 *) = (int (*)(sqlite3*))dlsym(sq, "sqlite3_changes");
+    int (*p_close)(sqlite3 *) = (int (*)(sqlite3*))dlsym(sq, "sqlite3_close");
+    if (!p_open || !p_exec || !p_close) {
+        dlclose(sq);
+        return 0;
+    }
+
+    char where_clause[2048] = {0};
+    char tmp[2048];
+    snprintf(tmp, sizeof(tmp), "%s", apps_input);
+    char *sp = NULL;
+    char *tok = strtok_r(tmp, ",; \t\r\n", &sp);
+    int cnt = 0;
+    while (tok) {
+        while (*tok == ' ') tok++;
+        char clean[128];
+        snprintf(clean, sizeof(clean), "%s", tok);
+        char *h = strchr(clean, '#');
+        if (h) *h = '\0';
+        // Sanitize quotes to prevent SQL syntax errors
+        for (size_t i = 0; clean[i]; i++) {
+            if (clean[i] == '\'' || clean[i] == '"' || clean[i] == ';') clean[i] = '\0';
+        }
+        if (strlen(clean) >= 4) {
+            if (cnt > 0) strncat(where_clause, " OR ", sizeof(where_clause) - strlen(where_clause) - 1);
+            char part[256];
+            snprintf(part, sizeof(part), "agrp LIKE '%%%s%%'", clean);
+            strncat(where_clause, part, sizeof(where_clause) - strlen(where_clause) - 1);
+            cnt++;
+            if (strstr(clean, "musically") || strstr(clean, "tiktok") || strstr(clean, "ss.iphone.ugc.Ame")) {
+                strncat(where_clause, " OR agrp LIKE '%TQ62GSZBBR%' OR agrp LIKE '%858FPG75R9%' OR agrp LIKE '%MJ797D8U6F%' OR agrp LIKE '%Bytemod%' OR agrp LIKE '%bytedance%'",
+                        sizeof(where_clause) - strlen(where_clause) - 1);
+            }
+        }
+        tok = strtok_r(NULL, ",; \t\r\n", &sp);
+    }
+
+    if (where_clause[0] == '\0') {
+        dlclose(sq);
+        return 0;
+    }
+
+    sqlite3 *db = NULL;
+    int total_deleted = 0;
+    if (p_open("/private/var/Keychains/keychain-2.db", &db) == 0 && db) {
+        const char *tables[4] = {"genp", "inet", "cert", "keys"};
+        for (int t = 0; t < 4; t++) {
+            char sql[2560];
+            snprintf(sql, sizeof(sql), "DELETE FROM %s WHERE %s;", tables[t], where_clause);
+            if (p_exec(db, sql, NULL, NULL, NULL) == 0 && p_changes) {
+                total_deleted += p_changes(db);
+            }
+        }
+        p_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", NULL, NULL, NULL);
+        p_close(db);
+    }
+    dlclose(sq);
+    if (total_deleted > 0) {
+        kill_process_by_name("securityd");
+        usleep(40000);
+    }
+    return total_deleted;
+}
+
 static int clean_apps_keychain_impl(const char *apps_input, char *out_buf, size_t max_len) {
     char kc_path[1024];
     snprintf(kc_path, sizeof(kc_path), "%s/DelInfoKC", g_app_dir);
+    int kc_ok = 0;
+    char kc_out[1024] = {0};
     if (access(kc_path, X_OK) == 0) {
         char *args[] = {kc_path, "clean", (char *)(apps_input ? apps_input : ""), NULL};
-        out_buf[0] = '\0';
-        int rc = run_child_plain(kc_path, args, out_buf, max_len);
-        size_t len = strlen(out_buf);
-        while (len > 0 && (out_buf[len - 1] == '\n' || out_buf[len - 1] == '\r')) out_buf[--len] = '\0';
-        if (rc == 0 && out_buf[0] == '{') {
-            return 0;
+        int rc = run_child_plain(kc_path, args, kc_out, sizeof(kc_out));
+        size_t len = strlen(kc_out);
+        while (len > 0 && (kc_out[len - 1] == '\n' || kc_out[len - 1] == '\r')) kc_out[--len] = '\0';
+        if (rc == 0 && kc_out[0] == '{') {
+            kc_ok = 1;
         }
+    }
+
+    int sql_del = clean_apps_keychain_sqlite_root(apps_input);
+    if (kc_ok) {
+        if (sql_del > 0) {
+            char *p_sql = strstr(kc_out, "\"sql_deleted\":0");
+            if (p_sql) {
+                *p_sql = '\0';
+                snprintf(out_buf, max_len, "%s\"sql_deleted\":%d}", kc_out, sql_del);
+                return 0;
+            }
+        }
+        snprintf(out_buf, max_len, "%s", kc_out);
+        return 0;
+    }
+    if (sql_del >= 0 && getuid() == 0) {
+        snprintf(out_buf, max_len, "{\"status\":\"success\",\"uid\":%d,\"euid\":%d,\"sec_deleted\":0,\"sql_deleted\":%d}",
+                 (int)getuid(), (int)geteuid(), sql_del);
+        return 0;
     }
     snprintf(out_buf, max_len, "{\"status\":\"error\",\"uid\":%d,\"euid\":%d,\"message\":\"DelInfoKC missing or failed\"}", (int)getuid(), (int)geteuid());
     return -1;

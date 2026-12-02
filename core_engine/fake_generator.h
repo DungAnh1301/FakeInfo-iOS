@@ -1618,10 +1618,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     snprintf(ecid_hex, sizeof(ecid_hex), "%014llX", (unsigned long long)ecid_num);
 
     generate_apple_mac_triplet(wifimac, bluemac, iomac);
-    snprintf(bssid, sizeof(bssid), "50:%02x:%02x:%02x:17:a8",
-        10 + (unsigned int)hw_rand_u32(89),
-        10 + (unsigned int)hw_rand_u32(89),
-        10 + (unsigned int)hw_rand_u32(89));
+    {
+        static const char *router_ouis[] = {"d8:0d:17", "50:c7:bf", "b0:be:76", "c0:25:e9", "e8:9f:80", "3c:84:6a", "74:da:38", "2c:f0:5d"};
+        const char *ro = router_ouis[hw_rand_u32(8)];
+        snprintf(bssid, sizeof(bssid), "%s:%02x:%02x:%02x",
+            ro,
+            (unsigned int)(1 + hw_rand_u32(254)),
+            (unsigned int)(1 + hw_rand_u32(254)),
+            (unsigned int)(1 + hw_rand_u32(254)));
+    }
     snprintf(ssid, sizeof(ssid), "%s %snet",
         g_first_names[hw_rand_u32((uint32_t)g_first_names_count)],
         g_first_names[hw_rand_u32((uint32_t)g_first_names_count)]);
@@ -1675,8 +1680,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     snprintf(user_agent, sizeof(user_agent),
         "Mozilla/5.0 (iPhone; CPU iPhone OS %s like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s Mobile/15E148 Safari/604.1",
         ver_underscore, selected_ver->ver);
-    snprintf(darwin_str, sizeof(darwin_str),
-        "Darwin Kernel Version %s: Thu Jun  8 17:15:05 PDT 2023; root:xnu-8796.122.5~1/RELEASE_ARM64_", d_num);
+    const char *xnu_tail = "Wed May 29 19:20:00 PDT 2024; root:xnu-10063.121.3~5/RELEASE_ARM64_";
+    if (strncmp(d_num, "24.", 3) == 0) {
+        xnu_tail = "Thu Nov 14 18:10:00 PST 2024; root:xnu-11215.61.5~2/RELEASE_ARM64_";
+    } else if (strncmp(d_num, "22.", 3) == 0) {
+        xnu_tail = "Thu Jun  8 17:15:05 PDT 2023; root:xnu-8796.122.5~1/RELEASE_ARM64_";
+    } else if (strncmp(d_num, "21.", 3) == 0) {
+        xnu_tail = "Thu Jul 21 16:30:00 PDT 2022; root:xnu-8020.141.5~2/RELEASE_ARM64_";
+    }
+    snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s%s", d_num, xnu_tail, selected_model->chip);
 
     time_t now_t = time(NULL);
     long long boot_time = (long long)now_t - (long long)(50000 + hw_rand_u32(250000));
