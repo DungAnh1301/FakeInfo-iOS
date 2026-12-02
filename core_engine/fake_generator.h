@@ -1268,21 +1268,18 @@ static void sync_system_timezone_ios(const char *tz_id) {
         "/usr/share/zoneinfo",
         "/usr/share/zoneinfo.default"
     };
-    char target_zone[512] = {0};
+    char zone_target[512] = {0};
     for (int i = 0; i < 3; i++) {
         char cand[512];
         snprintf(cand, sizeof(cand), "%s/%s", zone_bases[i], tz_id);
-        if (access(cand, F_OK) == 0) {
-            snprintf(target_zone, sizeof(target_zone), "%s", cand);
+        if (access(cand, R_OK) == 0) {
+            snprintf(zone_target, sizeof(zone_target), "%s", cand);
             break;
         }
     }
+    if (!zone_target[0]) return;
 
-    if (target_zone[0]) {
-        unlink("/private/var/db/timezone/localtime");
-        symlink(target_zone, "/private/var/db/timezone/localtime");
-    }
-
+    // 1. Disable Automatic TimeZone in datetime & timed plists so iOS does not snap back via Wi-Fi/Cellular
     if (init_foundation_objc()) {
         void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
         const char *dt_plist = "/private/var/mobile/Library/Preferences/com.apple.preferences.datetime.plist";
@@ -1291,23 +1288,36 @@ static void sync_system_timezone_ios(const char *tz_id) {
             nsdict_set_bool(dt, "timezonesetautomatically", 0);
             save_nsdict_as_plist_format(dt, dt_plist, 200UL, 0644);
         }
-        const char *timed_plist = "/private/var/mobile/Library/Preferences/com.apple.timed.plist";
-        fg_id td = load_or_create_mutable_plist(timed_plist, NULL);
-        if (td) {
-            nsdict_set_bool(td, "TMAutomaticTimeZoneEnabled", 0);
-            save_nsdict_as_plist_format(td, timed_plist, 200UL, 0644);
+        const char *timed_plists[2] = {
+            "/private/var/mobile/Library/Preferences/com.apple.timed.plist",
+            "/private/var/preferences/com.apple.timed.plist"
+        };
+        for (int i = 0; i < 2; i++) {
+            fg_id td = load_or_create_mutable_plist(timed_plists[i], NULL);
+            if (td) {
+                nsdict_set_bool(td, "TMAutomaticTimeZoneEnabled", 0);
+                save_nsdict_as_plist_format(td, timed_plists[i], 200UL, 0644);
+            }
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
 
+    // 2. Update /private/var/db/timezone/localtime symlink
+    unlink("/private/var/db/timezone/localtime");
+    symlink(zone_target, "/private/var/db/timezone/localtime");
+    chmod("/private/var/db/timezone/localtime", 0777);
+
+    // 3. Restart timed & Preferences and broadcast system timezone change
     kill_process_by_name("timed");
     kill_process_by_name("Preferences");
+    usleep(50000);
 
     void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
     if (!lib) lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW);
     if (lib) {
         uint32_t (*p_notify_post)(const char *) = (uint32_t (*)(const char *))dlsym(lib, "notify_post");
         if (p_notify_post) {
+            p_notify_post("NSSystemTimeZoneDidChangeNotification");
             p_notify_post("SignificantTimeChangeNotification");
             p_notify_post("AppleTimePreferencesChangedNotification");
             p_notify_post("com.apple.timed.timezone.changed");
