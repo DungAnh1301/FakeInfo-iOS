@@ -1186,7 +1186,7 @@ static void sync_global_preferences_ios(const char *country_code, int set_locale
     snprintf(locale, sizeof(locale), "%s_%s", base_lang, cc_up);
 
     // Kill Preferences & cfprefsd first so stale in-memory cache does not overwrite disk
-    kill_process_by_name("Preferences");
+    kill_process_by_name("/Preferences.app/Preferences");
     kill_process_by_name("cfprefsd");
     usleep(80000);
 
@@ -1246,7 +1246,7 @@ static void sync_global_preferences_ios(const char *country_code, int set_locale
         run_self_mobile(margs, mout, sizeof(mout));
     }
 
-    // Post system Darwin notifications for locale/language change
+    // Post date/time format notifications (avoid com.apple.language.changed which causes SpringBoard to lock screen)
     void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
     if (!lib) lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW);
     if (lib) {
@@ -1254,8 +1254,6 @@ static void sync_global_preferences_ios(const char *country_code, int set_locale
         if (p_notify_post) {
             p_notify_post("AppleDatePreferencesChangedNotification");
             p_notify_post("AppleTimePreferencesChangedNotification");
-            p_notify_post("AppleLanguagePreferencesChangedNotification");
-            p_notify_post("com.apple.language.changed");
         }
     }
 }
@@ -1308,8 +1306,8 @@ static void sync_system_timezone_ios(const char *tz_id) {
     chmod("/private/var/db/timezone/localtime", 0777);
 
     // 3. Restart timed & Preferences and broadcast system timezone change
-    kill_process_by_name("timed");
-    kill_process_by_name("Preferences");
+    kill_process_by_name("/usr/libexec/timed");
+    kill_process_by_name("/Preferences.app/Preferences");
     usleep(50000);
 
     void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
