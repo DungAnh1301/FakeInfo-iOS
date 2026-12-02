@@ -447,15 +447,42 @@ static void wipe_shared_app_group(const char *group_path) {
 static void wipe_safari_system_traces(void) {
     kill_process_by_name("MobileSafari");
     kill_process_by_name("com.apple.WebKit.WebContent");
+    kill_process_by_name("com.apple.WebKit.Networking");
+    kill_process_by_name("com.apple.Safari.History");
     kill_process_by_name("SafariViewService");
+    kill_process_by_name("SafariBookmarksSyncAgent");
+    kill_process_by_name("webbookmarksd");
+    usleep(120000);
+
     unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
-    unlink("/private/var/mobile/Library/Safari/History.db");
-    unlink("/private/var/mobile/Library/Safari/History.db-wal");
-    unlink("/private/var/mobile/Library/Safari/History.db-shm");
-    unlink("/private/var/mobile/Library/Safari/BrowserState.db");
-    unlink("/private/var/mobile/Library/Safari/BrowserState.db-wal");
-    unlink("/private/var/mobile/Library/Safari/BrowserState.db-shm");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.mobilesafari", NULL, NULL);
+    remove_dir_contents_recursive("/private/var/mobile/Library/WebKit", NULL, NULL);
+
+    // Wipe /private/var/mobile/Library/Safari/* keeping ONLY Bookmarks* (1:1 XoaInfo.app BT_02_AFTER_RESET)
+    DIR *sd = opendir("/private/var/mobile/Library/Safari");
+    if (sd) {
+        struct dirent *ent;
+        while ((ent = readdir(sd)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            if (strncmp(ent->d_name, "Bookmarks", 9) == 0 || strcmp(ent->d_name, "com.apple.Bookmarks.lock") == 0) continue;
+            char full[1024];
+            snprintf(full, sizeof(full), "/private/var/mobile/Library/Safari/%s", ent->d_name);
+            struct stat st;
+            if (lstat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                remove_dir_contents_recursive(full, NULL, NULL);
+                rmdir(full);
+            } else {
+                unlink(full);
+            }
+        }
+        closedir(sd);
+    }
+
+    // Also wipe Safari Data Container (History/Tabs/Cookies/WebKit/SavedState) respecting ListIgnoreApps
+    char saf_data[512] = {0};
+    if (resolve_ios_app_paths("com.apple.mobilesafari", NULL, 0, saf_data, sizeof(saf_data), NULL, 0, NULL) == 0 && saf_data[0]) {
+        wipe_single_container_ex(saf_data, "com.apple.mobilesafari");
+    }
 }
 
 static int find_container_by_bundle_id(const char *bundle_id, char *out_container_path, size_t max_len) {
