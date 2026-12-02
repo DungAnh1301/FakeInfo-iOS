@@ -2263,7 +2263,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         snprintf(saf_tar, sizeof(saf_tar), "%s/SafariLib.tar.gzip", profile_dir);
         snprintf(tar_bin, sizeof(tar_bin), "%s/bin/tar", app_dir);
         if (access(saf_tar, R_OK) == 0 && access(tar_bin, X_OK) == 0) {
-            kill_process_by_name("MobileSafari");
+            wipe_safari_system_traces();
             char *const targv[] = {tar_bin, (char *)"-xzf", saf_tar, (char *)"-C", (char *)"/", NULL};
             pid_t tpid = -1;
             extern char **environ;

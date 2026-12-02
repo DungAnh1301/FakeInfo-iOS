@@ -33,7 +33,8 @@ static int kill_process_by_name(const char *proc_name) {
     if (lp) {
         int (*p_proc_listpids)(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize) = (int (*)(uint32_t, uint32_t, void*, int))dlsym(lp, "proc_listpids");
         int (*p_proc_name)(int pid, void *buffer, uint32_t buffersize) = (int (*)(int, void*, uint32_t))dlsym(lp, "proc_name");
-        if (p_proc_listpids && p_proc_name) {
+        int (*p_proc_pidpath)(int pid, void *buffer, uint32_t buffersize) = (int (*)(int, void*, uint32_t))dlsym(lp, "proc_pidpath");
+        if (p_proc_listpids && (p_proc_name || p_proc_pidpath)) {
             pid_t pids[2048];
             int bytes = p_proc_listpids(1, 0, pids, sizeof(pids));
             if (bytes > 0) {
@@ -41,12 +42,22 @@ static int kill_process_by_name(const char *proc_name) {
                 int killed = 0;
                 for (int i = 0; i < n; i++) {
                     if (pids[i] <= 1) continue;
-                    char name[256] = {0};
-                    if (p_proc_name(pids[i], name, sizeof(name)) > 0) {
-                        if (strstr(name, proc_name) != NULL) {
-                            kill(pids[i], SIGKILL);
-                            killed++;
+                    int matched = 0;
+                    if (p_proc_pidpath) {
+                        char pathbuf[1024] = {0};
+                        if (p_proc_pidpath(pids[i], pathbuf, sizeof(pathbuf)) > 0 && strstr(pathbuf, proc_name) != NULL) {
+                            matched = 1;
                         }
+                    }
+                    if (!matched && p_proc_name) {
+                        char name[256] = {0};
+                        if (p_proc_name(pids[i], name, sizeof(name)) > 0 && strstr(name, proc_name) != NULL) {
+                            matched = 1;
+                        }
+                    }
+                    if (matched) {
+                        kill(pids[i], SIGKILL);
+                        killed++;
                     }
                 }
                 dlclose(lp);
@@ -444,19 +455,28 @@ static void wipe_shared_app_group(const char *group_path) {
     }
 }
 
-static void wipe_safari_system_traces(void) {
+static void kill_safari_processes(void) {
     kill_process_by_name("MobileSafari");
     kill_process_by_name("com.apple.WebKit.WebContent");
     kill_process_by_name("com.apple.WebKit.Networking");
+    kill_process_by_name("com.apple.WebKit.GPU");
     kill_process_by_name("com.apple.Safari.History");
+    kill_process_by_name("com.apple.Safari.SafeBrowsing");
     kill_process_by_name("SafariViewService");
     kill_process_by_name("SafariBookmarksSyncAgent");
     kill_process_by_name("webbookmarksd");
-    usleep(120000);
+}
+
+static void wipe_safari_system_traces(void) {
+    kill_safari_processes();
+    usleep(150000);
 
     unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
+    unlink("/private/var/mobile/Library/Cookies/HSTS.plist");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.mobilesafari", NULL, NULL);
+    remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.SafariViewService", NULL, NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/WebKit", NULL, NULL);
+    remove_dir_contents_recursive("/private/var/mobile/Library/Saved Application State/com.apple.mobilesafari.savedState", NULL, NULL);
 
     // Wipe /private/var/mobile/Library/Safari/* keeping ONLY Bookmarks* (1:1 XoaInfo.app BT_02_AFTER_RESET)
     DIR *sd = opendir("/private/var/mobile/Library/Safari");
@@ -478,10 +498,17 @@ static void wipe_safari_system_traces(void) {
         closedir(sd);
     }
 
-    // Also wipe Safari Data Container (History/Tabs/Cookies/WebKit/SavedState) respecting ListIgnoreApps
+    // Also wipe Safari Data Container & App Groups (History/Tabs/Cookies/WebKit/SavedState) respecting ListIgnoreApps
     char saf_data[512] = {0};
-    if (resolve_ios_app_paths("com.apple.mobilesafari", NULL, 0, saf_data, sizeof(saf_data), NULL, 0, NULL) == 0 && saf_data[0]) {
-        wipe_single_container_ex(saf_data, "com.apple.mobilesafari");
+    char saf_groups[16][512];
+    int saf_gcnt = 0;
+    if (resolve_ios_app_paths("com.apple.mobilesafari", NULL, 0, saf_data, sizeof(saf_data), saf_groups, 16, &saf_gcnt) == 0) {
+        if (saf_data[0]) {
+            wipe_single_container_ex(saf_data, "com.apple.mobilesafari");
+        }
+        for (int g = 0; g < saf_gcnt; g++) {
+            wipe_shared_app_group(saf_groups[g]);
+        }
     }
 }
 
@@ -591,9 +618,7 @@ static void scan_all_injected_apps(char *out_json, size_t max_len) {
 static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundle_path) {
     if (!bundle_id || !bundle_id[0]) return;
     if (strcmp(bundle_id, "com.apple.mobilesafari") == 0) {
-        kill_process_by_name("MobileSafari");
-        kill_process_by_name("com.apple.WebKit.WebContent");
-        kill_process_by_name("SafariViewService");
+        kill_safari_processes();
         return;
     }
     char bundle_p[1024] = {0};

@@ -447,10 +447,22 @@ static fg_id nsarray_from_csv(const char *csv) {
     return arr;
 }
 
-static fg_id build_ignore_apps_dict(const char *csv) {
+static fg_id build_ignore_apps_dict(const char *csv, fg_id existing_dict) {
     if (!init_foundation_objc()) return NULL;
     fg_id ig = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
-    if (!ig || !csv || !csv[0]) return ig;
+    if (!ig) return NULL;
+    fg_id old_ig = NULL;
+    if (existing_dict) {
+        fg_id k = fg_nsstr("ListIgnoreApps");
+        fg_id v = k ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(existing_dict, g_fg_objc.selObjKey, k) : NULL;
+        if (v && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(v, g_fg_objc.selIsKind, g_fg_objc.clsDict)) {
+            old_ig = v;
+            if (g_fg_objc.selAddEntries) {
+                ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(ig, g_fg_objc.selAddEntries, old_ig);
+            }
+        }
+    }
+    if (!csv || !csv[0]) return ig;
     char buf[4096];
     snprintf(buf, sizeof(buf), "%s", csv);
     char *saveptr = NULL;
@@ -458,8 +470,18 @@ static fg_id build_ignore_apps_dict(const char *csv) {
     while (tok) {
         while (*tok == ' ') tok++;
         if (tok[0]) {
-            fg_id empty_arr = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsArr, g_fg_objc.selArrEmpty);
-            if (empty_arr) nsdict_set_obj(ig, tok, empty_arr);
+            fg_id existing_arr = NULL;
+            if (old_ig) {
+                fg_id k = fg_nsstr(tok);
+                fg_id v = k ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(old_ig, g_fg_objc.selObjKey, k) : NULL;
+                if (v && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(v, g_fg_objc.selIsKind, g_fg_objc.clsArr)) {
+                    existing_arr = v;
+                }
+            }
+            if (!existing_arr) {
+                fg_id empty_arr = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsArr, g_fg_objc.selArrEmpty);
+                if (empty_arr) nsdict_set_obj(ig, tok, empty_arr);
+            }
         }
         tok = strtok_r(NULL, ",;\t\r\n", &saveptr);
     }
@@ -495,6 +517,22 @@ static void get_container_bundle_id(const char *container_p, char *out_bid, size
     out_bid[0] = '\0';
     char meta_p[1024];
     snprintf(meta_p, sizeof(meta_p), "%s/.com.apple.mobile_container_manager.metadata.plist", container_p);
+
+    if (access(meta_p, R_OK) != 0) return;
+
+    // Primary: exact Foundation NSDictionary parse (100% accurate for bplist00 & XML on iOS 15-18)
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id nsPath = fg_nsstr(meta_p);
+        if (nsPath) {
+            fg_id dict = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsDict, g_fg_objc.selDictFile, nsPath);
+            if (dict) {
+                nsdict_get_cstr(dict, "MCMMetadataIdentifier", out_bid, out_sz);
+            }
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+        if (out_bid[0] != '\0') return;
+    }
 
     FILE *f = fopen(meta_p, "rb");
     if (!f) return;
@@ -972,7 +1010,7 @@ static int update_app_lists_in_plist(const char *plist_path, const char *reset_c
         if (reset_csv != NULL) {
             fg_id r_arr = nsarray_from_csv(reset_csv);
             if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
-            fg_id ig = build_ignore_apps_dict(reset_csv);
+            fg_id ig = build_ignore_apps_dict(reset_csv, dict);
             if (ig) nsdict_set_obj(dict, "ListIgnoreApps", ig);
         }
         if (retention_csv != NULL) {
@@ -1722,7 +1760,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     // Set ListAppReset and ListIgnoreApps (DO NOT overwrite ListAppRetention!)
     fg_id r_arr = nsarray_from_csv(apps);
     if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
-    fg_id ig_dict = build_ignore_apps_dict(apps);
+    fg_id ig_dict = build_ignore_apps_dict(apps, dict);
     if (ig_dict) nsdict_set_obj(dict, "ListIgnoreApps", ig_dict);
 
     // 10. Save Master Binary Plist & Deploy Helper Files to /private/var/mobile/Library/Preferences
