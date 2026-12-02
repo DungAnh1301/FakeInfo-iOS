@@ -24,6 +24,7 @@
 #include <sys/wait.h>
 
 static int kill_process_by_name(const char *proc_name);
+static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 #include "fake_generator.h"
 
 typedef void sqlite3;
@@ -1656,6 +1657,64 @@ int main(int argc, char *argv[]) {
         const char *p = (argc >= 3) ? argv[2] : "";
         clean_apps_keychain_impl(p, buf, sizeof(buf));
         printf("%s\n", buf);
+        return 0;
+    }
+
+    if (argc >= 3 && strcmp(argv[1], "sync_locale_mobile") == 0) {
+        // Runs under UID 501 (mobile persona) so kCFPreferencesCurrentUser targets mobile's cfprefsd
+        char arg_cp[256] = {0};
+        snprintf(arg_cp, sizeof(arg_cp), "%s", argv[2]);
+        char *parts[5] = {NULL, NULL, NULL, NULL, NULL};
+        int idx = 0;
+        char *cur = arg_cp;
+        while (idx < 5 && cur) {
+            parts[idx++] = cur;
+            char *bar = strchr(cur, '|');
+            if (!bar) break;
+            *bar = '\0';
+            cur = bar + 1;
+        }
+        const char *locale = (parts[0] && parts[0][0]) ? parts[0] : "en_US";
+        const char *lang1  = (parts[1] && parts[1][0]) ? parts[1] : "en-US";
+        const char *lang2  = (parts[2] && parts[2][0]) ? parts[2] : NULL;
+        int set_locale = parts[3] ? atoi(parts[3]) : 1;
+        int set_lang   = parts[4] ? atoi(parts[4]) : 1;
+
+        void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+        if (cf && init_foundation_objc()) {
+            void (*p_CFPrefSet)(fg_id, fg_id, fg_id, fg_id, fg_id) =
+                (void (*)(fg_id, fg_id, fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSetValue");
+            unsigned char (*p_CFPrefSync)(fg_id, fg_id, fg_id) =
+                (unsigned char (*)(fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSynchronize");
+            fg_id *p_anyApp = (fg_id *)dlsym(cf, "kCFPreferencesAnyApplication");
+            fg_id *p_curUsr = (fg_id *)dlsym(cf, "kCFPreferencesCurrentUser");
+            fg_id *p_anyHost = (fg_id *)dlsym(cf, "kCFPreferencesAnyHost");
+
+            if (p_CFPrefSet && p_CFPrefSync && p_anyApp && p_curUsr && p_anyHost) {
+                void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+                if (set_locale) {
+                    fg_id kLoc = fg_nsstr("AppleLocale");
+                    fg_id vLoc = fg_nsstr(locale);
+                    if (kLoc && vLoc) p_CFPrefSet(kLoc, vLoc, *p_anyApp, *p_curUsr, *p_anyHost);
+                }
+                if (set_lang) {
+                    fg_id langs = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutArr, g_fg_objc.selArrEmpty);
+                    if (langs) {
+                        fg_id s1 = fg_nsstr(lang1);
+                        if (s1) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s1);
+                        if (lang2) {
+                            fg_id s2 = fg_nsstr(lang2);
+                            if (s2) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s2);
+                        }
+                        fg_id kLangs = fg_nsstr("AppleLanguages");
+                        if (kLangs) p_CFPrefSet(kLangs, langs, *p_anyApp, *p_curUsr, *p_anyHost);
+                    }
+                }
+                p_CFPrefSync(*p_anyApp, *p_curUsr, *p_anyHost);
+                if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+            }
+        }
+        printf("{\"status\":\"success\",\"locale\":\"%s\"}\n", locale);
         return 0;
     }
 

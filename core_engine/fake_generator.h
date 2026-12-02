@@ -488,13 +488,12 @@ static fg_id build_ignore_apps_dict(const char *csv, fg_id existing_dict) {
     return ig;
 }
 
-static int save_nsdict_as_binary_plist(fg_id dict, const char *filepath) {
+static int save_nsdict_as_plist_format(fg_id dict, const char *filepath, unsigned long fmt, mode_t mode) {
     if (!dict || !filepath || !init_foundation_objc()) return -1;
     fg_id nsPath = fg_nsstr(filepath);
     if (!nsPath) return -3;
-    // format = 100UL (NSPropertyListXMLFormat_v1_0) matching XoaInfo.app 100%
     fg_id data = ((fg_id (*)(fg_id, fg_SEL, fg_id, unsigned long, unsigned long, void **))g_fg_objc.msg)(
-        g_fg_objc.clsPropSer, g_fg_objc.selDataWithPlist, dict, 100UL, 0UL, NULL);
+        g_fg_objc.clsPropSer, g_fg_objc.selDataWithPlist, dict, fmt, 0UL, NULL);
     signed char ok = 0;
     if (data) {
         ok = ((signed char (*)(fg_id, fg_SEL, fg_id, signed char))g_fg_objc.msg)(
@@ -505,9 +504,14 @@ static int save_nsdict_as_binary_plist(fg_id dict, const char *filepath) {
             dict, g_fg_objc.selWriteFile, nsPath, (signed char)1);
     }
     if (!ok) return -4;
-    chmod(filepath, 0666);
+    chmod(filepath, mode);
     chown(filepath, 501, 501);
     return 0;
+}
+
+static int save_nsdict_as_binary_plist(fg_id dict, const char *filepath) {
+    // format = 100UL (NSPropertyListXMLFormat_v1_0) matching XoaInfo.app 100%
+    return save_nsdict_as_plist_format(dict, filepath, 100UL, 0666);
 }
 
 // ============================================================================
@@ -1129,49 +1133,131 @@ static void modify_single_app_in_managed_lists(const char *bundle_id, int is_add
 // ============================================================================
 // SYNC GLOBAL PREFERENCES (.GlobalPreferences.plist) ON IOS
 // ============================================================================
-static void sync_global_preferences_ios(const char *country_code) {
-    if (!init_foundation_objc()) return;
-    const char *locale = "en_US";
-    const char *lang1 = "en-US";
+static void sync_global_preferences_ios(const char *country_code, int set_locale, int set_lang) {
+    if ((!set_locale && !set_lang) || !init_foundation_objc()) return;
+
+    char cc_up[8] = "US";
+    if (country_code && strlen(country_code) == 2 &&
+        isalpha((unsigned char)country_code[0]) && isalpha((unsigned char)country_code[1])) {
+        cc_up[0] = (char)toupper((unsigned char)country_code[0]);
+        cc_up[1] = (char)toupper((unsigned char)country_code[1]);
+        cc_up[2] = '\0';
+    }
+
+    typedef struct {
+        const char *cc;
+        const char *lang;
+        const char *bcp47;
+    } LocaleMapEntry;
+    static const LocaleMapEntry kLocaleMap[] = {
+        {"US", "en", "en-US"}, {"VN", "vi", "vi-VN"}, {"MX", "es", "es-MX"},
+        {"GB", "en", "en-GB"}, {"CA", "en", "en-CA"}, {"DE", "de", "de-DE"},
+        {"FR", "fr", "fr-FR"}, {"JP", "ja", "ja-JP"}, {"KR", "ko", "ko-KR"},
+        {"BR", "pt", "pt-BR"}, {"AU", "en", "en-AU"}, {"SG", "en", "en-SG"},
+        {"TH", "th", "th-TH"}, {"TW", "zh", "zh-Hant-TW"}, {"PH", "en", "en-PH"},
+        {"ES", "es", "es-ES"}, {"IT", "it", "it-IT"}, {"NL", "nl", "nl-NL"},
+        {"PT", "pt", "pt-PT"}, {"RU", "ru", "ru-RU"}, {"PL", "pl", "pl-PL"},
+        {"TR", "tr", "tr-TR"}, {"ID", "id", "id-ID"}, {"MY", "ms", "ms-MY"},
+        {"IN", "en", "en-IN"}, {"HK", "zh", "zh-Hant-HK"}, {"AE", "ar", "ar-AE"},
+        {"SA", "ar", "ar-SA"}, {"SE", "sv", "sv-SE"}, {"NO", "nb", "nb-NO"},
+        {"DK", "da", "da-DK"}, {"FI", "fi", "fi-FI"}, {"CH", "de", "de-CH"},
+        {"AT", "de", "de-AT"}, {"BE", "fr", "fr-BE"}, {"NZ", "en", "en-NZ"},
+        {"IE", "en", "en-IE"}, {"AR", "es", "es-AR"}, {"CL", "es", "es-CL"},
+        {"CO", "es", "es-CO"}, {"PE", "es", "es-PE"}, {"CZ", "cs", "cs-CZ"},
+        {"GR", "el", "el-GR"}, {"HU", "hu", "hu-HU"}, {"RO", "ro", "ro-RO"},
+        {"UA", "uk", "uk-UA"}, {"IL", "he", "he-IL"}, {"CN", "zh", "zh-Hans-CN"}
+    };
+
+    const char *base_lang = "en";
+    char lang1[32];
+    snprintf(lang1, sizeof(lang1), "en-%s", cc_up);
     const char *lang2 = NULL;
 
-    if (country_code && country_code[0]) {
-        if (strcasecmp(country_code, "VN") == 0)      { locale = "vi_VN"; lang1 = "vi-VN"; lang2 = "en-US"; }
-        else if (strcasecmp(country_code, "MX") == 0) { locale = "es_MX"; lang1 = "es-MX"; }
-        else if (strcasecmp(country_code, "GB") == 0) { locale = "en_GB"; lang1 = "en-GB"; }
-        else if (strcasecmp(country_code, "CA") == 0) { locale = "en_CA"; lang1 = "en-CA"; }
-        else if (strcasecmp(country_code, "DE") == 0) { locale = "de_DE"; lang1 = "de-DE"; }
-        else if (strcasecmp(country_code, "FR") == 0) { locale = "fr_FR"; lang1 = "fr-FR"; }
-        else if (strcasecmp(country_code, "JP") == 0) { locale = "ja_JP"; lang1 = "ja-JP"; }
-        else if (strcasecmp(country_code, "KR") == 0) { locale = "ko_KR"; lang1 = "ko-KR"; }
-        else if (strcasecmp(country_code, "BR") == 0) { locale = "pt_BR"; lang1 = "pt-BR"; }
-        else if (strcasecmp(country_code, "AU") == 0) { locale = "en_AU"; lang1 = "en-AU"; }
-        else if (strcasecmp(country_code, "SG") == 0) { locale = "en_SG"; lang1 = "en-SG"; }
-        else if (strcasecmp(country_code, "TH") == 0) { locale = "th_TH"; lang1 = "th-TH"; lang2 = "en-US"; }
-        else if (strcasecmp(country_code, "TW") == 0) { locale = "zh_TW"; lang1 = "zh-Hant-TW"; }
-        else if (strcasecmp(country_code, "PH") == 0) { locale = "en_PH"; lang1 = "en-PH"; }
+    for (size_t i = 0; i < sizeof(kLocaleMap) / sizeof(kLocaleMap[0]); i++) {
+        if (strcmp(cc_up, kLocaleMap[i].cc) == 0) {
+            base_lang = kLocaleMap[i].lang;
+            snprintf(lang1, sizeof(lang1), "%s", kLocaleMap[i].bcp47);
+            if (strcmp(base_lang, "en") != 0) lang2 = "en-US";
+            break;
+        }
     }
 
+    char locale[32];
+    snprintf(locale, sizeof(locale), "%s_%s", base_lang, cc_up);
+
+    // Kill Preferences & cfprefsd first so stale in-memory cache does not overwrite disk
+    kill_process_by_name("Preferences");
+    kill_process_by_name("cfprefsd");
+    usleep(80000);
+
     void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
-    const char *gp_path = "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist";
-    fg_id dict = load_or_create_mutable_plist(gp_path, NULL);
-    if (dict) {
-        nsdict_set_str(dict, "AppleLocale", locale);
-        fg_id langs = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutArr, g_fg_objc.selArrEmpty);
-        if (langs) {
-            fg_id s1 = fg_nsstr(lang1);
-            if (s1) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s1);
-            if (lang2) {
-                fg_id s2 = fg_nsstr(lang2);
-                if (s2) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s2);
+    const char *gp_paths[2] = {
+        "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist",
+        "/private/var/mobile/Library/Preferences/.GlobalPreferences_m.plist"
+    };
+
+    // If user enabled Fake Locale but disabled Fake Language, keep current primary language and only swap region (_CC)
+    if (set_locale && !set_lang) {
+        fg_id cur_d = load_or_create_mutable_plist(gp_paths[0], NULL);
+        char cur_loc[32] = {0};
+        if (cur_d && nsdict_get_cstr(cur_d, "AppleLocale", cur_loc, sizeof(cur_loc)) && cur_loc[0]) {
+            char *us = strchr(cur_loc, '_');
+            if (us) *us = '\0';
+            if (cur_loc[0] && strlen(cur_loc) < 12) {
+                snprintf(locale, sizeof(locale), "%s_%s", cur_loc, cc_up);
             }
-            nsdict_set_obj(dict, "AppleLanguages", langs);
         }
-        save_nsdict_as_binary_plist(dict, gp_path);
-        chmod(gp_path, 0644);
-        chown(gp_path, 501, 501);
+    }
+
+    for (int p_i = 0; p_i < 2; p_i++) {
+        if (p_i == 1 && access(gp_paths[1], F_OK) != 0) continue;
+        fg_id dict = load_or_create_mutable_plist(gp_paths[p_i], NULL);
+        if (dict) {
+            if (set_locale) {
+                nsdict_set_str(dict, "AppleLocale", locale);
+            }
+            if (set_lang) {
+                fg_id langs = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutArr, g_fg_objc.selArrEmpty);
+                if (langs) {
+                    fg_id s1 = fg_nsstr(lang1);
+                    if (s1) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s1);
+                    if (lang2) {
+                        fg_id s2 = fg_nsstr(lang2);
+                        if (s2) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(langs, g_fg_objc.selAddObj, s2);
+                    }
+                    nsdict_set_obj(dict, "AppleLanguages", langs);
+                }
+            }
+            // Save as true Binary Plist (200UL) for iOS cfprefsd/Preferences compatibility
+            save_nsdict_as_plist_format(dict, gp_paths[p_i], 200UL, 0644);
+        }
     }
     if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+
+    // Also synchronize via CFPreferences as mobile (UID 501) so cfprefsd reloads immediately
+    char exe_path[1024];
+    snprintf(exe_path, sizeof(exe_path), "%s/FakeInfoCore", get_delinfo_bundle_dir());
+    if (access(exe_path, X_OK) == 0) {
+        char arg_buf[256];
+        snprintf(arg_buf, sizeof(arg_buf), "%s|%s|%s|%d|%d",
+                 locale, lang1, lang2 ? lang2 : "", set_locale ? 1 : 0, set_lang ? 1 : 0);
+        char *margs[] = {exe_path, (char *)"sync_locale_mobile", arg_buf, NULL};
+        char mout[256] = {0};
+        run_self_mobile(margs, mout, sizeof(mout));
+    }
+
+    // Post system Darwin notifications for locale/language change
+    void *lib = dlopen("/usr/lib/system/libsystem_notify.dylib", RTLD_NOW);
+    if (!lib) lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW);
+    if (lib) {
+        uint32_t (*p_notify_post)(const char *) = (uint32_t (*)(const char *))dlsym(lib, "notify_post");
+        if (p_notify_post) {
+            p_notify_post("AppleDatePreferencesChangedNotification");
+            p_notify_post("AppleTimePreferencesChangedNotification");
+            p_notify_post("AppleLanguagePreferencesChangedNotification");
+            p_notify_post("com.apple.language.changed");
+        }
+    }
 }
 
 // ============================================================================
@@ -1779,9 +1865,9 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
 
-    // 11. Sync System Locale on iOS if enabled
-    if (opt_locale) {
-        sync_global_preferences_ios(country_code);
+    // 11. Sync System Locale/Region & Language on iOS if enabled
+    if (opt_locale || opt_lang) {
+        sync_global_preferences_ios(country_code, opt_locale, opt_lang);
     }
 
     // 12. Deploy EXACT 4-file XoainfoConfig Bundle ONLY to Selected Apps + Cleanup Stale XoainfoConfig/FakeInfoConfig
