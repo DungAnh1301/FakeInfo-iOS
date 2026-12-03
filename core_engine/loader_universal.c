@@ -1361,17 +1361,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         }
 
         if (physically_injected) {
-            if (bundle_p[0] != '\0' && strchr(target_bundle, '/') == NULL && strstr(target_bundle, "..") == NULL) {
-                char plugins_dir[1200], bak_root[512], bak_dir[1024];
-                snprintf(plugins_dir, sizeof(plugins_dir), "%s/PlugIns", bundle_p);
-                snprintf(bak_root, sizeof(bak_root), "/private/var/mobile/Media/DelInfo/PlugIns_bak");
-                snprintf(bak_dir, sizeof(bak_dir), "%s/%s", bak_root, target_bundle);
-                if (access(plugins_dir, F_OK) == 0) {
-                    ensure_dir_exists(bak_root);
-                    fg_remove_dir_recursive(bak_dir);
-                    rename(plugins_dir, bak_dir);
-                }
-            }
             copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
             modify_single_app_in_managed_lists(target_bundle, 1);
             snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected & XoainfoConfig deployed\"}");
