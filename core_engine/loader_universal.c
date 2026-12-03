@@ -1067,13 +1067,15 @@ int native_inject(const char *bundle_path, const char *dylib_name, char *log_buf
 int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
     char fw_dir[1024];
     snprintf(fw_dir, sizeof(fw_dir), "%s/Frameworks", bundle_path);
-    char path1[1024], path2[1024], path3[1024];
+    char path1[1024], path2[1024], path3[1024], path4[1024];
     snprintf(path1, sizeof(path1), "%s/FakeInfo.dylib", fw_dir);
     snprintf(path2, sizeof(path2), "%s/XoaInfo.dylib", fw_dir);
     snprintf(path3, sizeof(path3), "%s/XoaKeyChain_Troll.dylib", fw_dir);
+    snprintf(path4, sizeof(path4), "%s/FakeVerify.dylib", fw_dir);
     unlink(path1);
     unlink(path2);
     unlink(path3);
+    unlink(path4);
 
     char exe_path[1024];
     get_bundle_executable(bundle_path, exe_path, sizeof(exe_path));
@@ -1378,6 +1380,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         int rc = 0;
         if (strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(target_bundle, "com.apple.mobilesafari") != 0) {
+            if (bundle_p[0] != '\0') {
+                char fv_p[1200];
+                snprintf(fv_p, sizeof(fv_p), "%s/Frameworks/FakeVerify.dylib", bundle_p);
+                unlink(fv_p);
+            }
             char tool_path[1024];
             snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
             char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
@@ -1408,6 +1415,63 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         } else {
             snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"injected\":1,\"output\":\"Eject incomplete (rc=%d)\"}", rc);
         }
+
+    } else if (strncmp(cmd, "inject_verify:", 14) == 0) {
+        char *target_bundle = (char*)cmd + 14;
+        while (*target_bundle == ' ') target_bundle++;
+
+        char bundle_p[1024] = {0}, data_p[512] = {0};
+        resolve_ios_app_paths(target_bundle, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), NULL, 0, NULL);
+        kill_app_by_bundle_id(target_bundle, bundle_p);
+
+        if (data_p[0] != '\0') {
+            char old_rep[1024];
+            snprintf(old_rep, sizeof(old_rep), "%s/Documents/fake_verify.json", data_p);
+            unlink(old_rep);
+        }
+
+        char tool_path[1024], dylib_path[1024];
+        snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+        snprintf(dylib_path, sizeof(dylib_path), "%s/FakeVerify.dylib", g_app_dir);
+        if (access(dylib_path, F_OK) != 0) {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"message\":\"FakeVerify.dylib missing\"}");
+            return;
+        }
+        char *args[] = {tool_path, "inject", target_bundle, "--path", dylib_path, NULL};
+        char log_out[2048] = {0};
+        int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+
+        int ok = (rc == 0);
+        if (bundle_p[0] != '\0') {
+            char fv[1200];
+            snprintf(fv, sizeof(fv), "%s/Frameworks/FakeVerify.dylib", bundle_p);
+            if (access(fv, F_OK) == 0) ok = 1;
+        }
+        if (ok) {
+            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"verify_injected\":1}");
+        } else {
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"verify_injected\":0,\"message\":\"Inject FakeVerify failed (rc=%d)\"}", rc);
+        }
+
+    } else if (strncmp(cmd, "eject_verify:", 13) == 0) {
+        char *target_bundle = (char*)cmd + 13;
+        while (*target_bundle == ' ') target_bundle++;
+
+        char bundle_p[1024] = {0}, data_p[512] = {0};
+        resolve_ios_app_paths(target_bundle, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), NULL, 0, NULL);
+        kill_app_by_bundle_id(target_bundle, bundle_p);
+
+        if (bundle_p[0] != '\0') {
+            char fv[1200];
+            snprintf(fv, sizeof(fv), "%s/Frameworks/FakeVerify.dylib", bundle_p);
+            unlink(fv);
+        }
+        if (data_p[0] != '\0') {
+            char old_rep[1024];
+            snprintf(old_rep, sizeof(old_rep), "%s/Documents/fake_verify.json", data_p);
+            unlink(old_rep);
+        }
+        snprintf(resp_out, max_resp, "{\"status\":\"success\",\"verify_injected\":0}");
 
     } else if (strncmp(cmd, "check_inject:", 13) == 0 || strncmp(cmd, "is_injected:", 12) == 0) {
         char *target_bundle = (strncmp(cmd, "check_inject:", 13) == 0) ? ((char*)cmd + 13) : ((char*)cmd + 12);
