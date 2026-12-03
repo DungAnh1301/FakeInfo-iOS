@@ -1387,14 +1387,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 char fw_p[1200];
                 snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
                 rmdir(fw_p); // Removes Frameworks/ only if empty
-                if (strchr(target_bundle, '/') == NULL && strstr(target_bundle, "..") == NULL) {
-                    char plugins_dir[1200], bak_dir[1024];
-                    snprintf(plugins_dir, sizeof(plugins_dir), "%s/PlugIns", bundle_p);
-                    snprintf(bak_dir, sizeof(bak_dir), "/private/var/mobile/Media/DelInfo/PlugIns_bak/%s", target_bundle);
-                    if (access(bak_dir, F_OK) == 0 && access(plugins_dir, F_OK) != 0) {
-                        rename(bak_dir, plugins_dir);
-                    }
-                }
             }
         }
 
