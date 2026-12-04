@@ -1342,7 +1342,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
     int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
     int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
-    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Default 0 matching XoaInfo.app!
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 1); // Match selected model screen by default
     int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
     int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
     int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
@@ -1357,6 +1357,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_serial_sys  = get_kv_flag(cmd, "opt_serial_sys", 1);
     int opt_serial_rand = get_kv_flag(cmd, "opt_serial_rand", 1);
     int opt_motion      = opt_troll && get_kv_flag(cmd, "opt_motion", 0);
+    int opt_webgl       = get_kv_flag(cmd, "opt_webgl", 1);
 
     char radius_str[16] = {0}, man_lat[32] = {0}, man_lon[32] = {0}, custom_serial[32] = {0};
     char c_name_in[64] = {0}, c_mcc_in[16] = {0}, c_mnc_in[16] = {0}, c_iso_in[16] = {0};
@@ -1442,6 +1443,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_serial",       "optionSerial",         opt_serial);
         APPLY_DICT_OPT("opt_serial_sys",   "optionSerialSystem",   opt_serial_sys);
         APPLY_DICT_OPT("opt_motion",       "optionFakeMotion",     opt_motion);
+        APPLY_DICT_OPT("opt_webgl",        "optionBlockWebGL",     opt_webgl);
         #undef APPLY_DICT_OPT
         if (!opt_troll) {
             opt_model = opt_ver = opt_screen = opt_fullscreen = opt_name = opt_loc = opt_tz = opt_locale = opt_lang = opt_carrier = opt_serial = opt_motion = 0;
@@ -1600,10 +1602,14 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         if (!selected_ver) selected_ver = &g_versions[3]; // 16.0
     }
 
-    // 5. Screen Size (Preserve real screen when opt_screen == 0 matching XoaInfo.app!)
-    const char *screen_w = opt_screen ? selected_model->screen_w : "375";
-    const char *screen_h = opt_screen ? selected_model->screen_h : "667";
-    const char *screen_scale = opt_screen ? selected_model->scale : "2";
+    // 5. Screen Size (Match selected fake model when opt_screen == 1; fallback to real hardware model when 0)
+    const DeviceModel *real_hw_spec = &g_models[0];
+    for (int i = 0; i < g_models_count; i++) {
+        if (strcmp(g_models[i].model, eff_real_model) == 0) { real_hw_spec = &g_models[i]; break; }
+    }
+    const char *screen_w = opt_screen ? selected_model->screen_w : real_hw_spec->screen_w;
+    const char *screen_h = opt_screen ? selected_model->screen_h : real_hw_spec->screen_h;
+    const char *screen_scale = opt_screen ? selected_model->scale : real_hw_spec->scale;
 
     // 6. Carrier Selection (Real Mobile Carrier Matching Country Code - Never VPN ISP!)
     char carrier_name[64], carrier_mcc[16], carrier_mnc[16], carrier_iso[16], carrier_tech[64];
@@ -1857,15 +1863,17 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_str(dict, "optionSerial", opt_serial ? "YES" : "NO");
     nsdict_set_str(dict, "optionSerialRandom", (opt_serial && opt_serial_rand) ? "YES" : "NO");
     nsdict_set_str(dict, "optionSerialSystem", (opt_serial && opt_serial_sys) ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeScreenSize", opt_screen ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeFullScreen", opt_fullscreen ? "YES" : "NO");
+    nsdict_set_str(dict, "optionFakeMotion", opt_motion ? "YES" : "NO");
     nsdict_set_str(dict, "optionFakeECID", "YES");
 
     if (g_fg_objc.selRemKey) {
-        const char *obsolete_keys[10] = {
+        const char *obsolete_keys[7] = {
             "fakeIDFA", "fakeIDFV", "fakePlatformUUID", "fakeSessionUUID",
-            "fakeipCountry", "fakeipCountryCode", "optionFakeModelPos",
-            "optionFakeScreenSize", "optionFakeFullScreen", "optionFakeMotion"
+            "fakeipCountry", "fakeipCountryCode", "optionFakeModelPos"
         };
-        for (int ok_i = 0; ok_i < 10; ok_i++) {
+        for (int ok_i = 0; ok_i < 7; ok_i++) {
             fg_id rk = fg_nsstr(obsolete_keys[ok_i]);
             if (rk) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selRemKey, rk);
         }
@@ -1873,7 +1881,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     nsdict_set_str(dict, "optionBlockUDP", "YES");
     nsdict_set_str(dict, "optionBlockWebRTC", "YES");
-    nsdict_set_str(dict, "optionBlockWebGL", "YES");
+    nsdict_set_str(dict, "optionBlockWebGL", opt_webgl ? "YES" : "NO");
     nsdict_set_str(dict, "optionDeleteAppReceipt", "YES");
     nsdict_set_str(dict, "optionKillallAppReset", "YES");
     nsdict_set_str(dict, "optionTatPushNoti", "YES");
@@ -1917,6 +1925,56 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     // Clear stale RRS note linkage matching XoaInfo.app Reset behavior
     nsdict_remove_key(dict, "LastRestoreRRS");
     nsdict_set_str(dict, "GhiChu", "");
+
+    // Prune uninstalled apps from apps / ListAppRetention before writing, keeping all active apps clean
+    {
+        char pruned_r[4096] = {0};
+        char tmp_r[4096];
+        snprintf(tmp_r, sizeof(tmp_r), "%s", apps);
+        char *sp = NULL;
+        char *tk = strtok_r(tmp_r, ",;\t\r\n", &sp);
+        while (tk) {
+            while (*tk == ' ') tk++;
+            if (*tk) {
+                char bp[512] = {0}, dp[512] = {0};
+                if (resolve_ios_app_paths(tk, bp, sizeof(bp), dp, sizeof(dp), NULL, 0, NULL) == 0) {
+                    if (pruned_r[0]) strncat(pruned_r, ",", sizeof(pruned_r) - strlen(pruned_r) - 1);
+                    strncat(pruned_r, tk, sizeof(pruned_r) - strlen(pruned_r) - 1);
+                }
+            }
+            tk = strtok_r(NULL, ",;\t\r\n", &sp);
+        }
+        if (pruned_r[0]) {
+            snprintf(apps, sizeof(apps), "%s", pruned_r);
+        }
+
+        char cur_ret[4096] = {0}, pruned_ret[4096] = {0};
+        read_managed_apps_csv(NULL, 0, cur_ret, sizeof(cur_ret));
+        if (cur_ret[0]) {
+            char tmp_ret[4096];
+            snprintf(tmp_ret, sizeof(tmp_ret), "%s", cur_ret);
+            char *sp2 = NULL;
+            char *tk2 = strtok_r(tmp_ret, ",;\t\r\n", &sp2);
+            while (tk2) {
+                while (*tk2 == ' ') tk2++;
+                if (*tk2) {
+                    char bp[512] = {0}, dp[512] = {0};
+                    if (resolve_ios_app_paths(tk2, bp, sizeof(bp), dp, sizeof(dp), NULL, 0, NULL) == 0) {
+                        if (pruned_ret[0]) strncat(pruned_ret, ",", sizeof(pruned_ret) - strlen(pruned_ret) - 1);
+                        strncat(pruned_ret, tk2, sizeof(pruned_ret) - strlen(pruned_ret) - 1);
+                    }
+                }
+                tk2 = strtok_r(NULL, ",;\t\r\n", &sp2);
+            }
+            if (pruned_ret[0] && strcmp(pruned_ret, cur_ret) != 0) {
+                fg_id ret_arr = nsarray_from_csv(pruned_ret);
+                if (ret_arr) nsdict_set_obj(dict, "ListAppRetention", ret_arr);
+                write_managed_apps_json(apps, pruned_ret);
+            } else if (strcmp(pruned_r, apps) == 0) {
+                write_managed_apps_json(apps, pruned_ret[0] ? pruned_ret : apps);
+            }
+        }
+    }
 
     // Set ListAppReset and ListIgnoreApps (DO NOT overwrite ListAppRetention!)
     fg_id r_arr = nsarray_from_csv(apps);
@@ -1969,6 +2027,17 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             int should_write = 0;
             if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid))) {
                 should_write = 1;
+            }
+            if (!should_write && bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0) {
+                char bp_chk[512] = {0};
+                if (resolve_ios_app_paths(bid, bp_chk, sizeof(bp_chk), NULL, 0, NULL, 0, NULL) == 0 && bp_chk[0]) {
+                    char dy1[600], dy2[600];
+                    snprintf(dy1, sizeof(dy1), "%s/Frameworks/XoaInfo.dylib", bp_chk);
+                    snprintf(dy2, sizeof(dy2), "%s/Frameworks/FakeInfo.dylib", bp_chk);
+                    if (access(dy1, F_OK) == 0 || access(dy2, F_OK) == 0) {
+                        should_write = 1;
+                    }
+                }
             }
 
             if (should_write) {

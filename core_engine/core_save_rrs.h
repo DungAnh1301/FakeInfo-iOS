@@ -1286,6 +1286,7 @@ static int restore_keychain_plist_to_db(const char *kc_plist_path, const char *a
                 if (p_add) {
                     int n_add = atoi(p_add + 8);
                     if (n_add > 0) {
+                        unlink(kc_plist_path);
                         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
                         return n_add;
                     }
@@ -1521,9 +1522,11 @@ static int restore_keychain_plist_to_db(const char *kc_plist_path, const char *a
             }
             p_fin(st);
         }
-        p_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", NULL, NULL, NULL);
+        p_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
         p_close(db);
+        fix_keychain_db_ownership();
     }
+    unlink(kc_plist_path);
     if (cc_lib) dlclose(cc_lib);
     dlclose(sq);
     if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
@@ -1577,32 +1580,82 @@ static void rrs_get_lsd_advertiser_hex32(char *out_hex32, size_t max_sz) {
     }
 }
 
-static void rrs_rotate_lsd_identifiers(void) {
+static void rrs_rotate_lsd_identifiers(const char *apps_csv) {
     char lsd_p[512];
     rrs_find_lsd_plist_path(lsd_p, sizeof(lsd_p));
     if (access(lsd_p, R_OK) != 0 || !init_foundation_objc()) return;
     void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
     fg_id d = load_or_create_mutable_plist(lsd_p, NULL);
     if (d) {
-        char new_idfa[48], new_idfv[48];
+        char new_idfa[48];
         generate_uuid_upper(new_idfa);
-        generate_uuid_upper(new_idfv);
         nsdict_set_str(d, "LSAdvertiserIdentifier", new_idfa);
 
+        int has_tiktok = (!apps_csv || !apps_csv[0] || strstr(apps_csv, "musically") || strstr(apps_csv, "tiktok") || strstr(apps_csv, "ss.iphone")) ? 1 : 0;
+        fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
+
         fg_id vendors = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(d, g_fg_objc.selObjKey, fg_nsstr("LSVendors"));
-        if (vendors) {
+        if (vendors && selAllKeys) {
             fg_id mut_v = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictWithDict, vendors);
-            if (mut_v) {
-                fg_id zh = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selObjKey, fg_nsstr("BundleID:com.zhiliaoapp"));
-                if (zh) {
-                    fg_id mut_zh = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictWithDict, zh);
-                    if (mut_zh) {
-                        nsdict_set_str(mut_zh, "LSVendorIdentifier", new_idfv);
-                        nsdict_set_obj(mut_v, "BundleID:com.zhiliaoapp", mut_zh);
+            fg_id keys_arr = mut_v ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(vendors, selAllKeys) : NULL;
+            if (mut_v && keys_arr) {
+                unsigned long kcnt = ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keys_arr, g_fg_objc.selCount);
+                for (unsigned long ki = 0; ki < kcnt; ki++) {
+                    fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keys_arr, g_fg_objc.selObjAtIdx, ki);
+                    const char *ks = kobj ? fg_cstr(kobj) : NULL;
+                    if (!ks || !ks[0]) continue;
+
+                    // Remove non-App-Store utility / sideload vendor entries
+                    if (strstr(ks, "ienthach") || strstr(ks, "opa334") || strstr(ks, "tigisoftware") ||
+                        strstr(ks, "muffinstore") || strstr(ks, "mineek") || strstr(ks, "fakeremote") ||
+                        strstr(ks, "Alfie") || strstr(ks, "Troll") || strstr(ks, "56655Y85AD") ||
+                        strstr(ks, "3QQM7N6NRR") || strstr(ks, "notes.3u") || strstr(ks, "chaoge")) {
+                        if (g_fg_objc.selRemKey) {
+                            ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selRemKey, kobj);
+                        }
+                        continue;
                     }
-                }
-                if (g_fg_objc.selRemKey) {
-                    ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selRemKey, fg_nsstr("BundleID:com.ienthach"));
+
+                    int should_rot = 0;
+                    if (has_tiktok && (strstr(ks, "zhiliaoapp") || strstr(ks, "musically") || strstr(ks, "tiktok") ||
+                                       strstr(ks, "bytedance") || strstr(ks, "ss.iphone") ||
+                                       strstr(ks, "TQ62GSZBBR") || strstr(ks, "858FPG75R9") || strstr(ks, "MJ797D8U6F"))) {
+                        should_rot = 1;
+                    }
+                    if (!should_rot && apps_csv && apps_csv[0]) {
+                        char tmp_a[2048];
+                        snprintf(tmp_a, sizeof(tmp_a), "%s", apps_csv);
+                        char *sp = NULL;
+                        char *tk = strtok_r(tmp_a, ",; \t\r\n", &sp);
+                        while (tk) {
+                            char clean[128];
+                            snprintf(clean, sizeof(clean), "%s", tk);
+                            char *h = strchr(clean, '#');
+                            if (h) *h = '\0';
+                            // Extract 2-level vendor prefix (e.g. "com.ookla" from "com.ookla.speedtest")
+                            char *d1 = strchr(clean, '.');
+                            char *d2 = d1 ? strchr(d1 + 1, '.') : NULL;
+                            if (d2) *d2 = '\0';
+                            if (strlen(clean) >= 5 && strncmp(clean, "com.apple", 9) != 0 && strstr(ks, clean) != NULL) {
+                                should_rot = 1;
+                                break;
+                            }
+                            tk = strtok_r(NULL, ",; \t\r\n", &sp);
+                        }
+                    }
+
+                    if (should_rot) {
+                        fg_id vsub = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selObjKey, kobj);
+                        if (vsub && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vsub, g_fg_objc.selIsKind, g_fg_objc.clsDict)) {
+                            fg_id mut_sub = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictWithDict, vsub);
+                            if (mut_sub) {
+                                char fresh_vid[48];
+                                generate_uuid_upper(fresh_vid);
+                                nsdict_set_str(mut_sub, "LSVendorIdentifier", fresh_vid);
+                                ((void (*)(fg_id, fg_SEL, fg_id, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selSetObjKey, mut_sub, kobj);
+                            }
+                        }
+                    }
                 }
                 nsdict_set_obj(d, "LSVendors", mut_v);
             }
@@ -1774,6 +1827,8 @@ static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *n
     };
 
     int zrc = rrs_write_encrypted_sytemfile(out_sytem_path, "2347612", entries, 10);
+    unlink("/private/var/mobile/Library/Preferences/keychain.plist");
+    unlink("/var/mobile/Library/Preferences/keychain.plist");
 
     if (m0_bytes) free(m0_bytes);
     if (m1_bytes) free(m1_bytes);

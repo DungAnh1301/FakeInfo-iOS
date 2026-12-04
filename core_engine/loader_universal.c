@@ -108,8 +108,22 @@ extern int UIApplicationMain(int argc, char *argv[], fg_id principalClassName, f
 static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 static int run_child_plain(const char *exe_path, char *const argv[], char *out_buf, size_t out_max);
 
+static void fix_keychain_db_ownership(void) {
+    const char *kc_files[3] = {
+        "/private/var/Keychains/keychain-2.db",
+        "/private/var/Keychains/keychain-2.db-wal",
+        "/private/var/Keychains/keychain-2.db-shm"
+    };
+    for (int i = 0; i < 3; i++) {
+        if (access(kc_files[i], F_OK) == 0) {
+            chown(kc_files[i], 64, 64);
+        }
+    }
+}
+
 static int clean_apps_keychain_sqlite_root(const char *apps_input) {
-    if (getuid() != 0 || !apps_input || !apps_input[0]) return 0;
+    if (getuid() != 0) return 0;
+    const char *eff_input = (apps_input && apps_input[0]) ? apps_input : "com.zhiliaoapp.musically";
     void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
     if (!sq) return 0;
 
@@ -122,19 +136,19 @@ static int clean_apps_keychain_sqlite_root(const char *apps_input) {
         return 0;
     }
 
-    char where_clause[2048] = {0};
+    char where_clause[2560] = {0};
     char tmp[2048];
-    snprintf(tmp, sizeof(tmp), "%s", apps_input);
+    snprintf(tmp, sizeof(tmp), "%s", eff_input);
     char *sp = NULL;
     char *tok = strtok_r(tmp, ",; \t\r\n", &sp);
     int cnt = 0;
+    int added_tt_groups = 0;
     while (tok) {
         while (*tok == ' ') tok++;
         char clean[128];
         snprintf(clean, sizeof(clean), "%s", tok);
         char *h = strchr(clean, '#');
         if (h) *h = '\0';
-        // Sanitize quotes to prevent SQL syntax errors
         for (size_t i = 0; clean[i]; i++) {
             if (clean[i] == '\'' || clean[i] == '"' || clean[i] == ';') clean[i] = '\0';
         }
@@ -144,9 +158,13 @@ static int clean_apps_keychain_sqlite_root(const char *apps_input) {
             snprintf(part, sizeof(part), "agrp LIKE '%%%s%%'", clean);
             strncat(where_clause, part, sizeof(where_clause) - strlen(where_clause) - 1);
             cnt++;
-            if (strstr(clean, "musically") || strstr(clean, "tiktok") || strstr(clean, "ss.iphone.ugc.Ame")) {
-                strncat(where_clause, " OR agrp LIKE '%TQ62GSZBBR%' OR agrp LIKE '%858FPG75R9%' OR agrp LIKE '%MJ797D8U6F%' OR agrp LIKE '%Bytemod%' OR agrp LIKE '%bytedance%'",
+            if (!added_tt_groups && (strstr(clean, "musically") || strstr(clean, "tiktok") || strstr(clean, "ss.iphone.ugc"))) {
+                strncat(where_clause,
+                        " OR agrp LIKE '%TQ62GSZBBR%' OR agrp LIKE '%858FPG75R9%' OR agrp LIKE '%MJ797D8U6F%'"
+                        " OR agrp LIKE '%56655Y85AD%' OR agrp LIKE '%3QQM7N6NRR.notes.3u%'"
+                        " OR agrp LIKE '%Bytemod%' OR agrp LIKE '%bytedance%' OR agrp LIKE '%zhiliaoapp%' OR agrp LIKE '%ss.iphone.ugc%'",
                         sizeof(where_clause) - strlen(where_clause) - 1);
+                added_tt_groups = 1;
             }
         }
         tok = strtok_r(NULL, ",; \t\r\n", &sp);
@@ -162,16 +180,17 @@ static int clean_apps_keychain_sqlite_root(const char *apps_input) {
     if (p_open("/private/var/Keychains/keychain-2.db", &db) == 0 && db) {
         const char *tables[4] = {"genp", "inet", "cert", "keys"};
         for (int t = 0; t < 4; t++) {
-            char sql[2560];
+            char sql[3072];
             snprintf(sql, sizeof(sql), "DELETE FROM %s WHERE %s;", tables[t], where_clause);
             if (p_exec(db, sql, NULL, NULL, NULL) == 0 && p_changes) {
                 total_deleted += p_changes(db);
             }
         }
-        p_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", NULL, NULL, NULL);
+        p_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
         p_close(db);
     }
     dlclose(sq);
+    fix_keychain_db_ownership();
     if (total_deleted > 0) {
         kill_process_by_name("securityd");
         usleep(40000);
@@ -356,9 +375,10 @@ int restore_tiktok_keychain(const char *path, char *out_buf, size_t max_len) {
 
     char *errmsg = NULL;
     rc = p_sqlite3_exec(db, buf, NULL, NULL, &errmsg);
-    p_sqlite3_exec(db, "PRAGMA wal_checkpoint(PASSIVE);", NULL, NULL, NULL);
+    p_sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
     p_sqlite3_close(db);
     free(buf);
+    fix_keychain_db_ownership();
 
     kill_process_by_name("securityd");
     usleep(50000);
@@ -744,12 +764,96 @@ static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundl
     }
 }
 
-static void rrs_rotate_lsd_identifiers(void);
+static void rrs_rotate_lsd_identifiers(const char *apps_csv);
 
-static void wipe_system_traces_root(void) {
+static int wipe_matching_shared_app_groups(const char *apps_csv) {
+    if (!apps_csv || !apps_csv[0]) return 0;
+    int has_tiktok = (strstr(apps_csv, "musically") || strstr(apps_csv, "tiktok") || strstr(apps_csv, "ss.iphone.ugc")) ? 1 : 0;
+    int wiped = 0;
+
+    DIR *gd = opendir("/private/var/mobile/Containers/Shared/AppGroup");
+    if (gd) {
+        struct dirent *de;
+        while ((de = readdir(gd)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char gp[512], gid[256] = {0};
+            snprintf(gp, sizeof(gp), "/private/var/mobile/Containers/Shared/AppGroup/%s", de->d_name);
+            get_container_bundle_id(gp, gid, sizeof(gid));
+            if (!gid[0]) continue;
+            if (strncmp(gid, "group.com.apple.", 16) == 0 || strncmp(gid, "com.apple.", 10) == 0) continue;
+
+            int match = 0;
+            if (has_tiktok && (strstr(gid, "musically") || strstr(gid, "tiktok") || strstr(gid, "TikTok") ||
+                               strstr(gid, "Bytemod") || strstr(gid, "bytedance") || strstr(gid, "ss.iphone") ||
+                               strstr(gid, "zhiliaoapp"))) {
+                match = 1;
+            }
+            if (!match) {
+                char tmp[2048];
+                snprintf(tmp, sizeof(tmp), "%s", apps_csv);
+                char *sp = NULL;
+                char *tk = strtok_r(tmp, ",; \t\r\n", &sp);
+                while (tk) {
+                    char clean[128];
+                    snprintf(clean, sizeof(clean), "%s", tk);
+                    char *h = strchr(clean, '#');
+                    if (h) *h = '\0';
+                    if (strlen(clean) >= 5 && strncmp(clean, "com.apple.", 10) != 0 && strstr(gid, clean) != NULL) {
+                        match = 1;
+                        break;
+                    }
+                    tk = strtok_r(NULL, ",; \t\r\n", &sp);
+                }
+            }
+            if (match) {
+                wipe_shared_app_group(gp);
+                wiped++;
+            }
+        }
+        closedir(gd);
+    }
+
+    DIR *pd = opendir("/private/var/mobile/Library/SpringBoard/PushStore");
+    if (pd) {
+        struct dirent *de;
+        while ((de = readdir(pd)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            int pmatch = 0;
+            if (has_tiktok && (strstr(de->d_name, "musically") || strstr(de->d_name, "tiktok") || strstr(de->d_name, "ss.iphone"))) {
+                pmatch = 1;
+            }
+            if (!pmatch) {
+                char tmp[2048];
+                snprintf(tmp, sizeof(tmp), "%s", apps_csv);
+                char *sp = NULL;
+                char *tk = strtok_r(tmp, ",; \t\r\n", &sp);
+                while (tk) {
+                    char clean[128];
+                    snprintf(clean, sizeof(clean), "%s", tk);
+                    char *h = strchr(clean, '#');
+                    if (h) *h = '\0';
+                    if (strlen(clean) >= 5 && strstr(de->d_name, clean) != NULL) {
+                        pmatch = 1;
+                        break;
+                    }
+                    tk = strtok_r(NULL, ",; \t\r\n", &sp);
+                }
+            }
+            if (pmatch) {
+                char pf[600];
+                snprintf(pf, sizeof(pf), "/private/var/mobile/Library/SpringBoard/PushStore/%s", de->d_name);
+                unlink(pf);
+            }
+        }
+        closedir(pd);
+    }
+    return wiped;
+}
+
+static void wipe_system_traces_root(const char *apps_csv) {
     kill_process_by_name("pasted");
     wipe_safari_system_traces();
-    rrs_rotate_lsd_identifiers();
+    rrs_rotate_lsd_identifiers(apps_csv);
     kill_process_by_name("lsd");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Pasteboard", "Schema.plist", NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.UIKit.pboard", NULL, NULL);
@@ -758,8 +862,11 @@ static void wipe_system_traces_root(void) {
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.itunesstored/fsCachedData", NULL, NULL);
     unlink("/private/var/mobile/Library/Preferences/keychain.plist");
     unlink("/var/mobile/Library/Preferences/keychain.plist");
+    unlink("/private/var/mobile/Media/dump_keychain.json");
     unlink("/private/var/mobile/Media/XoaInfo/LastRS.txt");
     unlink("/var/mobile/Media/XoaInfo/LastRS.txt");
+    unlink("/private/var/tmp/trollvnc-stderr.log");
+    unlink("/private/var/tmp/trollvnc-stdout.log");
 }
 
 int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
@@ -810,6 +917,7 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
         }
         token = strtok_r(NULL, ",; \t\r\n", &saveptr);
     }
+    group_wiped += wipe_matching_shared_app_groups(paths_str);
     if (out_buf && max_len > 0) {
         snprintf(out_buf, max_len, "{\"status\":\"success\",\"wiped\":true,\"count\":%d,\"groups_wiped\":%d,\"uid\":%d,\"euid\":%d}", wiped_count, group_wiped, getuid(), geteuid());
     }
@@ -831,7 +939,7 @@ static int execute_full_reset_data(const char *cmd, char *resp_out, size_t max_r
 
     char wipe_buf[1024] = {0};
     wipe_containers_cmd(apps, wipe_buf, sizeof(wipe_buf));
-    wipe_system_traces_root();
+    wipe_system_traces_root(apps);
     return execute_generate_and_apply_fake(cmd, resp_out, max_resp);
 }
 
@@ -1310,8 +1418,9 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         char *args[] = {exe_path, "exec_root_cmd", (char *)cmd, NULL};
         int rc = run_self_root(args, resp_out, max_resp);
         if (strncmp(cmd, "reset_data", 10) == 0 || strncmp(cmd, "save_rrs_reset:", 15) == 0) {
-            char kc_tmp[512] = {0};
-            clean_apps_keychain_impl("com.zhiliaoapp.musically,com.ss.iphone.ugc.Ame,com.ookla.speedtest", kc_tmp, sizeof(kc_tmp));
+            char m_apps[4096] = {0}, kc_tmp[512] = {0};
+            read_managed_apps_csv(m_apps, sizeof(m_apps), NULL, 0);
+            if (m_apps[0]) clean_apps_keychain_impl(m_apps, kc_tmp, sizeof(kc_tmp));
         }
         if (rc == 0 && resp_out[0] != '\0') {
             return;
