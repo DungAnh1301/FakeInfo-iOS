@@ -49,16 +49,6 @@ jobs:
             -o build/Payload/FakeInfo.app/FakeInfoCore
           codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfoCore
 
-      - name: Compile FakeVerify.dylib (Live In-App Parameter Verifier)
-        run: |
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
-            -dynamiclib -fobjc-arc -O2 \
-            -install_name @executable_path/Frameworks/FakeVerify.dylib \
-            -framework UIKit -framework Foundation \
-            core_engine/FakeVerify.m \
-            -o build/Payload/FakeInfo.app/FakeVerify.dylib
-          codesign -f -s - build/Payload/FakeInfo.app/FakeVerify.dylib
-
       - name: Bundle resources & package FakeInfo.tipa
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
@@ -66,7 +56,7 @@ jobs:
           cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
-          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/FakeVerify.dylib build/Payload/FakeInfo.app/bin/*
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo.tipa Payload
 

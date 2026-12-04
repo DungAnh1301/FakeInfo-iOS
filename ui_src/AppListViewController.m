@@ -241,107 +241,6 @@
     [self.navigationController pushViewController:vc animated:YES];
 }
 
-- (void)onVerifyApp:(UIButton *)sender {
-    NSInteger row = sender.tag;
-    if (row < 0 || row >= (NSInteger)self.filteredApps.count) return;
-    AppEntry *e = self.filteredApps[row];
-
-    NSString *repPath = e.containerPath.length > 0 ? [e.containerPath stringByAppendingPathComponent:@"Documents/fake_verify.json"] : @"";
-    NSData *repData = (repPath.length > 0) ? [NSData dataWithContentsOfFile:repPath] : nil;
-    NSDictionary *rep = repData ? [NSJSONSerialization JSONObjectWithData:repData options:0 error:nil] : nil;
-
-    if ([rep isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist] ?: @{};
-        NSString *expModel = cfg[@"fakeModel"] ?: @"-";
-        NSString *expVer = cfg[@"fakeVersion"] ?: @"-";
-        NSString *expName = cfg[@"fakeName"] ?: @"-";
-        NSString *expTz = cfg[@"fakeTimeZoneID"] ?: @"-";
-
-        NSString *gotMac = rep[@"unameMachine"] ?: @"-";
-        NSString *gotSys = rep[@"sysctlMachine"] ?: @"-";
-        NSString *gotVer = rep[@"systemVersion"] ?: @"-";
-        NSString *gotName = rep[@"deviceName"] ?: @"-";
-        NSString *gotTz = rep[@"timeZone"] ?: @"-";
-        NSString *gotLoc = rep[@"locale"] ?: @"-";
-        NSString *gotIdfv = rep[@"idfv"] ?: @"-";
-
-        BOOL mOk = [gotMac isEqualToString:expModel] || [gotSys isEqualToString:expModel];
-        BOOL vOk = [gotVer isEqualToString:expVer];
-        BOOL nOk = [gotName isEqualToString:expName];
-        BOOL tOk = [gotTz isEqualToString:expTz];
-
-        NSString *msg = [NSString stringWithFormat:
-            @"App tự đọc được bên trong process:\n\n"
-            @"%@ Model: %@ (Fake: %@)\n"
-            @"%@ iOS: %@ (Fake: %@)\n"
-            @"%@ Tên: %@\n"
-            @"%@ TimeZone: %@\n"
-            @"• Locale: %@\n"
-            @"• IDFV: %@\n"
-            @"• Màn hình: %@x%@ (@%@x)",
-            mOk ? @"✅" : @"❌", gotMac, expModel,
-            vOk ? @"✅" : @"❌", gotVer, expVer,
-            nOk ? @"✅" : @"❌", gotName,
-            tOk ? @"✅" : @"❌", gotTz,
-            gotLoc,
-            gotIdfv,
-            rep[@"screenWidth"] ?: @"-", rep[@"screenHeight"] ?: @"-", rep[@"screenScale"] ?: @"-"
-        ];
-
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"🔍 Kết quả: %@", e.displayName]
-                                                                    message:msg
-                                                             preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"🔄 Đo lại (Gắn FakeVerify)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self runVerifyInjectForEntry:e];
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:@"🧹 Gỡ FakeVerify.dylib" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [self runVerifyEjectForEntry:e];
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
-    } else {
-        NSString *msg = [NSString stringWithFormat:
-            @"Chưa có dữ liệu đo từ bên trong %@.\n\n"
-            @"Bấm \"Gắn FakeVerify.dylib\" rồi mở %@ lên 2 giây, sau đó quay lại đây bấm 🔍 để xem thông số app thực sự đọc được.",
-            e.displayName, e.displayName];
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"🔍 Kiểm tra %@", e.displayName]
-                                                                    message:msg
-                                                             preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"🔌 Gắn FakeVerify.dylib" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self runVerifyInjectForEntry:e];
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
-    }
-}
-
-- (void)runVerifyInjectForEntry:(AppEntry *)e {
-    e.isBusy = YES;
-    [self.tableView reloadData];
-    NSString *cmd = [NSString stringWithFormat:@"inject_verify:%@", e.bundleId];
-    [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
-        e.isBusy = NO;
-        [self.tableView reloadData];
-        if (result && [result[@"status"] isEqualToString:@"success"]) {
-            [self showAlertTitle:@"Đã gắn FakeVerify.dylib ✅"
-                             msg:[NSString stringWithFormat:@"Hãy mở %@ lên khoảng 2 giây rồi quay lại bấm 🔍 để xem thông số thực tế!", e.displayName]];
-        } else {
-            [self showAlertTitle:@"Lỗi gắn FakeVerify" msg:(error.localizedDescription ?: raw)];
-        }
-    }];
-}
-
-- (void)runVerifyEjectForEntry:(AppEntry *)e {
-    e.isBusy = YES;
-    [self.tableView reloadData];
-    NSString *cmd = [NSString stringWithFormat:@"eject_verify:%@", e.bundleId];
-    [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
-        e.isBusy = NO;
-        [self.tableView reloadData];
-        [self showAlertTitle:@"Đã gỡ FakeVerify.dylib" msg:[NSString stringWithFormat:@"Đã xoá FakeVerify.dylib khỏi %@.", e.displayName]];
-    }];
-}
-
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return self.filteredApps.count;
 }
@@ -379,34 +278,13 @@
         [sp startAnimating];
         cell.accessoryView = sp;
     } else if (e.containerPath.length > 0) {
-        if (!e.isSystem) {
-            UIView *accWrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 78, 34)];
-            UIButton *verifyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-            verifyBtn.frame = CGRectMake(0, 0, 36, 34);
-            verifyBtn.tag = indexPath.row;
-            [verifyBtn setTitle:@"🔍" forState:UIControlStateNormal];
-            verifyBtn.titleLabel.font = [UIFont systemFontOfSize:18];
-            [verifyBtn addTarget:self action:@selector(onVerifyApp:) forControlEvents:UIControlEventTouchUpInside];
-
-            UIButton *folderBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-            folderBtn.frame = CGRectMake(40, 0, 38, 34);
-            folderBtn.tag = indexPath.row;
-            [folderBtn setTitle:@"📁" forState:UIControlStateNormal];
-            folderBtn.titleLabel.font = [UIFont systemFontOfSize:19];
-            [folderBtn addTarget:self action:@selector(onOpenKeepFolders:) forControlEvents:UIControlEventTouchUpInside];
-
-            [accWrap addSubview:verifyBtn];
-            [accWrap addSubview:folderBtn];
-            cell.accessoryView = accWrap;
-        } else {
-            UIButton *folderBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-            folderBtn.frame = CGRectMake(0, 0, 38, 34);
-            folderBtn.tag = indexPath.row;
-            [folderBtn setTitle:@"📁" forState:UIControlStateNormal];
-            folderBtn.titleLabel.font = [UIFont systemFontOfSize:19];
-            [folderBtn addTarget:self action:@selector(onOpenKeepFolders:) forControlEvents:UIControlEventTouchUpInside];
-            cell.accessoryView = folderBtn;
-        }
+        UIButton *folderBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        folderBtn.frame = CGRectMake(0, 0, 38, 34);
+        folderBtn.tag = indexPath.row;
+        [folderBtn setTitle:@"📁" forState:UIControlStateNormal];
+        folderBtn.titleLabel.font = [UIFont systemFontOfSize:19];
+        [folderBtn addTarget:self action:@selector(onOpenKeepFolders:) forControlEvents:UIControlEventTouchUpInside];
+        cell.accessoryView = folderBtn;
     } else {
         cell.accessoryView = nil;
     }
