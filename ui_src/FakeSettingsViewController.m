@@ -105,27 +105,34 @@
     return [NSString stringWithFormat:@"pos %ld", (long)target];
 }
 
-- (void)onSave {
+- (void)saveConfigSilently:(BOOL)silent {
     NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_cfg.plist";
     NSString *dstPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     NSError *err = nil;
     NSData *binData = [NSPropertyListSerialization dataWithPropertyList:self.workingCfg format:NSPropertyListBinaryFormat_v1_0 options:0 error:&err];
     if (!binData) {
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lỗi" message:err.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:ac animated:YES completion:nil];
+        if (!silent) {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lỗi" message:err.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:ac animated:YES completion:nil];
+        }
         return;
     }
     [binData writeToFile:tmpPath atomically:YES];
     NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, dstPath];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        if (silent) return;
         BOOL ok = (result && [result[@"status"] isEqualToString:@"success"]);
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:(ok ? @"Cài đặt & Bộ lọc" : @"Lỗi lưu cài đặt")
-            message:(ok ? @"Đã lưu bộ lọc Đời máy / iOS và tuỳ chọn vào XoaInfoConfig.plist." : (error.localizedDescription ?: raw))
+            message:(ok ? @"Đã lưu và áp dụng ngay cấu hình vào các app đang quản lý." : (error.localizedDescription ?: raw))
             preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:ac animated:YES completion:nil];
     }];
+}
+
+- (void)onSave {
+    [self saveConfigSilently:NO];
 }
 
 #pragma mark - TableView
@@ -200,6 +207,7 @@
         [sheet addAction:[UIAlertAction actionWithTitle:item[@"name"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             self.workingCfg[key] = item[@"pos"];
             [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+            [self saveConfigSilently:YES];
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
@@ -209,6 +217,7 @@
 - (void)onToggle:(UISwitch *)sw {
     NSString *key = self.toggleItems[sw.tag][@"key"];
     self.workingCfg[key] = sw.isOn ? @"YES" : @"NO";
+    [self saveConfigSilently:YES];
 }
 
 @end

@@ -1681,7 +1681,18 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 chown(dst, 501, 501);
                 chmod(dst, 0644);
                 if (strstr(dst, "XoaInfoConfig.plist") != NULL) {
-                    kill_process_by_name("cfprefsd");
+                    char mr_csv[2048] = {0}, mret_csv[2048] = {0}, mall[4096] = {0};
+                    read_managed_apps_csv(mr_csv, sizeof(mr_csv), mret_csv, sizeof(mret_csv));
+                    snprintf(mall, sizeof(mall), "%s,%s", mr_csv, mret_csv);
+                    const char *bdir = get_delinfo_bundle_dir();
+                    char *sp_m = NULL;
+                    char *mtk = strtok_r(mall, ",; \t\r\n", &sp_m);
+                    while (mtk) {
+                        while (*mtk == ' ') mtk++;
+                        if (*mtk) copy_xoainfo_to_documents_for_app(mtk, bdir);
+                        mtk = strtok_r(NULL, ",; \t\r\n", &sp_m);
+                    }
+                    post_xoainfo_reload_notifications();
                 }
                 snprintf(resp_out, max_resp, "{\"status\":\"success\"}");
             } else {

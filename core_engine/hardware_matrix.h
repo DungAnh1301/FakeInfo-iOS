@@ -139,10 +139,10 @@ static int parse_ver_code(const char *v) {
 
 static const CarrierSpec g_carriers[] = {
     {"US", "AT&T",          "310", "410", "us", "CTRadioAccessTechnologyLTE"},
-    {"US", "Verizon",       "310", "260", "us", "CTRadioAccessTechnologyLTE"},
+    {"US", "Verizon",       "311", "480", "us", "CTRadioAccessTechnologyLTE"},
     {"US", "T-Mobile",      "310", "260", "us", "CTRadioAccessTechnologyLTE"},
-    {"US", "Sprint",        "312", "260", "us", "CTRadioAccessTechnologyLTE"},
-    {"US", "C Spire",       "311", "230", "us", "CTRadioAccessTechnologyCDMAEVDORevA"},
+    {"US", "US Cellular",   "311", "580", "us", "CTRadioAccessTechnologyLTE"},
+    {"US", "Cricket",       "310", "150", "us", "CTRadioAccessTechnologyLTE"},
 
     {"VN", "Viettel",       "452", "04",  "vn", "CTRadioAccessTechnologyLTE"},
     {"VN", "Vinaphone",     "452", "02",  "vn", "CTRadioAccessTechnologyLTE"},

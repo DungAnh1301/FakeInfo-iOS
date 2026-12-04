@@ -199,7 +199,7 @@
     [self.tableView reloadData];
 }
 
-- (void)onSaveLists {
+- (void)persistListsSilently:(BOOL)silent {
     NSMutableArray *rList = [NSMutableArray array];
     NSMutableArray *retList = [NSMutableArray array];
     for (AppEntry *e in self.allApps) {
@@ -208,6 +208,7 @@
     }
     NSString *cmd = [NSString stringWithFormat:@"set_apps:%@|%@", [rList componentsJoinedByString:@","], [retList componentsJoinedByString:@","]];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        if (silent) return;
         if (result && [result[@"status"] isEqualToString:@"success"]) {
             [self.navigationController popViewControllerAnimated:YES];
         } else {
@@ -216,6 +217,10 @@
             [self presentViewController:ac animated:YES completion:nil];
         }
     }];
+}
+
+- (void)onSaveLists {
+    [self persistListsSilently:NO];
 }
 
 - (void)showAlertTitle:(NSString *)title msg:(NSString *)msg {
@@ -309,6 +314,7 @@
     // Apple system apps (/Applications/...) are read-only SSV -> never inject/eject dylib, only manage Data Container & SafariLib!
     if (e.isSystem) {
         [self.tableView reloadData];
+        [self persistListsSilently:YES];
         return;
     }
 
@@ -320,7 +326,10 @@
             e.isBusy = NO;
             if (result && [result[@"status"] isEqualToString:@"success"]) {
                 e.isInjected = YES;
+                [self persistListsSilently:YES];
             } else {
+                if (self.mode == AppListModeReset) e.inReset = NO;
+                else e.inRetention = NO;
                 [self showAlertTitle:@"Lỗi tiêm Dylib" msg:[NSString stringWithFormat:@"Không tiêm được vào %@:\n%@", e.bundleId, error.localizedDescription ?: (raw ?: @"Unknown error")]];
             }
             [self.tableView reloadData];
@@ -333,13 +342,17 @@
             e.isBusy = NO;
             if (result && [result[@"status"] isEqualToString:@"success"]) {
                 e.isInjected = NO;
+                [self persistListsSilently:YES];
             } else {
+                if (self.mode == AppListModeReset) e.inReset = YES;
+                else e.inRetention = YES;
                 [self showAlertTitle:@"Lỗi gỡ Dylib" msg:[NSString stringWithFormat:@"Không gỡ được dylib khỏi %@:\n%@", e.bundleId, error.localizedDescription ?: (raw ?: @"Unknown error")]];
             }
             [self.tableView reloadData];
         }];
     } else {
         [self.tableView reloadData];
+        [self persistListsSilently:YES];
     }
 }
 

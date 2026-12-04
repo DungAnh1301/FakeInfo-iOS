@@ -2133,6 +2133,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
     size_t zlen = 0;
     uint8_t *zbuf = rrs_read_file_bytes(sytem_p, &zlen);
     int restored_cfg = 0;
+    int restored_gp = 0;
 
     if (zbuf && zlen > 22 && init_foundation_objc()) {
         uint8_t *list_b = NULL;
@@ -2247,13 +2248,23 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                             FILE *fpb = fopen(line, "wb");
                             if (fpb) { fwrite(mbuf, 1, mlen, fpb); fclose(fpb); chmod(line, 0644); chown(line, 501, 501); }
                         } else if (strstr(line, ".GlobalPreferences_m.plist") != NULL) {
+                            if (!restored_gp) {
+                                kill_process_by_name("/Preferences.app/Preferences");
+                                kill_process_by_name("cfprefsd");
+                                usleep(50000);
+                            }
                             const char *gpm_dst = "/private/var/mobile/Library/Preferences/.GlobalPreferences_m.plist";
                             FILE *fgpm = fopen(gpm_dst, "wb");
-                            if (fgpm) { fwrite(mbuf, 1, mlen, fgpm); fclose(fgpm); chmod(gpm_dst, 0644); chown(gpm_dst, 501, 501); }
+                            if (fgpm) { fwrite(mbuf, 1, mlen, fgpm); fclose(fgpm); chmod(gpm_dst, 0644); chown(gpm_dst, 501, 501); restored_gp = 1; }
                         } else if (strstr(line, ".GlobalPreferences.plist") != NULL) {
+                            if (!restored_gp) {
+                                kill_process_by_name("/Preferences.app/Preferences");
+                                kill_process_by_name("cfprefsd");
+                                usleep(50000);
+                            }
                             const char *gp_dst = "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist";
                             FILE *fgp = fopen(gp_dst, "wb");
-                            if (fgp) { fwrite(mbuf, 1, mlen, fgp); fclose(fgp); chmod(gp_dst, 0644); chown(gp_dst, 501, 501); }
+                            if (fgp) { fwrite(mbuf, 1, mlen, fgp); fclose(fgp); chmod(gp_dst, 0644); chown(gp_dst, 501, 501); restored_gp = 1; }
                         }
                         free(mbuf);
                     }
@@ -2282,6 +2293,52 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
             }
             if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
         }
+    }
+
+    // 2.2 Sync restored System TimeZone & mobile CFPreferences Locale/Language so iOS clock/region matches restored RRS
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id rmd = load_or_create_mutable_plist(master_plist, NULL);
+        char r_tz[64] = {0}, r_opt_tz[16] = {0};
+        if (rmd) {
+            nsdict_get_cstr(rmd, "fakeTimeZoneID", r_tz, sizeof(r_tz));
+            nsdict_get_cstr(rmd, "optionFakeTimeZone", r_opt_tz, sizeof(r_opt_tz));
+        }
+        if (r_tz[0] && strcasecmp(r_opt_tz, "NO") != 0) {
+            sync_system_timezone_ios(r_tz);
+        }
+        if (restored_gp) {
+            fg_id gpd = load_or_create_mutable_plist("/private/var/mobile/Library/Preferences/.GlobalPreferences.plist", NULL);
+            char g_loc[32] = {0}, g_langs_csv[128] = {0};
+            if (gpd) {
+                nsdict_get_cstr(gpd, "AppleLocale", g_loc, sizeof(g_loc));
+                nsdict_get_array_csv(gpd, "AppleLanguages", g_langs_csv, sizeof(g_langs_csv));
+            }
+            if (g_loc[0] || g_langs_csv[0]) {
+                char l1[32] = {0}, l2[32] = {0};
+                if (g_langs_csv[0]) {
+                    char *comma = strchr(g_langs_csv, ',');
+                    if (comma) {
+                        *comma = '\0';
+                        snprintf(l2, sizeof(l2), "%s", comma + 1);
+                        char *c2 = strchr(l2, ',');
+                        if (c2) *c2 = '\0';
+                    }
+                    snprintf(l1, sizeof(l1), "%s", g_langs_csv);
+                }
+                char exe_p[1024];
+                snprintf(exe_p, sizeof(exe_p), "%s/FakeInfoCore", get_delinfo_bundle_dir());
+                if (access(exe_p, X_OK) == 0) {
+                    char abuf[256], mout[256] = {0};
+                    snprintf(abuf, sizeof(abuf), "%s|%s|%s|%d|%d",
+                             g_loc[0] ? g_loc : "en_US", l1[0] ? l1 : "en-US", l2,
+                             g_loc[0] ? 1 : 0, l1[0] ? 1 : 0);
+                    char *margs[] = {exe_p, (char *)"sync_locale_mobile", abuf, NULL};
+                    run_self_mobile(margs, mout, sizeof(mout));
+                }
+            }
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
 
     // 3. Wipe & Extract each <BundleID>.tar.gzip into its live Container + Deploy 4 XoainfoConfig files
@@ -2320,8 +2377,8 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         }
     }
 
-    // 3.1 Restore SafariLib.tar.gzip (/private/var/mobile/Library/Safari) if present in RRS (1:1 XoaInfo.app)
-    {
+    // 3.1 Restore SafariLib.tar.gzip (/private/var/mobile/Library/Safari) only if Safari is selected & archive exists
+    if (csv_contains_exact_bid(apps_csv, "com.apple.mobilesafari")) {
         char saf_tar[600], tar_bin[1024];
         snprintf(saf_tar, sizeof(saf_tar), "%s/SafariLib.tar.gzip", profile_dir);
         snprintf(tar_bin, sizeof(tar_bin), "%s/bin/tar", app_dir);
