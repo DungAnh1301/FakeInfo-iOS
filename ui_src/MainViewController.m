@@ -822,6 +822,9 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 }
 
 - (BOOL)ensureValidKeyBeforeAction:(NSString *)actionName {
+#ifdef FAKEINFO_TEST_BUILD
+    return YES;
+#endif
     NSString *reason = nil;
     if ([FakeInfoBridge validateMasterKeyWithReason:&reason expiryText:NULL]) {
         return YES;

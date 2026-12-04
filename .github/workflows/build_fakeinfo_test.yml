@@ -1,0 +1,72 @@
+name: Build FakeInfo_Test.ipa (Isolated Test)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile FakeInfo Test UIKit binary (skip Packaged popup)
+        run: |
+          mkdir -p build/Payload/FakeInfo.app
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 -DFAKEINFO_TEST_BUILD=1 \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            ui_src/main.m \
+            ui_src/FakeInfoAppDelegate.m \
+            ui_src/FakeInfoBridge.m \
+            ui_src/MainViewController.m \
+            ui_src/FakeInfoDetailViewController.m \
+            ui_src/AppListViewController.m \
+            ui_src/KeepFoldersViewController.m \
+            ui_src/RRSListViewController.m \
+            ui_src/FakeSettingsViewController.m \
+            -o build/Payload/FakeInfo.app/FakeInfo
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfo
+
+      - name: Compile DelInfoKC
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -framework Foundation -framework Security \
+            core_engine/DelInfoKC.m \
+            -o build/Payload/FakeInfo.app/DelInfoKC
+          codesign -f -s - --entitlements core_engine/delinfokc_ent.plist build/Payload/FakeInfo.app/DelInfoKC
+
+      - name: Compile FakeInfoCore
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -O2 -framework Foundation -framework CoreFoundation -framework Security \
+            core_engine/loader_universal.c \
+            -o build/Payload/FakeInfo.app/FakeInfoCore
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfoCore
+
+      - name: Bundle resources & set isolated Test BundleID
+        run: |
+          cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.fakeinfo.test" build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo Test" build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo Test" build/Payload/FakeInfo.app/Info.plist
+          cp resources/AppIcon*.png build/Payload/FakeInfo.app/
+          cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
+          cp -R resources/bin build/Payload/FakeInfo.app/
+          cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
+          mkdir -p releases
+          cd build && zip -r ../releases/FakeInfo_Test.ipa Payload
+
+      - name: Publish FakeInfo_Test.ipa to GitHub Release (test)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view test >/dev/null 2>&1; then
+            gh release upload test releases/FakeInfo_Test.ipa --clobber
+          else
+            gh release create test releases/FakeInfo_Test.ipa --prerelease --title "FakeInfo Test Build" --notes "Isolated test build (skip Packaged popup)"
+          fi
