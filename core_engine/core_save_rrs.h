@@ -2191,7 +2191,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                                         if (pv) nsdict_set_obj(snap_dict, preserve_18[pk], pv);
                                     }
                                 }
-                                if (cur_p1[0] && cur_p6[0]) {
+                                if (cur_p1[0] && cur_p6[0] && strncmp(cur_p6, "AwEDHh/4Y+YC9DVO", 16) != 0) {
                                     nsdict_set_str(snap_dict, "Packaged", cur_p1);
                                     if (cur_p3[0]) nsdict_set_str(snap_dict, "Packaged3", cur_p3);
                                     if (cur_p4[0]) nsdict_set_str(snap_dict, "Packaged4", cur_p4);
@@ -2425,26 +2425,31 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
     post_xoainfo_reload_notifications();
 
     char res_model[64] = {0}, res_sale[64] = {0}, res_ver[32] = {0}, res_ser[32] = {0}, res_imei[32] = {0}, j_note[160];
+    int rrs_key_valid = 0;
     if (init_foundation_objc()) {
         void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
         fg_id md = load_or_create_mutable_plist(master_plist, NULL);
         if (md) {
+            char rp1[64] = {0}, rp6[512] = {0};
             nsdict_get_cstr(md, "fakeModel", res_model, sizeof(res_model));
             nsdict_get_cstr(md, "fakeSaleName", res_sale, sizeof(res_sale));
             nsdict_get_cstr(md, "fakeVersion", res_ver, sizeof(res_ver));
             nsdict_get_cstr(md, "fakeSerial", res_ser, sizeof(res_ser));
             nsdict_get_cstr(md, "fakeIMEI", res_imei, sizeof(res_imei));
+            nsdict_get_cstr(md, "Packaged", rp1, sizeof(rp1));
+            nsdict_get_cstr(md, "Packaged6", rp6, sizeof(rp6));
+            rrs_key_valid = is_packaged_pair_valid_c(rp1, rp6);
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
     json_sanitize_str(note_name, j_note, sizeof(j_note));
 
     snprintf(out_json, out_sz,
-        "{\"status\":\"success\",\"folder\":\"%s\",\"note_name\":\"%s\","
+        "{\"status\":\"success\",\"key_valid\":%d,\"folder\":\"%s\",\"note_name\":\"%s\","
         "\"restored_apps\":\"%s\",\"total_files\":%d,"
         "\"fakeModel\":\"%s\",\"fakeSaleName\":\"%s\",\"fakeVersion\":\"%s\","
         "\"fakeSerial\":\"%s\",\"fakeIMEI\":\"%s\"}",
-        folder_ts, j_note, restored_list, total_extracted_files,
+        rrs_key_valid, folder_ts, j_note, restored_list, total_extracted_files,
         res_model, res_sale, res_ver, res_ser, res_imei);
     return 0;
 }

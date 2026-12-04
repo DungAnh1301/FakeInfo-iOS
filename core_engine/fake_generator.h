@@ -9,6 +9,8 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <sys/utsname.h>
+#include <time.h>
 
 extern int _NSGetExecutablePath(char *buf, uint32_t *bufsize);
 static char g_app_dir[1024] = {0};
@@ -1130,6 +1132,178 @@ static void modify_single_app_in_managed_lists(const char *bundle_id, int is_add
     update_app_lists_in_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", r_csv, ret_csv);
 }
 
+static int is_packaged_pair_valid_c(const char *p1, const char *p6) {
+    if (!p1 || !p1[0] || !p6 || strlen(p6) < 40) return 0;
+    if (strncmp(p6, "AwEDHh/4Y+YC9DVO", 16) == 0) return 0; // bundled sample template
+    long long exp_ts = atoll(p1);
+    long long now_ts = (long long)time(NULL);
+    if (exp_ts <= 0 || exp_ts <= now_ts) return 0;
+    return 1;
+}
+
+static void sync_all_managed_configs_json(char *out_json, size_t out_sz) {
+    char r_csv[2048] = {0}, ret_csv[2048] = {0}, all_csv[4096] = {0};
+    read_managed_apps_csv(r_csv, sizeof(r_csv), ret_csv, sizeof(ret_csv));
+    snprintf(all_csv, sizeof(all_csv), "%s,%s", r_csv, ret_csv);
+    const char *bdir = get_delinfo_bundle_dir();
+    int synced = 0;
+    char seen[128][256];
+    int seen_cnt = 0;
+    char *sp = NULL;
+    char *tk = strtok_r(all_csv, ",; \t\r\n", &sp);
+    while (tk) {
+        while (*tk == ' ') tk++;
+        if (*tk) {
+            int dup = 0;
+            for (int i = 0; i < seen_cnt; i++) {
+                if (strcmp(seen[i], tk) == 0) { dup = 1; break; }
+            }
+            if (!dup && seen_cnt < 128) {
+                snprintf(seen[seen_cnt++], 256, "%s", tk);
+                if (copy_xoainfo_to_documents_for_app(tk, bdir) == 0) synced++;
+            }
+        }
+        tk = strtok_r(NULL, ",; \t\r\n", &sp);
+    }
+    post_xoainfo_reload_notifications();
+    snprintf(out_json, out_sz, "{\"status\":\"success\",\"synced\":%d}", synced);
+}
+
+static void check_fake_health_json(char *out_json, size_t out_sz) {
+    const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
+    char m_p1[64] = {0}, m_p6[512] = {0}, m_rm[64] = {0}, m_fudid[128] = {0};
+    char hw_mach[64] = {0};
+    struct utsname u;
+    if (uname(&u) == 0) {
+        snprintf(hw_mach, sizeof(hw_mach), "%s", u.machine);
+    }
+
+    int master_exists = (access(master_plist, R_OK) == 0) ? 1 : 0;
+    int key_valid = 0;
+    long long key_exp = 0;
+    const char *key_reason = "ok";
+
+    char not_inj_csv[2048] = {0};
+    char miss_cfg_csv[2048] = {0};
+    char desync_cfg_csv[2048] = {0};
+
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        if (master_exists) {
+            fg_id md = load_or_create_mutable_plist(master_plist, NULL);
+            if (md) {
+                nsdict_get_cstr(md, "Packaged", m_p1, sizeof(m_p1));
+                nsdict_get_cstr(md, "Packaged6", m_p6, sizeof(m_p6));
+                nsdict_get_cstr(md, "realModel", m_rm, sizeof(m_rm));
+                nsdict_get_cstr(md, "fakeUDID", m_fudid, sizeof(m_fudid));
+            }
+        }
+
+        key_exp = m_p1[0] ? atoll(m_p1) : 0;
+        long long now_ts = (long long)time(NULL);
+        if (!master_exists) {
+            key_valid = 0;
+            key_reason = "missing_plist";
+        } else if (!m_p1[0] || key_exp <= 0 || strlen(m_p6) < 40) {
+            key_valid = 0;
+            key_reason = "missing_or_wiped";
+        } else if (strncmp(m_p6, "AwEDHh/4Y+YC9DVO", 16) == 0) {
+            key_valid = 0;
+            key_reason = "template_key";
+        } else if (key_exp <= now_ts) {
+            key_valid = 0;
+            key_reason = "expired";
+        } else if (hw_mach[0] && (strncmp(hw_mach, "iPhone", 6) == 0 || strncmp(hw_mach, "iPad", 4) == 0) &&
+                   m_rm[0] && strcmp(m_rm, hw_mach) != 0) {
+            key_valid = 0;
+            key_reason = "wrong_device_model";
+        } else {
+            key_valid = 1;
+            key_reason = "ok";
+        }
+
+        char r_csv[2048] = {0};
+        read_managed_apps_csv(r_csv, sizeof(r_csv), NULL, 0);
+        if (r_csv[0]) {
+            char tmp_r[2048];
+            snprintf(tmp_r, sizeof(tmp_r), "%s", r_csv);
+            char *sp = NULL;
+            char *tk = strtok_r(tmp_r, ",; \t\r\n", &sp);
+            while (tk) {
+                while (*tk == ' ') tk++;
+                if (*tk) {
+                    char bp[512] = {0}, dp[512] = {0};
+                    if (resolve_ios_app_paths(tk, bp, sizeof(bp), dp, sizeof(dp), NULL, 0, NULL) == 0 &&
+                        (bp[0] != '\0' || dp[0] != '\0')) {
+                        if (bp[0] != '\0' && strncmp(bp, "/Applications/", 14) != 0 && strcmp(tk, "com.apple.mobilesafari") != 0) {
+                            char d1[640], d2[640];
+                            snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bp);
+                            snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bp);
+                            if (access(d1, F_OK) != 0 && access(d2, F_OK) != 0) {
+                                if (not_inj_csv[0]) strncat(not_inj_csv, ",", sizeof(not_inj_csv) - strlen(not_inj_csv) - 1);
+                                strncat(not_inj_csv, tk, sizeof(not_inj_csv) - strlen(not_inj_csv) - 1);
+                            }
+                        }
+                        if (dp[0] != '\0') {
+                            char app_cfg_p[640];
+                            snprintf(app_cfg_p, sizeof(app_cfg_p), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", dp);
+                            if (access(app_cfg_p, R_OK) != 0) {
+                                if (miss_cfg_csv[0]) strncat(miss_cfg_csv, ",", sizeof(miss_cfg_csv) - strlen(miss_cfg_csv) - 1);
+                                strncat(miss_cfg_csv, tk, sizeof(miss_cfg_csv) - strlen(miss_cfg_csv) - 1);
+                            } else {
+                                fg_id ad = load_or_create_mutable_plist(app_cfg_p, NULL);
+                                char a_p1[64] = {0}, a_p6[512] = {0}, a_fudid[128] = {0};
+                                if (ad) {
+                                    nsdict_get_cstr(ad, "Packaged", a_p1, sizeof(a_p1));
+                                    nsdict_get_cstr(ad, "Packaged6", a_p6, sizeof(a_p6));
+                                    nsdict_get_cstr(ad, "fakeUDID", a_fudid, sizeof(a_fudid));
+                                }
+                                int app_ok = is_packaged_pair_valid_c(a_p1, a_p6);
+                                if (!app_ok ||
+                                    (key_valid && m_p6[0] && strcmp(a_p6, m_p6) != 0) ||
+                                    (m_fudid[0] && a_fudid[0] && strcmp(a_fudid, m_fudid) != 0)) {
+                                    if (desync_cfg_csv[0]) strncat(desync_cfg_csv, ",", sizeof(desync_cfg_csv) - strlen(desync_cfg_csv) - 1);
+                                    strncat(desync_cfg_csv, tk, sizeof(desync_cfg_csv) - strlen(desync_cfg_csv) - 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                tk = strtok_r(NULL, ",; \t\r\n", &sp);
+            }
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+
+    int has_backup = (access("/private/var/mobile/Media/XoaInfo/device_key.json", R_OK) == 0 ||
+                      access("/private/var/mobile/Media/XoaInfo/device_key.plist", R_OK) == 0 ||
+                      access("/private/var/mobile/Media/XoaInfo/Packaged.plist", R_OK) == 0) ? 1 : 0;
+
+    char j_not_inj[2400] = {0}, j_miss[2400] = {0}, j_desync[2400] = {0};
+    #define CSV_TO_JSON_BUF(csv_in, j_out) do { \
+        if ((csv_in)[0]) { \
+            char _tmp[2048]; snprintf(_tmp, sizeof(_tmp), "%s", (csv_in)); \
+            char *_sp = NULL; char *_t = strtok_r(_tmp, ",", &_sp); int _f = 1; \
+            while (_t) { \
+                if (!_f && strlen(j_out) + 2 < sizeof(j_out)) strcat((j_out), ","); \
+                if (strlen(j_out) + strlen(_t) + 4 < sizeof(j_out)) { strcat((j_out), "\""); strcat((j_out), _t); strcat((j_out), "\""); } \
+                _f = 0; _t = strtok_r(NULL, ",", &_sp); \
+            } \
+        } \
+    } while (0)
+    CSV_TO_JSON_BUF(not_inj_csv, j_not_inj);
+    CSV_TO_JSON_BUF(miss_cfg_csv, j_miss);
+    CSV_TO_JSON_BUF(desync_cfg_csv, j_desync);
+    #undef CSV_TO_JSON_BUF
+
+    snprintf(out_json, out_sz,
+        "{\"status\":\"success\",\"key_valid\":%d,\"key_exp\":%lld,\"key_reason\":\"%s\","
+        "\"has_backup_key\":%d,\"real_hw\":\"%s\",\"plist_real_model\":\"%s\","
+        "\"not_injected\":[%s],\"missing_cfg\":[%s],\"desynced_cfg\":[%s]}",
+        key_valid, key_exp, key_reason, has_backup, hw_mach, m_rm,
+        j_not_inj, j_miss, j_desync);
+}
+
 // ============================================================================
 // SYNC GLOBAL PREFERENCES (.GlobalPreferences.plist) ON IOS
 // ============================================================================
@@ -1484,12 +1658,19 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     // Read current realModel from dict if not in cmd
     char cur_real_model[32] = {0}, cur_real_inter[32] = {0}, cur_real_vcode[32] = {0}, cur_real_tzid[64] = {0};
+    char detected_hw_model[32] = {0};
+    {
+        struct utsname hw_u;
+        if (uname(&hw_u) == 0 && (strncmp(hw_u.machine, "iPhone", 6) == 0 || strncmp(hw_u.machine, "iPad", 4) == 0)) {
+            snprintf(detected_hw_model, sizeof(detected_hw_model), "%s", hw_u.machine);
+        }
+    }
     nsdict_get_cstr(dict, "realModel", cur_real_model, sizeof(cur_real_model));
     nsdict_get_cstr(dict, "realInterModel", cur_real_inter, sizeof(cur_real_inter));
     nsdict_get_cstr(dict, "realVersionCode", cur_real_vcode, sizeof(cur_real_vcode));
     nsdict_get_cstr(dict, "realTimeZoneID", cur_real_tzid, sizeof(cur_real_tzid));
 
-    const char *eff_real_model = real_model_in[0] ? real_model_in : (cur_real_model[0] ? cur_real_model : "iPhone12,8");
+    const char *eff_real_model = real_model_in[0] ? real_model_in : (detected_hw_model[0] ? detected_hw_model : (cur_real_model[0] ? cur_real_model : "iPhone12,8"));
     const char *eff_real_inter = real_inter_in[0] ? real_inter_in : (cur_real_inter[0] ? cur_real_inter : "D79AP");
     const char *eff_real_vcode = real_vercode_in[0] ? real_vercode_in : (cur_real_vcode[0] ? cur_real_vcode : "20A362");
 
@@ -1892,23 +2073,28 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_bool(dict, "optionOnVPN", 1);
     nsdict_set_str(dict, "memoryC", "YES");
 
-    // Device Tokens & Real Hardware Preservation
+    // Device Tokens & Real Hardware Preservation (never inject foreign/template Packaged6!)
+    int res_key_valid = 0;
     if (pack_in[0] && pack6_in[0]) {
         nsdict_set_str(dict, "Packaged", pack_in);
         if (pack3_in[0]) nsdict_set_str(dict, "Packaged3", pack3_in);
         if (pack4_in[0]) nsdict_set_str(dict, "Packaged4", pack4_in);
         if (pack5_in[0]) nsdict_set_str(dict, "Packaged5", pack5_in);
         nsdict_set_str(dict, "Packaged6", pack6_in);
+        res_key_valid = is_packaged_pair_valid_c(pack_in, pack6_in);
     } else {
         char existing_p1[64] = {0}, existing_p6[512] = {0};
         nsdict_get_cstr(dict, "Packaged", existing_p1, sizeof(existing_p1));
         nsdict_get_cstr(dict, "Packaged6", existing_p6, sizeof(existing_p6));
-        if (!existing_p1[0] || !existing_p6[0]) {
-            nsdict_set_str(dict, "Packaged", "1937795490");
-            nsdict_set_str(dict, "Packaged3", "29369557371");
-            nsdict_set_str(dict, "Packaged4", "6294245037846");
-            nsdict_set_str(dict, "Packaged5", "27944509624937");
-            nsdict_set_str(dict, "Packaged6", "AwFvrbSWzoDQvUz/OY9ZD6r2h540fYqGLLloh/2Ygmov6txV/ru6wSAf2Qwm+j636CQlm11xEB5ybWqvALCljnnBHPZ0wOg8bdK+P4g1saqRX3rj8MxRG//emMwuzybR18TY5Grq7aYYM+NLEe28oGL4VREDmMDczhGoBHwFGpJtOEif7phlM70UQDiI5OySxvUU26ng78Bh3+rTpVi4Jkm01cciJa/wzNybhMDCpbgsxrhPs+j6DOXoPWPzlezIdWI=");
+        if (strncmp(existing_p6, "AwEDHh/4Y+YC9DVO", 16) == 0) {
+            nsdict_remove_key(dict, "Packaged");
+            nsdict_remove_key(dict, "Packaged3");
+            nsdict_remove_key(dict, "Packaged4");
+            nsdict_remove_key(dict, "Packaged5");
+            nsdict_remove_key(dict, "Packaged6");
+            res_key_valid = 0;
+        } else {
+            res_key_valid = is_packaged_pair_valid_c(existing_p1, existing_p6);
         }
     }
     nsdict_set_str(dict, "realModel", eff_real_model);
@@ -2067,6 +2253,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     snprintf(out_json, out_sz,
         "{\"status\":\"success\","
+        "\"key_valid\":%d,"
         "\"fakeModel\":\"%s\","
         "\"fakeSaleName\":\"%s\","
         "\"fakeVersion\":\"%s\","
@@ -2089,6 +2276,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         "\"fakeCarrier\":\"%s\","
         "\"fakeipLat\":\"%.6f\","
         "\"fakeipLong\":\"%.6f\"}",
+        res_key_valid,
         selected_model->model, selected_model->sale_name,
         selected_ver->ver, selected_ver->code, selected_ver->darwin,
         j_name, serial, imei_spaced, udid, ecid_hex, wifimac, sess_uuid,

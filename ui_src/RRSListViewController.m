@@ -429,6 +429,17 @@
         [self presentViewController:ac animated:YES completion:nil];
         return;
     }
+    NSString *keyReason = nil;
+    if (![FakeInfoBridge validateMasterKeyWithReason:&keyReason expiryText:NULL]) {
+        NSString *msg = [NSString stringWithFormat:@"%@\n\n⛔ Nếu Restore lúc này, XoaInfo.dylib sẽ KHÔNG fake info cho các app!\nHãy quay lại màn chính và bấm '🔑 Lấy Key' trước.", keyReason ?: @"Key Packaged hiện không hợp lệ"];
+        UIAlertController *kAc = [UIAlertController alertControllerWithTitle:@"⛔ Lỗi Key Packaged!" message:msg preferredStyle:UIAlertControllerStyleAlert];
+        [kAc addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+        [kAc addAction:[UIAlertAction actionWithTitle:@"Quay lại lấy Key" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self.navigationController popViewControllerAnimated:YES];
+        }]];
+        [self presentViewController:kAc animated:YES completion:nil];
+        return;
+    }
     NSString *folder = self.selectedFolder;
     self.btnRestoreSpring.enabled = NO;
     self.btnDelete.enabled = NO;

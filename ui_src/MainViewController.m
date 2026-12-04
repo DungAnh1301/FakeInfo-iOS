@@ -29,6 +29,8 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 @property (copy, nonatomic) NSString *selectedRRSFolder;
 @property (copy, nonatomic) NSString *selectedRRSNote;
 @property (copy, nonatomic) NSString *currentRRSDisplay;
+@property (copy, nonatomic) NSString *lastHealthAlertSig;
+@property (copy, nonatomic) NSString *containerHealthWarning;
 @end
 
 @implementation MainViewController
@@ -221,11 +223,27 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     self.logView.layer.cornerRadius = 10;
     [self.logView.heightAnchor constraintEqualToConstant:115].active = YES;
     [stack addArrangedSubview:self.logView];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppDidBecomeActive)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)onAppDidBecomeActive {
+    self.lastHealthAlertSig = nil;
+    [self refreshDashboard];
+    [self checkAndAlertFakeHealth:YES];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self refreshDashboard];
+    [self checkAndAlertFakeHealth:YES];
 }
 
 - (UIView *)makeCard {
@@ -308,14 +326,25 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     }
 
     if (!cfg) {
-        self.rrsStatusLabel.text = @"Chưa đọc được XoaInfoConfig.plist";
-        self.deviceInfoLabel.text = @"";
+        self.rrsStatusLabel.text = @"⛔ Chưa có XoaInfoConfig.plist · Hãy bấm '🔑 Lấy Key'!";
+        self.rrsStatusLabel.textColor = [UIColor systemRedColor];
+        self.deviceInfoLabel.text = @"Key Packaged: ❌ Chưa có cấu hình (App sẽ KHÔNG được fake info)";
         return;
     }
-    BOOL hasKey = ([cfg[@"Packaged"] length] > 0 && [cfg[@"Packaged6"] length] > 0);
+
+    NSString *keyErrReason = nil;
+    NSString *keyExpText = nil;
+    BOOL hasKey = [FakeInfoBridge isKeyDictValidForCurrentDevice:cfg reason:&keyErrReason expiryText:&keyExpText];
     NSString *lastRRS = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
     NSString *rrsDisplay = @"";
-    if (lastRRS.length > 0) {
+    if (!hasKey) {
+        self.currentRRSDisplay = nil;
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⛔ LỖI FAKE: %@!", keyErrReason ?: @"Chưa có Key Packaged"];
+        self.rrsStatusLabel.textColor = [UIColor systemRedColor];
+    } else if (self.containerHealthWarning.length > 0) {
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⚠️ CẢNH BÁO: %@", self.containerHealthWarning];
+        self.rrsStatusLabel.textColor = [UIColor systemOrangeColor];
+    } else if (lastRRS.length > 0) {
         NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
         NSString *ghichu = [NSString stringWithContentsOfFile:ghichuPath encoding:NSUTF8StringEncoding error:nil];
         NSString *noteName = @"";
@@ -339,6 +368,17 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         }
     }
 
+    NSString *keyStatusLine = nil;
+    if (!hasKey) {
+        keyStatusLine = [NSString stringWithFormat:@"❌ LỖI (%@) -> Bấm '🔑 Lấy Key'", keyErrReason ?: @"Mất Key"];
+    } else if (self.containerHealthWarning.length > 0) {
+        keyStatusLine = [NSString stringWithFormat:@"⚠️ %@", self.containerHealthWarning];
+    } else {
+        keyStatusLine = keyExpText.length > 0
+            ? [NSString stringWithFormat:@"✅ Hợp lệ (HSD: %@)", keyExpText]
+            : @"✅ Hợp lệ";
+    }
+
     self.deviceInfoLabel.text = [NSString stringWithFormat:
         @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@",
         cfg[@"fakeSaleName"] ?: @"-",
@@ -348,8 +388,129 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         cfg[@"IPReset"] ?: @"-",
         cfg[@"fakeSerial"] ?: @"-",
         cfg[@"fakeIMEI"] ?: @"-",
-        hasKey ? @"✅ Đã có" : @"❌ Chưa có (Bấm Lấy Key)"
+        keyStatusLine
     ];
+}
+
+- (NSString *)friendlyAppName:(NSString *)bid {
+    if ([bid hasPrefix:@"com.zhiliaoapp.musically#"]) {
+        NSString *numStr = [bid substringFromIndex:[@"com.zhiliaoapp.musically#" length]];
+        NSInteger n = [numStr integerValue];
+        if (n > 0) return [NSString stringWithFormat:@"TikTok%ld (%@)", (long)n, bid];
+    }
+    if ([bid isEqualToString:@"com.zhiliaoapp.musically"]) return @"TikTok";
+    if ([bid isEqualToString:@"com.apple.mobilesafari"]) return @"Safari";
+    return bid;
+}
+
+- (NSString *)formatBidArray:(NSArray *)arr {
+    NSMutableArray *names = [NSMutableArray array];
+    for (id item in arr) {
+        if ([item isKindOfClass:[NSString class]] && [item length] > 0) {
+            [names addObject:[self friendlyAppName:item]];
+        }
+    }
+    return [names componentsJoinedByString:@", "];
+}
+
+- (void)checkAndAlertFakeHealth:(BOOL)allowPopup {
+    [FakeInfoBridge runCoreCommand:@"check_fake_health" completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        if (!result || ![result[@"status"] isEqualToString:@"success"]) return;
+
+        NSString *localReason = nil;
+        BOOL localKeyOk = [FakeInfoBridge validateMasterKeyWithReason:&localReason expiryText:NULL];
+        BOOL coreKeyOk = [result[@"key_valid"] intValue] == 1;
+        BOOL hasBackup = [result[@"has_backup_key"] intValue] == 1;
+
+        NSArray *notInj = [result[@"not_injected"] isKindOfClass:[NSArray class]] ? result[@"not_injected"] : @[];
+        NSArray *missCfg = [result[@"missing_cfg"] isKindOfClass:[NSArray class]] ? result[@"missing_cfg"] : @[];
+        NSArray *desyncCfg = [result[@"desynced_cfg"] isKindOfClass:[NSArray class]] ? result[@"desynced_cfg"] : @[];
+
+        if (!localKeyOk || !coreKeyOk) {
+            NSString *reason = localReason ?: @"Key Packaged không hợp lệ hoặc đã bị xoá";
+            self.containerHealthWarning = nil;
+            [self refreshDashboard];
+            [self appendLog:[NSString stringWithFormat:@"[CẢNH BÁO KEY] %@", reason]];
+
+            NSString *sig = [NSString stringWithFormat:@"KEY:%@", reason];
+            if (allowPopup && !self.presentedViewController && ![self.lastHealthAlertSig isEqualToString:sig]) {
+                self.lastHealthAlertSig = sig;
+                NSString *backupHint = hasBackup
+                    ? @"Đã có bản sao lưu Key trên máy — bấm '🔑 Lấy lại Key ngay' để khôi phục lập tức."
+                    : @"Bấm '🔑 Lấy lại Key ngay' để tải lại Key theo UDID của máy.";
+                NSString *msg = [NSString stringWithFormat:
+                    @"%@\n\n⚠️ Nếu mở ứng dụng lúc này, XoaInfo.dylib sẽ KHÔNG fake info (thường gặp khi vừa bấm Đăng nhập trên XoaInfo.app gốc bị xoá mất Key).\n\n%@",
+                    reason, backupHint];
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"⁉️ Cảnh báo lỗi Key Fake!"
+                                                                             message:msg
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Để sau" style:UIAlertActionStyleCancel handler:nil]];
+                [ac addAction:[UIAlertAction actionWithTitle:@"🔑 Lấy lại Key ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    self.lastHealthAlertSig = nil;
+                    [self onGetKey];
+                }]];
+                [self presentViewController:ac animated:YES completion:nil];
+            }
+            return;
+        }
+
+        if (notInj.count > 0 || missCfg.count > 0 || desyncCfg.count > 0) {
+            NSMutableArray *parts = [NSMutableArray array];
+            if (notInj.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"• Chưa tiêm XoaInfo.dylib: %@", [self formatBidArray:notInj]]];
+            }
+            if (missCfg.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"• Thiếu file XoaInfoConfig trong container: %@", [self formatBidArray:missCfg]]];
+            }
+            if (desyncCfg.count > 0) {
+                [parts addObject:[NSString stringWithFormat:@"• Lệch/lỗi Key Packaged trong container: %@", [self formatBidArray:desyncCfg]]];
+            }
+            NSUInteger badCount = notInj.count + missCfg.count + desyncCfg.count;
+            self.containerHealthWarning = [NSString stringWithFormat:@"%lu mục app thiếu/lệch cấu hình Fake!", (unsigned long)badCount];
+            [self refreshDashboard];
+
+            NSString *detailStr = [parts componentsJoinedByString:@"\n"];
+            [self appendLog:[NSString stringWithFormat:@"[CẢNH BÁO APP] %@", [parts componentsJoinedByString:@" | "]]];
+
+            NSString *sig = [NSString stringWithFormat:@"APP:%@", detailStr];
+            if (allowPopup && !self.presentedViewController && ![self.lastHealthAlertSig isEqualToString:sig]) {
+                self.lastHealthAlertSig = sig;
+                NSString *msg = [NSString stringWithFormat:
+                    @"Phát hiện ứng dụng đang quản lý sẽ KHÔNG được fake info đúng:\n\n%@\n\nHãy đồng bộ lại cấu hình (hoặc tiêm lại dylib) trước khi mở app!",
+                    detailStr];
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"⚠️ Cảnh báo App chưa Fake chuẩn!"
+                                                                             message:msg
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+                if (missCfg.count > 0 || desyncCfg.count > 0) {
+                    [ac addAction:[UIAlertAction actionWithTitle:@"🔄 Đồng bộ lại Config ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        [self setBusy:YES];
+                        [FakeInfoBridge runCoreCommand:@"sync_configs" completion:^(NSDictionary *res2, NSString *r2, NSError *e2) {
+                            [self setBusy:NO];
+                            self.lastHealthAlertSig = nil;
+                            self.containerHealthWarning = nil;
+                            [self refreshDashboard];
+                            [self appendLog:@"[SYNC OK] Đã đồng bộ lại XoaInfoConfig cho toàn bộ app"];
+                            [self checkAndAlertFakeHealth:YES];
+                        }];
+                    }]];
+                }
+                if (notInj.count > 0) {
+                    [ac addAction:[UIAlertAction actionWithTitle:@"📱 Mở App Reset (Tiêm Dylib)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        [self onOpenAppReset];
+                    }]];
+                }
+                [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:ac animated:YES completion:nil];
+            }
+            return;
+        }
+
+        if (self.containerHealthWarning != nil) {
+            self.containerHealthWarning = nil;
+            [self refreshDashboard];
+        }
+        self.lastHealthAlertSig = nil;
+    }];
 }
 
 - (NSString *)realHardwareUDID {
@@ -450,13 +611,14 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
 - (void)onGetKey {
     NSString *xoaDir = @"/private/var/mobile/Media/XoaInfo";
+    NSString *masterPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *keyNames = @[@"Packaged", @"Packaged2", @"Packaged3", @"Packaged4", @"Packaged5", @"Packaged6", @"realModel", @"realInterModel", @"realVersionCode"];
     NSString *udid = [self realHardwareUDID];
 
-    // 1. Kiểm tra file Key cục bộ trong /var/mobile/Media/XoaInfo/
-    NSDictionary *foundKeyDict = nil;
-    NSString *foundSource = nil;
+    // 1. Kiểm tra file Key backup hợp lệ trong /var/mobile/Media/XoaInfo/
+    NSDictionary *backupKeyDict = nil;
+    NSDate *backupMtime = nil;
     NSArray *files = [fm contentsOfDirectoryAtPath:xoaDir error:nil] ?: @[];
     NSMutableArray *candidates = [NSMutableArray arrayWithObjects:@"device_key.json", @"device_key.plist", @"Packaged.plist", nil];
     for (NSString *fn in files) {
@@ -478,19 +640,22 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         } else {
             d = [NSDictionary dictionaryWithContentsOfFile:p];
         }
-        if ([d[@"Packaged"] length] > 0 && [d[@"Packaged6"] length] > 0) {
-            foundKeyDict = d;
-            foundSource = fn;
+        if ([FakeInfoBridge isKeyDictValidForCurrentDevice:d reason:NULL expiryText:NULL]) {
+            backupKeyDict = d;
+            backupMtime = [[fm attributesOfItemAtPath:p error:nil] fileModificationDate];
             break;
         }
     }
 
-    // 2. Nếu chưa có file trong XoaInfo, kiểm tra trong XoaInfoConfig.plist hiện tại
-    if (!foundKeyDict) {
-        NSDictionary *curCfg = [FakeInfoBridge readMasterConfigPlist];
-        if ([curCfg[@"Packaged"] length] > 0 && [curCfg[@"Packaged6"] length] > 0) {
+    // 2. Kiểm tra XoaInfoConfig.plist hiện tại (ưu tiên nếu vừa đăng nhập thành công Key mới trên XoaInfo.app)
+    NSDictionary *curCfg = [FakeInfoBridge readMasterConfigPlist];
+    BOOL curValid = [FakeInfoBridge isKeyDictValidForCurrentDevice:curCfg reason:NULL expiryText:NULL];
+    NSDictionary *foundKeyDict = backupKeyDict;
+    if (curValid) {
+        NSDate *curMtime = [[fm attributesOfItemAtPath:masterPath error:nil] fileModificationDate];
+        BOOL isDifferentPack = backupKeyDict && ![curCfg[@"Packaged6"] isEqualToString:(backupKeyDict[@"Packaged6"] ?: @"")];
+        if (!backupKeyDict || (isDifferentPack && curMtime && backupMtime && [curMtime compare:backupMtime] == NSOrderedDescending)) {
             foundKeyDict = curCfg;
-            foundSource = @"XoaInfoConfig.plist";
         }
     }
 
@@ -500,14 +665,19 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             if (foundKeyDict[k]) cleanDict[k] = foundKeyDict[k];
         }
         [self setBusy:YES];
-        [self appendLog:@"[LẤY KEY] Đang nạp Key..."];
+        [self appendLog:@"[LẤY KEY] Đang nạp & đồng bộ Key vào toàn bộ app..."];
         [self applyKeyDictToMaster:cleanDict keyNames:keyNames completion:^(BOOL ok) {
             [self uploadKeyDictToCloud:cleanDict udid:udid completion:^(NSString *cloudNote) {
                 [self setBusy:NO];
+                self.lastHealthAlertSig = nil;
+                self.containerHealthWarning = nil;
                 [self refreshDashboard];
-                [self appendLog:@"[LẤY KEY OK] Đã kích hoạt Key thành công"];
+                [self checkAndAlertFakeHealth:NO];
+                NSString *expStr = nil;
+                [FakeInfoBridge isKeyDictValidForCurrentDevice:cleanDict reason:NULL expiryText:&expStr];
+                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] Đã kích hoạt Key (HSD: %@)", expStr ?: @"-"]];
                 UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
-                    message:@"Đã nạp và kích hoạt Key cho thiết bị này."
+                    message:[NSString stringWithFormat:@"Đã khôi phục và đồng bộ Key hợp lệ (HSD: %@) vào toàn bộ app đang quản lý.", expStr ?: @"-"]
                     preferredStyle:UIAlertControllerStyleAlert];
                 [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:ac animated:YES completion:nil];
@@ -516,9 +686,9 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         return;
     }
 
-    // 3. Cục bộ chưa có -> Tự động kiểm tra & tải Key ngầm theo UDID
+    // 3. Cục bộ chưa có Key hợp lệ -> Tự động tải Key từ Cloud theo UDID
     [self setBusy:YES];
-    [self appendLog:@"[LẤY KEY] Đang kiểm tra Key..."];
+    [self appendLog:@"[LẤY KEY] Đang tải Key từ Cloud theo UDID..."];
     NSString *encUdid = [udid stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: udid;
     NSString *urlStr = [NSString stringWithFormat:@"%@?token=%@&udid=%@", kCloudKeySheetURL, kCloudKeySheetToken, encUdid];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
@@ -526,6 +696,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSDictionary *cloudKey = nil;
+        NSString *cloudInvalidReason = nil;
         NSString *errMsg = nil;
         if (err) {
             errMsg = err.localizedDescription;
@@ -533,7 +704,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([obj isKindOfClass:[NSDictionary class]] && [obj[@"status"] isEqualToString:@"found"] && [obj[@"data"] isKindOfClass:[NSDictionary class]]) {
                 NSDictionary *d = obj[@"data"];
-                if ([d[@"Packaged"] length] > 0 && [d[@"Packaged6"] length] > 0) {
+                if ([FakeInfoBridge isKeyDictValidForCurrentDevice:d reason:&cloudInvalidReason expiryText:NULL]) {
                     cloudKey = d;
                 }
             }
@@ -542,21 +713,26 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             if (cloudKey) {
                 [self applyKeyDictToMaster:cloudKey keyNames:keyNames completion:^(BOOL ok) {
                     [self setBusy:NO];
+                    self.lastHealthAlertSig = nil;
+                    self.containerHealthWarning = nil;
                     [self refreshDashboard];
-                    [self appendLog:@"[LẤY KEY OK] Đã kích hoạt Key thành công"];
+                    [self checkAndAlertFakeHealth:NO];
+                    NSString *expStr = nil;
+                    [FakeInfoBridge isKeyDictValidForCurrentDevice:cloudKey reason:NULL expiryText:&expStr];
+                    [self appendLog:[NSString stringWithFormat:@"[LẤY KEY OK] Đã tải & kích hoạt Key từ Cloud (HSD: %@)", expStr ?: @"-"]];
                     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"🔑 Lấy Key thành công"
-                        message:@"Đã nạp và kích hoạt Key cho thiết bị này."
+                        message:[NSString stringWithFormat:@"Đã tải từ Cloud và đồng bộ Key (HSD: %@) cho thiết bị này.", expStr ?: @"-"]
                         preferredStyle:UIAlertControllerStyleAlert];
                     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                     [self presentViewController:ac animated:YES completion:nil];
                 }];
             } else {
                 [self setBusy:NO];
-                [self appendLog:@"[LẤY KEY] Không kết nối / Chưa có Key"];
+                [self appendLog:[NSString stringWithFormat:@"[LẤY KEY LỖI] %@", cloudInvalidReason ?: (errMsg ?: @"Chưa có Key hợp lệ")]];
                 NSString *m = errMsg
                     ? @"Không kết nối được máy chủ Key. Vui lòng kiểm tra mạng rồi thử lại."
-                    : @"Chưa tìm thấy Key cho thiết bị này.";
-                UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Chưa có Key" message:m preferredStyle:UIAlertControllerStyleAlert];
+                    : (cloudInvalidReason ?: @"Chưa tìm thấy Key Packaged hợp lệ cho thiết bị này.");
+                UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Chưa có Key hợp lệ" message:m preferredStyle:UIAlertControllerStyleAlert];
                 [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:errAc animated:YES completion:nil];
             }
@@ -645,7 +821,27 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     return checkEnabled && ![self isVPNConnected];
 }
 
+- (BOOL)ensureValidKeyBeforeAction:(NSString *)actionName {
+    NSString *reason = nil;
+    if ([FakeInfoBridge validateMasterKeyWithReason:&reason expiryText:NULL]) {
+        return YES;
+    }
+    NSString *msg = [NSString stringWithFormat:
+        @"%@\n\n⛔ Nếu chạy %@ lúc này, XoaInfo.dylib sẽ KHÔNG fake info cho các ứng dụng!\nHãy bấm '🔑 Lấy lại Key ngay' trước.",
+        reason ?: @"Key Packaged hiện không hợp lệ", actionName];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"⛔ Chưa thể Fake — Lỗi Key!"
+                                                                 message:msg
+                                                          preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"🔑 Lấy lại Key ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self onGetKey];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+    return NO;
+}
+
 - (void)onResetData {
+    if (![self ensureValidKeyBeforeAction:@"Reset Data"]) return;
     BOOL missingVPN = [self shouldWarnMissingVPN];
     NSString *title = missingVPN ? @"⚠️ Chưa bật VPN!" : @"Xác nhận Reset Data";
     NSString *msg;
@@ -669,16 +865,26 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     [self appendLog:@"[RESET DATA] Đang xoá dữ liệu & sinh máy mới..."];
     [FakeInfoBridge runCoreCommand:@"reset_data" completion:^(NSDictionary *result, NSString *raw, NSError *error) {
         [self setBusy:NO];
+        self.lastHealthAlertSig = nil;
         [self refreshDashboard];
         if (result && [result[@"status"] isEqualToString:@"success"]) {
             [self appendLog:[NSString stringWithFormat:@"[RESET OK] %@ | iOS %@ | %@ | IP:%@", result[@"fakeSaleName"] ?: @"", result[@"fakeVersion"] ?: @"", result[@"fakeSerial"] ?: @"", result[@"IPReset"] ?: @"-"]];
+            [self checkAndAlertFakeHealth:YES];
         } else {
-            [self appendLog:[NSString stringWithFormat:@"[RESET ERR] %@", error.localizedDescription ?: raw]];
+            NSString *errMsg = result[@"message"] ?: (error.localizedDescription ?: (raw ?: @"Lỗi không xác định"));
+            [self appendLog:[NSString stringWithFormat:@"[RESET ERR] %@", errMsg]];
+            [self checkAndAlertFakeHealth:NO];
+            UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Reset Data thất bại!"
+                message:[NSString stringWithFormat:@"%@\n\n⚠️ Các app vừa xoá chưa được cấp cấu hình Fake mới — vui lòng xử lý lỗi rồi bấm Reset Data lại trước khi mở app!", errMsg]
+                preferredStyle:UIAlertControllerStyleAlert];
+            [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:errAc animated:YES completion:nil];
         }
     }];
 }
 
 - (void)onSaveRRSAndReset {
+    if (![self ensureValidKeyBeforeAction:@"Lưu RRS + Reset Data"]) return;
     NSString *lastNote = [[NSUserDefaults standardUserDefaults] stringForKey:@"FakeInfo_LastRRSNote"] ?: @"";
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lưu RRS + Reset Data" message:@"Nhập tên ghi chú cho bản RRS này:" preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
@@ -697,14 +903,23 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         [self appendLog:[NSString stringWithFormat:@"[LƯU RRS + RESET] Note=%@...", note]];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             [self setBusy:NO];
+            self.lastHealthAlertSig = nil;
             [self refreshDashboard];
             if (result && [result[@"status"] isEqualToString:@"success"]) {
                 self.selectedRRSFolder = result[@"saved_folder"];
                 self.selectedRRSNote = note;
                 [self refreshDashboard];
                 [self appendLog:[NSString stringWithFormat:@"[OK] Folder=%@ Files=%@", result[@"saved_folder"] ?: @"", result[@"total_files"] ?: @0]];
+                [self checkAndAlertFakeHealth:YES];
             } else {
-                [self appendLog:[NSString stringWithFormat:@"[ERR] %@", error.localizedDescription ?: raw]];
+                NSString *errMsg = result[@"message"] ?: (error.localizedDescription ?: (raw ?: @"Lỗi không xác định"));
+                [self appendLog:[NSString stringWithFormat:@"[ERR] %@", errMsg]];
+                [self checkAndAlertFakeHealth:NO];
+                UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Lưu RRS + Reset thất bại!"
+                    message:[NSString stringWithFormat:@"%@\n\n⚠️ Vui lòng kiểm tra lại kết nối VPN/mạng và chạy lại Reset Data trước khi mở app!", errMsg]
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:errAc animated:YES completion:nil];
             }
         }];
     }]];
@@ -712,6 +927,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 }
 
 - (void)onRestoreSpring {
+    if (![self ensureValidKeyBeforeAction:@"Restore RRS"]) return;
     if (self.selectedRRSFolder.length == 0) {
         [self onOpenVaultRRS];
         return;
@@ -728,7 +944,11 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             [self setBusy:NO];
             if (error || ![result[@"status"] isEqualToString:@"success"]) {
-                [self appendLog:[NSString stringWithFormat:@"[RESTORE ERR] %@", error.localizedDescription ?: raw]];
+                NSString *errMsg = result[@"message"] ?: (error.localizedDescription ?: (raw ?: @"Lỗi Restore"));
+                [self appendLog:[NSString stringWithFormat:@"[RESTORE ERR] %@", errMsg]];
+                UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Lỗi Restore RRS" message:errMsg preferredStyle:UIAlertControllerStyleAlert];
+                [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:errAc animated:YES completion:nil];
             }
         }];
     }]];

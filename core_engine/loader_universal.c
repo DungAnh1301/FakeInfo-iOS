@@ -1552,6 +1552,12 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
     } else if (strcmp(cmd, "scan_injected") == 0 || strcmp(cmd, "check_all_injected") == 0) {
         scan_all_injected_apps(resp_out, max_resp);
 
+    } else if (strcmp(cmd, "check_fake_health") == 0) {
+        check_fake_health_json(resp_out, max_resp);
+
+    } else if (strcmp(cmd, "sync_configs") == 0) {
+        sync_all_managed_configs_json(resp_out, max_resp);
+
     } else if (strcmp(cmd, "repair_keychain") == 0) {
         repair_keychain_diag(resp_out, max_resp);
 

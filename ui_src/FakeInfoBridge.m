@@ -1,6 +1,7 @@
 #import "FakeInfoBridge.h"
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -98,6 +99,63 @@ extern char **environ;
     NSString *path = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
     return [dict isKindOfClass:[NSDictionary class]] ? dict : nil;
+}
+
++ (BOOL)isKeyDictValidForCurrentDevice:(nullable NSDictionary *)dict
+                                reason:(NSString * _Nullable * _Nullable)outReason
+                            expiryText:(NSString * _Nullable * _Nullable)outExpText {
+    if (![dict isKindOfClass:[NSDictionary class]]) {
+        if (outReason) *outReason = @"Chưa đọc được file cấu hình XoaInfoConfig.plist";
+        if (outExpText) *outExpText = nil;
+        return NO;
+    }
+
+    id rawP1 = dict[@"Packaged"];
+    long long expTs = [rawP1 respondsToSelector:@selector(longLongValue)] ? [rawP1 longLongValue] : 0;
+    NSString *p6 = [dict[@"Packaged6"] isKindOfClass:[NSString class]] ? dict[@"Packaged6"] : @"";
+
+    if (expTs <= 0 || p6.length < 40) {
+        if (outReason) *outReason = @"Key Packaged đang trống hoặc đã bị XoaInfo.app xoá mất";
+        if (outExpText) *outExpText = nil;
+        return NO;
+    }
+
+    if ([p6 hasPrefix:@"AwEDHh/4Y+YC9DVO"]) {
+        if (outReason) *outReason = @"Đang là Key mẫu mặc định (chưa kích hoạt Key cho máy)";
+        if (outExpText) *outExpText = nil;
+        return NO;
+    }
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"dd/MM/yyyy";
+    NSString *expStr = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)expTs]] ?: @"";
+    if (outExpText) *outExpText = expStr;
+
+    long long nowTs = (long long)[[NSDate date] timeIntervalSince1970];
+    if (expTs <= nowTs) {
+        if (outReason) *outReason = [NSString stringWithFormat:@"Key Packaged đã hết hạn (%@)", expStr];
+        return NO;
+    }
+
+    struct utsname sysInfo;
+    if (uname(&sysInfo) == 0) {
+        NSString *hwModel = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"";
+        NSString *rm = [dict[@"realModel"] isKindOfClass:[NSString class]] ? dict[@"realModel"] : @"";
+        if (([hwModel hasPrefix:@"iPhone"] || [hwModel hasPrefix:@"iPad"]) &&
+            rm.length > 0 && ![rm isEqualToString:hwModel]) {
+            if (outReason) *outReason = [NSString stringWithFormat:@"Key Packaged đang thuộc máy khác (%@ ≠ %@)", rm, hwModel];
+            return NO;
+        }
+    }
+
+    if (outReason) *outReason = nil;
+    return YES;
+}
+
++ (BOOL)validateMasterKeyWithReason:(NSString * _Nullable * _Nullable)outReason
+                         expiryText:(NSString * _Nullable * _Nullable)outExpText {
+    NSDictionary *cfg = [self readMasterConfigPlist];
+    return [self isKeyDictValidForCurrentDevice:cfg reason:outReason expiryText:outExpText];
 }
 
 @end

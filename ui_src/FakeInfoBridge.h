@@ -7,6 +7,11 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)coreBinaryPath;
 + (void)runCoreCommand:(NSString *)command completion:(void (^)(NSDictionary * _Nullable result, NSString * _Nullable rawOutput, NSError * _Nullable error))completion;
 + (nullable NSDictionary *)readMasterConfigPlist;
++ (BOOL)isKeyDictValidForCurrentDevice:(nullable NSDictionary *)dict
+                                reason:(NSString * _Nullable * _Nullable)outReason
+                            expiryText:(NSString * _Nullable * _Nullable)outExpText;
++ (BOOL)validateMasterKeyWithReason:(NSString * _Nullable * _Nullable)outReason
+                         expiryText:(NSString * _Nullable * _Nullable)outExpText;
 
 @end
 
