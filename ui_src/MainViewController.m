@@ -30,6 +30,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 @property (copy, nonatomic) NSString *selectedRRSNote;
 @property (copy, nonatomic) NSString *currentRRSDisplay;
 @property (copy, nonatomic) NSString *lastHealthAlertSig;
+@property (assign, nonatomic) BOOL hasShownKeyWarningPopup;
 @property (copy, nonatomic) NSString *containerHealthWarning;
 @end
 
@@ -433,7 +434,8 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             [self appendLog:[NSString stringWithFormat:@"[CẢNH BÁO KEY] %@", reason]];
 
             NSString *sig = [NSString stringWithFormat:@"KEY:%@", reason];
-            if (allowPopup && !self.presentedViewController && ![self.lastHealthAlertSig isEqualToString:sig]) {
+            if (allowPopup && !self.presentedViewController && !self.hasShownKeyWarningPopup) {
+                self.hasShownKeyWarningPopup = YES;
                 self.lastHealthAlertSig = sig;
                 NSString *backupHint = hasBackup
                     ? @"Đã có bản sao lưu Key trên máy — bấm '🔑 Lấy lại Key ngay' để khôi phục lập tức."
@@ -821,30 +823,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     return checkEnabled && ![self isVPNConnected];
 }
 
-- (BOOL)ensureValidKeyBeforeAction:(NSString *)actionName {
-#ifdef FAKEINFO_TEST_BUILD
-    return YES;
-#endif
-    NSString *reason = nil;
-    if ([FakeInfoBridge validateMasterKeyWithReason:&reason expiryText:NULL]) {
-        return YES;
-    }
-    NSString *msg = [NSString stringWithFormat:
-        @"%@\n\n⛔ Nếu chạy %@ lúc này, XoaInfo.dylib sẽ KHÔNG fake info cho các ứng dụng!\nHãy bấm '🔑 Lấy lại Key ngay' trước.",
-        reason ?: @"Key Packaged hiện không hợp lệ", actionName];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"⛔ Chưa thể Fake — Lỗi Key!"
-                                                                 message:msg
-                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"🔑 Lấy lại Key ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self onGetKey];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-    return NO;
-}
-
 - (void)onResetData {
-    if (![self ensureValidKeyBeforeAction:@"Reset Data"]) return;
     BOOL missingVPN = [self shouldWarnMissingVPN];
     NSString *title = missingVPN ? @"⚠️ Chưa bật VPN!" : @"Xác nhận Reset Data";
     NSString *msg;
@@ -887,7 +866,6 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 }
 
 - (void)onSaveRRSAndReset {
-    if (![self ensureValidKeyBeforeAction:@"Lưu RRS + Reset Data"]) return;
     NSString *lastNote = [[NSUserDefaults standardUserDefaults] stringForKey:@"FakeInfo_LastRRSNote"] ?: @"";
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lưu RRS + Reset Data" message:@"Nhập tên ghi chú cho bản RRS này:" preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
@@ -930,7 +908,6 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 }
 
 - (void)onRestoreSpring {
-    if (![self ensureValidKeyBeforeAction:@"Restore RRS"]) return;
     if (self.selectedRRSFolder.length == 0) {
         [self onOpenVaultRRS];
         return;
