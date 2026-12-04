@@ -851,14 +851,17 @@ static int wipe_matching_shared_app_groups(const char *apps_csv) {
 }
 
 static void wipe_system_traces_root(const char *apps_csv) {
+    int include_safari = csv_contains_exact_bid(apps_csv, "com.apple.mobilesafari");
     kill_process_by_name("pasted");
-    wipe_safari_system_traces();
+    if (include_safari) {
+        wipe_safari_system_traces();
+        unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
+        unlink("/private/var/root/Library/Cookies/Cookies.binarycookies");
+    }
     rrs_rotate_lsd_identifiers(apps_csv);
     kill_process_by_name("lsd");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Pasteboard", "Schema.plist", NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.UIKit.pboard", NULL, NULL);
-    unlink("/private/var/mobile/Library/Cookies/Cookies.binarycookies");
-    unlink("/private/var/root/Library/Cookies/Cookies.binarycookies");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.itunesstored/fsCachedData", NULL, NULL);
     unlink("/private/var/mobile/Library/Preferences/keychain.plist");
     unlink("/var/mobile/Library/Preferences/keychain.plist");

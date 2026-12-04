@@ -2220,15 +2220,17 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                             if (fk) { fwrite(mbuf, 1, mlen, fk); fclose(fk); chmod(kc_dst, 0666); chown(kc_dst, 501, 501); }
                             restore_keychain_plist_to_db(kc_dst, apps_csv);
                         } else if (strstr(line, "Cookies.binarycookies") != NULL) {
-                            char saf_d[512] = {0};
-                            resolve_ios_app_paths("com.apple.mobilesafari", NULL, 0, saf_d, sizeof(saf_d), NULL, 0, NULL);
-                            if (saf_d[0]) {
-                                char ck_dir[600], ck_dst[640];
-                                snprintf(ck_dir, sizeof(ck_dir), "%s/Library/Cookies", saf_d);
-                                ensure_dir_exists(ck_dir);
-                                snprintf(ck_dst, sizeof(ck_dst), "%s/Cookies.binarycookies", ck_dir);
-                                FILE *fck = fopen(ck_dst, "wb");
-                                if (fck) { fwrite(mbuf, 1, mlen, fck); fclose(fck); chmod(ck_dst, 0644); chown(ck_dst, 501, 501); }
+                            if (csv_contains_exact_bid(apps_csv, "com.apple.mobilesafari")) {
+                                char saf_d[512] = {0};
+                                resolve_ios_app_paths("com.apple.mobilesafari", NULL, 0, saf_d, sizeof(saf_d), NULL, 0, NULL);
+                                if (saf_d[0]) {
+                                    char ck_dir[600], ck_dst[640];
+                                    snprintf(ck_dir, sizeof(ck_dir), "%s/Library/Cookies", saf_d);
+                                    ensure_dir_exists(ck_dir);
+                                    snprintf(ck_dst, sizeof(ck_dst), "%s/Cookies.binarycookies", ck_dir);
+                                    FILE *fck = fopen(ck_dst, "wb");
+                                    if (fck) { fwrite(mbuf, 1, mlen, fck); fclose(fck); chmod(ck_dst, 0644); chown(ck_dst, 501, 501); }
+                                }
                             }
                         } else if (strstr(line, "com.apple.lsdidentifiers.plist") != NULL) {
                             char lsd_dst[512];
