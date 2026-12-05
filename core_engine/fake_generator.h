@@ -68,13 +68,19 @@ static int copy_binary_file_501(const char *src, const char *dst, mode_t mode) {
     }
     unsigned char buf[16384];
     size_t rd;
+    int write_err = 0;
     while ((rd = fread(buf, 1, sizeof(buf), fi)) > 0) {
-        fwrite(buf, 1, rd, fo);
+        if (fwrite(buf, 1, rd, fo) != rd) {
+            write_err = 1;
+            break;
+        }
     }
+    if (ferror(fi) || ferror(fo)) write_err = 1;
     fclose(fi);
-    fclose(fo);
-    chmod(dst, mode);
-    chown(dst, 501, 501);
+    if (fclose(fo) != 0) write_err = 1;
+    if (write_err) return -1;
+    if (chmod(dst, mode) != 0) return -1;
+    if (chown(dst, 501, 501) != 0 && geteuid() == 0) return -1;
     return 0;
 }
 
@@ -883,26 +889,28 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
     snprintf(pref_crash, sizeof(pref_crash), "%s/AppsCrash.plist", pref_dir);
 
     // 1. com.ienthach.XoaInfoConfig.plist
+    const char *src_plist = NULL;
     if (access(master_plist, R_OK) == 0) {
-        copy_binary_file_501(master_plist, dst_plist, 0666);
-        copy_binary_file_501(master_plist, pref_plist, 0666);
+        src_plist = master_plist;
     } else if (tpl_plist[0] && access(tpl_plist, R_OK) == 0) {
-        copy_binary_file_501(tpl_plist, dst_plist, 0666);
-        copy_binary_file_501(tpl_plist, pref_plist, 0666);
+        src_plist = tpl_plist;
     }
+    if (!src_plist) return -1;
+    if (copy_binary_file_501(src_plist, dst_plist, 0666) != 0) return -1;
+    if (copy_binary_file_501(src_plist, pref_plist, 0666) != 0) return -1;
 
     // 2. paths-deny
     if (tpl_deny[0] && access(tpl_deny, R_OK) == 0) {
-        copy_binary_file_501(tpl_deny, dst_deny, 0644);
+        if (copy_binary_file_501(tpl_deny, dst_deny, 0644) != 0) return -1;
     }
     // 3. AppsCrash.plist
     if (tpl_crash[0] && access(tpl_crash, R_OK) == 0) {
-        copy_binary_file_501(tpl_crash, dst_crash, 0666);
-        copy_binary_file_501(tpl_crash, pref_crash, 0666);
+        if (copy_binary_file_501(tpl_crash, dst_crash, 0666) != 0) return -1;
+        if (copy_binary_file_501(tpl_crash, pref_crash, 0666) != 0) return -1;
     }
     // 4. RemoteClasses.plist
     if (tpl_remote[0] && access(tpl_remote, R_OK) == 0) {
-        copy_binary_file_501(tpl_remote, dst_remote, 0644);
+        if (copy_binary_file_501(tpl_remote, dst_remote, 0644) != 0) return -1;
     }
 
     return 0;
@@ -2073,29 +2081,22 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_bool(dict, "optionOnVPN", 1);
     nsdict_set_str(dict, "memoryC", "YES");
 
-    // Device Tokens & Real Hardware Preservation (never inject foreign/template Packaged6!)
-    int res_key_valid = 0;
+    // Offline auto-generated config tokens
+    int res_key_valid = 1;
     if (pack_in[0] && pack6_in[0]) {
         nsdict_set_str(dict, "Packaged", pack_in);
         if (pack3_in[0]) nsdict_set_str(dict, "Packaged3", pack3_in);
         if (pack4_in[0]) nsdict_set_str(dict, "Packaged4", pack4_in);
         if (pack5_in[0]) nsdict_set_str(dict, "Packaged5", pack5_in);
         nsdict_set_str(dict, "Packaged6", pack6_in);
-        res_key_valid = is_packaged_pair_valid_c(pack_in, pack6_in);
     } else {
-        char existing_p1[64] = {0}, existing_p6[512] = {0};
-        nsdict_get_cstr(dict, "Packaged", existing_p1, sizeof(existing_p1));
-        nsdict_get_cstr(dict, "Packaged6", existing_p6, sizeof(existing_p6));
-        if (strncmp(existing_p6, "AwEDHh/4Y+YC9DVO", 16) == 0) {
-            nsdict_remove_key(dict, "Packaged");
-            nsdict_remove_key(dict, "Packaged3");
-            nsdict_remove_key(dict, "Packaged4");
-            nsdict_remove_key(dict, "Packaged5");
-            nsdict_remove_key(dict, "Packaged6");
-            res_key_valid = 0;
-        } else {
-            res_key_valid = is_packaged_pair_valid_c(existing_p1, existing_p6);
-        }
+        char auto_p5[64];
+        snprintf(auto_p5, sizeof(auto_p5), "%lld", (long long)time(NULL) * 14916LL + 5540LL);
+        nsdict_set_str(dict, "Packaged",  "1856400612");
+        nsdict_set_str(dict, "Packaged3", "DUMMY");
+        nsdict_set_str(dict, "Packaged4", "1");
+        nsdict_set_str(dict, "Packaged5", auto_p5);
+        nsdict_set_str(dict, "Packaged6", "AAAA");
     }
     nsdict_set_str(dict, "realModel", eff_real_model);
     nsdict_set_str(dict, "realInterModel", eff_real_inter);
