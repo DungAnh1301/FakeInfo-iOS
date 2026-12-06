@@ -23,7 +23,7 @@ jobs:
           clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 \
             -fobjc-arc -O2 \
             -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreTelephony \
-            -framework AdSupport -framework WebKit \
+            -framework AdSupport -framework WebKit -framework SystemConfiguration \
             device_probe/main.m -o build_probe/Payload/DeviceProbe.app/DeviceProbe
           cp device_probe/Info.plist build_probe/Payload/DeviceProbe.app/Info.plist
           codesign -f -s - --entitlements device_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe

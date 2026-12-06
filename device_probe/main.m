@@ -3,6 +3,7 @@
 #import <CoreTelephony/CTCarrier.h>
 #import <AdSupport/AdSupport.h>
 #import <WebKit/WebKit.h>
+#import <SystemConfiguration/CaptiveNetwork.h>
 #include <sys/utsname.h>
 #include <sys/sysctl.h>
 #include <ifaddrs.h>
@@ -58,23 +59,43 @@ static long long sysctlBootTime(void) {
     return -1;
 }
 
-static NSString *getLocalIPv4(void) {
+static NSDictionary *getNetInterfacesInfo(void) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
     struct ifaddrs *ifas = NULL;
-    NSString *found = @"(none)";
     if (getifaddrs(&ifas) == 0 && ifas) {
         for (struct ifaddrs *ifa = ifas; ifa; ifa = ifa->ifa_next) {
-            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
-            if (strcmp(ifa->ifa_name, "en0") == 0 || strcmp(ifa->ifa_name, "pdp_ip0") == 0) {
-                char ip[INET_ADDRSTRLEN] = {0};
-                struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
-                inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
-                found = [NSString stringWithFormat:@"%s (%s)", ip, ifa->ifa_name];
-                break;
+            if (!ifa->ifa_addr || !ifa->ifa_name) continue;
+            NSString *ifn = [NSString stringWithUTF8String:ifa->ifa_name];
+            if (ifa->ifa_addr->sa_family == AF_INET) {
+                if ([ifn isEqualToString:@"en0"] || [ifn isEqualToString:@"pdp_ip0"]) {
+                    char ip[INET_ADDRSTRLEN] = {0}, mask[INET_ADDRSTRLEN] = {0};
+                    inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, ip, sizeof(ip));
+                    if (ifa->ifa_netmask) inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_netmask)->sin_addr, mask, sizeof(mask));
+                    if (!out[@"ipv4"]) out[@"ipv4"] = [NSString stringWithUTF8String:ip];
+                    if (!out[@"mask"]) out[@"mask"] = [NSString stringWithUTF8String:mask];
+                }
+            } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+                char ip6[INET6_ADDRSTRLEN] = {0};
+                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr, ip6, sizeof(ip6));
+                if ([ifn isEqualToString:@"en0"] && !out[@"ipv6"]) out[@"ipv6"] = [NSString stringWithUTF8String:ip6];
+                if ([ifn isEqualToString:@"awdl0"] && !out[@"awdl6"]) out[@"awdl6"] = [NSString stringWithUTF8String:ip6];
             }
         }
         freeifaddrs(ifas);
     }
-    return found;
+    CFArrayRef ifs = CNCopySupportedInterfaces();
+    if (ifs) {
+        for (NSString *ifn in (__bridge NSArray *)ifs) {
+            CFDictionaryRef info = CNCopyCurrentNetworkInfo((__bridge CFStringRef)ifn);
+            if (info) {
+                NSDictionary *d = (__bridge_transfer NSDictionary *)info;
+                if (d[@"SSID"]) out[@"ssid"] = d[@"SSID"];
+                if (d[@"BSSID"]) out[@"bssid"] = d[@"BSSID"];
+            }
+        }
+        CFRelease(ifs);
+    }
+    return out;
 }
 
 @interface ProbeViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, WKNavigationDelegate>
@@ -193,11 +214,19 @@ static NSString *getLocalIPv4(void) {
     struct utsname u = {0};
     uname(&u);
     [self addRow:@"uname.machine" actual:[NSString stringWithUTF8String:u.machine] expected:E(@"fakeModel") matchMode:@"exact"];
+    [self addRow:@"uname.release" actual:[NSString stringWithUTF8String:u.release] expected:E(@"fakeDarwin") matchMode:@"contains"];
+    [self addRow:@"uname.version" actual:[NSString stringWithUTF8String:u.version] expected:E(@"fakeDarwinStr") matchMode:@"contains"];
     [self addRow:@"sysctl hw.machine" actual:sysctlString("hw.machine") expected:E(@"fakeModel") matchMode:@"exact"];
     [self addRow:@"sysctl hw.model" actual:sysctlString("hw.model") expected:E(@"fakeInterModel") matchMode:@"exact"];
     [self addRow:@"sysctl kern.osversion" actual:sysctlString("kern.osversion") expected:E(@"fakeVersionCode") matchMode:@"exact"];
     [self addRow:@"sysctl kern.osrelease" actual:sysctlString("kern.osrelease") expected:E(@"fakeDarwin") matchMode:@"contains"];
+    [self addRow:@"sysctl kern.version" actual:sysctlString("kern.version") expected:E(@"fakeDarwinStr") matchMode:@"contains"];
     [self addRow:@"sysctl hw.ncpu" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.ncpu")] expected:E(@"fakeCPUCores") matchMode:@"exact"];
+    [self addRow:@"sysctl hw.cputype" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.cputype")] expected:E(@"fakeCPUType") matchMode:@"exact"];
+    [self addRow:@"sysctl hw.cpusubtype" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.cpusubtype")] expected:E(@"fakeCPUSubType") matchMode:@"exact"];
+    [self addRow:@"sysctl hw.l2cachesize (MB)" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.l2cachesize") / (1024LL * 1024LL)] expected:E(@"fakeCPUl2") matchMode:@"exact"];
+    [self addRow:@"sysctl hw.l1dcachesize (KB)" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.l1dcachesize") / 1024LL] expected:E(@"fakeCPUld") matchMode:@"exact"];
+    [self addRow:@"sysctl hw.l1icachesize (KB)" actual:[NSString stringWithFormat:@"%lld", sysctlInt64("hw.l1icachesize") / 1024LL] expected:E(@"fakeCPUli") matchMode:@"exact"];
     long long memGB = sysctlInt64("hw.memsize") / (1024LL * 1024LL * 1024LL);
     [self addRow:@"sysctl hw.memsize (GB)" actual:[NSString stringWithFormat:@"%lld", memGB] expected:E(@"fakeMemorySize") matchMode:@"exact"];
     [self addRow:@"sysctl kern.boottime" actual:[NSString stringWithFormat:@"%lld", sysctlBootTime()] expected:E(@"fakeBootTimeInterval") matchMode:@"int_near"];
@@ -209,8 +238,11 @@ static NSString *getLocalIPv4(void) {
     [self addRow:@"UIDevice.systemVersion" actual:dev.systemVersion expected:E(@"fakeVersion") matchMode:@"exact"];
     [self addRow:@"UIDevice.identifierForVendor" actual:(dev.identifierForVendor.UUIDString ?: @"(nil)") expected:@"-" matchMode:@"info"];
     [self addRow:@"UIDevice.batteryLevel" actual:[NSString stringWithFormat:@"%.2f", dev.batteryLevel] expected:E(@"fakeBatteryLevel") matchMode:@"contains"];
+    [self addRow:@"UIDevice.batteryState" actual:[NSString stringWithFormat:@"%ld", (long)dev.batteryState] expected:E(@"fakeBatteryState") matchMode:@"exact"];
     CGRect sb = [UIScreen mainScreen].bounds;
-    [self addRow:@"UIScreen.bounds" actual:[NSString stringWithFormat:@"%.0fx%.0f", sb.size.width, sb.size.height] expected:[NSString stringWithFormat:@"%@x%@", E(@"fakeScreenWidth"), E(@"fakeScreenHeigh")] matchMode:@"exact"];
+    [self addRow:@"UIScreen.width" actual:[NSString stringWithFormat:@"%.0f", sb.size.width] expected:E(@"fakeScreenWidth") matchMode:@"exact"];
+    [self addRow:@"UIScreen.height" actual:[NSString stringWithFormat:@"%.0f", sb.size.height] expected:E(@"fakeScreenHeigh") matchMode:@"exact"];
+    [self addRow:@"UIScreen.scale" actual:[NSString stringWithFormat:@"%.0f", [UIScreen mainScreen].scale] expected:E(@"fakeScreenScale") matchMode:@"exact"];
 
     // 3. Telephony / Carrier
     CTTelephonyNetworkInfo *netInfo = [[CTTelephonyNetworkInfo alloc] init];
@@ -222,12 +254,25 @@ static NSString *getLocalIPv4(void) {
     [self addRow:@"CTCarrier.ISO" actual:(carrier.isoCountryCode ?: @"(nil)") expected:E(@"fakeCarrierISO") matchMode:@"exact"];
     [self addRow:@"CTRadioAccessTechnology" actual:radio expected:E(@"fakeCarrierAccTech") matchMode:@"exact"];
 
-    // 4. Locale / Timezone / Network / IDFA / Storage
+    // 4. Locale / Timezone / Network / IDFA / Storage / Frameworks
     NSLocale *loc = [NSLocale currentLocale];
+    NSTimeZone *tz = [NSTimeZone localTimeZone];
+    NSDictionary *net = getNetInterfacesInfo();
     [self addRow:@"NSLocale.localeIdentifier" actual:(loc.localeIdentifier ?: @"(nil)") expected:@"-" matchMode:@"info"];
-    [self addRow:@"NSTimeZone.localTimeZone" actual:([NSTimeZone localTimeZone].name ?: @"(nil)") expected:@"-" matchMode:@"info"];
-    [self addRow:@"getifaddrs IPv4" actual:getLocalIPv4() expected:E(@"fakeIPv4") matchMode:@"contains"];
+    [self addRow:@"NSTimeZone.name" actual:(tz.name ?: @"(nil)") expected:E(@"fakeTimeZoneID") matchMode:@"exact"];
+    [self addRow:@"NSTimeZone.secondsFromGMT" actual:[NSString stringWithFormat:@"%ld", (long)tz.secondsFromGMT] expected:E(@"fakeTimeZone") matchMode:@"exact"];
+    [self addRow:@"getifaddrs IPv4" actual:(net[@"ipv4"] ?: @"(none)") expected:E(@"fakeIPv4") matchMode:@"exact"];
+    [self addRow:@"getifaddrs IPv4Mask" actual:(net[@"mask"] ?: @"(none)") expected:E(@"fakeIPv4Mask") matchMode:@"exact"];
+    [self addRow:@"getifaddrs IPv6 (en0)" actual:(net[@"ipv6"] ?: @"(none)") expected:E(@"fakeIPv6") matchMode:@"contains"];
+    [self addRow:@"getifaddrs IPv6 (awdl0)" actual:(net[@"awdl6"] ?: @"(none)") expected:E(@"fakeIPawdv6") matchMode:@"contains"];
+    [self addRow:@"Wi-Fi SSID" actual:(net[@"ssid"] ?: @"(nil)") expected:E(@"fakeSSID") matchMode:@"exact"];
+    [self addRow:@"Wi-Fi BSSID" actual:(net[@"bssid"] ?: @"(nil)") expected:E(@"fakeBSSID") matchMode:@"exact"];
     [self addRow:@"ASIdentifierManager.IDFA" actual:([[ASIdentifierManager sharedManager].advertisingIdentifier UUIDString] ?: @"(nil)") expected:@"-" matchMode:@"info"];
+
+    NSString *cfnVer = [NSBundle bundleWithIdentifier:@"com.apple.CFNetwork"].infoDictionary[@"CFBundleVersion"] ?: @"(nil)";
+    NSString *wkVer = [NSBundle bundleWithIdentifier:@"com.apple.WebKit"].infoDictionary[@"CFBundleVersion"] ?: @"(nil)";
+    [self addRow:@"CFNetwork.CFBundleVersion" actual:cfnVer expected:E(@"fakeCFNetwork") matchMode:@"contains"];
+    [self addRow:@"WebKit.CFBundleVersion" actual:wkVer expected:E(@"fakeAppleWebKit") matchMode:@"contains"];
 
     NSDictionary *fs = [[NSFileManager defaultManager] attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
     unsigned long long fSize = [fs[NSFileSystemSize] unsignedLongLongValue] / (1024ULL * 1024ULL * 1024ULL);
@@ -235,14 +280,22 @@ static NSString *getLocalIPv4(void) {
     [self addRow:@"NSFileManager Disk (Free/Total)" actual:[NSString stringWithFormat:@"%lluGB / %lluGB", fFree, fSize] expected:@"-" matchMode:@"info"];
 
     // 5. MobileGestalt (TrollStore full entitlements)
+    NSString *ecidStr = mgAnswer(@"UniqueChipID");
+    NSString *ecidHex = [ecidStr longLongValue] > 0 ? [NSString stringWithFormat:@"%014llX", [ecidStr longLongValue]] : @"(nil)";
     [self addRow:@"MG SerialNumber" actual:mgAnswer(@"SerialNumber") expected:E(@"fakeSerial") matchMode:@"exact"];
     [self addRow:@"MG UniqueDeviceID (UDID)" actual:mgAnswer(@"UniqueDeviceID") expected:E(@"fakeUDID") matchMode:@"exact"];
     [self addRow:@"MG IMEI" actual:mgAnswer(@"InternationalMobileEquipmentIdentity") expected:E(@"fakeIMEI") matchMode:@"contains"];
+    [self addRow:@"MG IMEI2" actual:mgAnswer(@"InternationalMobileEquipmentIdentity2") expected:E(@"fakeIMEI2") matchMode:@"contains"];
+    [self addRow:@"MG MEID" actual:mgAnswer(@"MobileEquipmentIdentifier") expected:E(@"fakeMEID") matchMode:@"exact"];
     [self addRow:@"MG WifiAddress (MAC)" actual:mgAnswer(@"WifiAddress") expected:E(@"fakeWifiMac") matchMode:@"exact"];
     [self addRow:@"MG BluetoothAddress" actual:mgAnswer(@"BluetoothAddress") expected:E(@"fakeBlueMac") matchMode:@"exact"];
-    [self addRow:@"MG UniqueChipID (ECID)" actual:mgAnswer(@"UniqueChipID") expected:E(@"fakeECID") matchMode:@"exact"];
+    [self addRow:@"MG UniqueChipID (ECID)" actual:ecidStr expected:E(@"fakeECID") matchMode:@"exact"];
+    [self addRow:@"MG UniqueChipID (HEX)" actual:ecidHex expected:E(@"fakeECIDHEX") matchMode:@"exact"];
     [self addRow:@"MG ProductType" actual:mgAnswer(@"ProductType") expected:E(@"fakeModel") matchMode:@"exact"];
+    [self addRow:@"MG MarketingName" actual:mgAnswer(@"MarketingName") expected:E(@"fakeSaleName") matchMode:@"exact"];
+    [self addRow:@"MG HardwarePlatform" actual:mgAnswer(@"HardwarePlatform") expected:E(@"fakeCPUPlatform") matchMode:@"exact"];
     [self addRow:@"MG BuildVersion" actual:mgAnswer(@"BuildVersion") expected:E(@"fakeVersionCode") matchMode:@"exact"];
+    [self addRow:@"MG PlatformUUID" actual:mgAnswer(@"PlatformUUID") expected:E(@"fakePlatFormUUID") matchMode:@"exact"];
 
     // 6. WebView
     [self addRow:@"WKWebView navigator.userAgent" actual:self.webUA expected:E(@"fakeUserAgent") matchMode:@"exact"];
