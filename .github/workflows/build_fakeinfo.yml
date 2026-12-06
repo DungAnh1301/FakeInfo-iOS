@@ -53,7 +53,8 @@ jobs:
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
-          cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
+          cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
+          brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
           chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
