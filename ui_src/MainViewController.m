@@ -497,7 +497,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             return;
         }
 
-        if (notInj.count > 0 || missCfg.count > 0 || desyncCfg.count > 0) {
+        if (notInj.count > 0 || missCfg.count > 0) {
             NSMutableArray *parts = [NSMutableArray array];
             if (notInj.count > 0) {
                 [parts addObject:[NSString stringWithFormat:@"• Chưa tiêm XoaInfo.dylib: %@", [self formatBidArray:notInj]]];
@@ -505,10 +505,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             if (missCfg.count > 0) {
                 [parts addObject:[NSString stringWithFormat:@"• Thiếu file XoaInfoConfig trong container: %@", [self formatBidArray:missCfg]]];
             }
-            if (desyncCfg.count > 0) {
-                [parts addObject:[NSString stringWithFormat:@"• Lệch/lỗi Key Packaged trong container: %@", [self formatBidArray:desyncCfg]]];
-            }
-            NSUInteger badCount = notInj.count + missCfg.count + desyncCfg.count;
+            NSUInteger badCount = notInj.count + missCfg.count;
             self.containerHealthWarning = [NSString stringWithFormat:@"%lu mục app thiếu/lệch cấu hình Fake!", (unsigned long)badCount];
             [self refreshDashboard];
 
