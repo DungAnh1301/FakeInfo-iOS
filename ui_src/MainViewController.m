@@ -327,24 +327,24 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     }
 
     if (!cfg) {
-        self.rrsStatusLabel.text = @"⛔ Chưa có XoaInfoConfig.plist · Hãy bấm '🔑 Lấy Key'!";
-        self.rrsStatusLabel.textColor = [UIColor systemRedColor];
-        self.deviceInfoLabel.text = @"Key Packaged: ❌ Chưa có cấu hình (App sẽ KHÔNG được fake info)";
+        self.rrsStatusLabel.text = @"⚪️ Chưa có cấu hình · Bấm RESET DATA để tạo máy mới";
+        self.rrsStatusLabel.textColor = [UIColor systemOrangeColor];
+        self.deviceInfoLabel.text = @"Hook: ⚠️ Chưa có XoaInfoConfig.plist";
         return;
     }
 
-    NSString *keyErrReason = nil;
-    NSString *keyExpText = nil;
-    BOOL hasKey = [FakeInfoBridge isKeyDictValidForCurrentDevice:cfg reason:&keyErrReason expiryText:&keyExpText];
+    NSArray *resetApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
+    NSInteger hookedCount = 0;
+    NSInteger totalTracked = 0;
+    NSString *hookStatusLine = [self checkHookStatusForApps:resetApps hookedCount:&hookedCount totalCount:&totalTracked];
+    BOOL hookMissing = (totalTracked > 0 && hookedCount < totalTracked);
+
     NSString *lastRRS = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
     NSString *rrsDisplay = @"";
-    if (!hasKey) {
+    if (hookMissing) {
         self.currentRRSDisplay = nil;
-        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⛔ LỖI FAKE: %@!", keyErrReason ?: @"Chưa có Key Packaged"];
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⛔ THIẾU HOOK (%ld/%ld app chưa inject XoaInfo.dylib)", (long)(totalTracked - hookedCount), (long)totalTracked];
         self.rrsStatusLabel.textColor = [UIColor systemRedColor];
-    } else if (self.containerHealthWarning.length > 0) {
-        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⚠️ CẢNH BÁO: %@", self.containerHealthWarning];
-        self.rrsStatusLabel.textColor = [UIColor systemOrangeColor];
     } else if (lastRRS.length > 0) {
         NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
         NSString *ghichu = [NSString stringWithContentsOfFile:ghichuPath encoding:NSUTF8StringEncoding error:nil];
@@ -369,19 +369,8 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         }
     }
 
-    NSString *keyStatusLine = nil;
-    if (!hasKey) {
-        keyStatusLine = [NSString stringWithFormat:@"❌ LỖI (%@) -> Bấm '🔑 Lấy Key'", keyErrReason ?: @"Mất Key"];
-    } else if (self.containerHealthWarning.length > 0) {
-        keyStatusLine = [NSString stringWithFormat:@"⚠️ %@", self.containerHealthWarning];
-    } else {
-        keyStatusLine = keyExpText.length > 0
-            ? [NSString stringWithFormat:@"✅ Hợp lệ (HSD: %@)", keyExpText]
-            : @"✅ Hợp lệ";
-    }
-
     self.deviceInfoLabel.text = [NSString stringWithFormat:
-        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nKey Packaged: %@",
+        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nTrạng thái Hook: %@",
         cfg[@"fakeSaleName"] ?: @"-",
         cfg[@"fakeModel"] ?: @"-",
         cfg[@"fakeVersion"] ?: @"-",
@@ -389,8 +378,60 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         cfg[@"IPReset"] ?: @"-",
         cfg[@"fakeSerial"] ?: @"-",
         cfg[@"fakeIMEI"] ?: @"-",
-        keyStatusLine
+        hookStatusLine
     ];
+}
+
+- (NSString *)checkHookStatusForApps:(NSArray *)resetApps hookedCount:(NSInteger *)outHooked totalCount:(NSInteger *)outTotal {
+    NSMutableSet *targetBids = [NSMutableSet set];
+    for (id item in resetApps) {
+        if ([item isKindOfClass:[NSString class]]) {
+            NSString *bid = (NSString *)item;
+            if (bid.length > 0 && ![bid hasPrefix:@"com.apple."] && ![bid hasPrefix:@"group."]) {
+                [targetBids addObject:bid];
+            }
+        }
+    }
+    if (targetBids.count == 0) {
+        if (outHooked) *outHooked = 0;
+        if (outTotal) *outTotal = 0;
+        return @"⚪️ Chưa chọn App Reset";
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundleRoot = @"/var/containers/Bundle/Application";
+    NSArray *uuids = [fm contentsOfDirectoryAtPath:bundleRoot error:nil];
+    NSInteger hooked = 0;
+    NSInteger found = 0;
+
+    for (NSString *u in uuids) {
+        NSString *uDir = [bundleRoot stringByAppendingPathComponent:u];
+        NSArray *subs = [fm contentsOfDirectoryAtPath:uDir error:nil];
+        for (NSString *sub in subs) {
+            if (![sub hasSuffix:@".app"]) continue;
+            NSString *appDir = [uDir stringByAppendingPathComponent:sub];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appDir stringByAppendingPathComponent:@"Info.plist"]];
+            NSString *bid = info[@"CFBundleIdentifier"];
+            if (![bid isKindOfClass:[NSString class]] || ![targetBids containsObject:bid]) continue;
+            found++;
+            NSString *fwDir = [appDir stringByAppendingPathComponent:@"Frameworks"];
+            BOOL hasDylib = [fm fileExistsAtPath:[fwDir stringByAppendingPathComponent:@"XoaInfo.dylib"]];
+            BOOL hasSub = [fm fileExistsAtPath:[fwDir stringByAppendingPathComponent:@"CydiaSubstrate.framework"]];
+            if (hasDylib && hasSub) {
+                hooked++;
+            }
+        }
+    }
+
+    if (outHooked) *outHooked = hooked;
+    if (outTotal) *outTotal = found;
+    if (found == 0) {
+        return @"⚪️ Không tìm thấy app đã chọn";
+    }
+    if (hooked == found) {
+        return [NSString stringWithFormat:@"✅ Đã Hook (%ld/%ld app sẵn sàng)", (long)hooked, (long)found];
+    }
+    return [NSString stringWithFormat:@"⚠️ Thiếu Hook (%ld/%ld app có XoaInfo.dylib)", (long)hooked, (long)found];
 }
 
 - (NSString *)friendlyAppName:(NSString *)bid {
