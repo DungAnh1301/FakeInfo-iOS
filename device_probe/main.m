@@ -260,7 +260,7 @@ static NSString *getLocalIPv4(void) {
     NSString *st = r[@"status"];
     NSString *icon = [st isEqualToString:@"PASS"] ? @"✅" : ([st isEqualToString:@"FAIL"] ? @"❌" : @"ℹ️");
     cell.textLabel.text = [NSString stringWithFormat:@"%@ %@", icon, r[@"api"]];
-    cell.textLabel.textColor = [st isEqualToString:@"PASS"] ? [UIColor systemGreenColor] : ([st isEqualToString:@"FAIL"] ? [UIColor systemRedColor] : [UIColor systemCyanColor]);
+    cell.textLabel.textColor = [st isEqualToString:@"PASS"] ? [UIColor systemGreenColor] : ([st isEqualToString:@"FAIL"] ? [UIColor systemRedColor] : [UIColor systemTealColor]);
     cell.detailTextLabel.text = [NSString stringWithFormat:@"API  : %@\nPlist: %@", r[@"actual"], r[@"expected"]];
     cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
     return cell;
