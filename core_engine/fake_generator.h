@@ -1946,7 +1946,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     } else if (strncmp(d_num, "21.", 3) == 0) {
         xnu_tail = "Thu Jul 21 16:30:00 PDT 2022; root:xnu-8020.141.5~2/RELEASE_ARM64_";
     }
-    snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s%s", d_num, xnu_tail, selected_model->chip);
+    snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s", d_num, xnu_tail);
 
     time_t now_t = time(NULL);
     long long boot_time = (long long)now_t - (long long)(50000 + hw_rand_u32(250000));
