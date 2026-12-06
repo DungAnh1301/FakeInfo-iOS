@@ -1921,10 +1921,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         snprintf(lan_ip, sizeof(lan_ip), "192.168.%u.%u", b2, 1 + hw_rand_u32(250));
         snprintf(lan_gw, sizeof(lan_gw), "192.168.%u.%u", 1 + hw_rand_u32(250), 1 + hw_rand_u32(250));
     }
-    snprintf(ipv6, sizeof(ipv6), "fe80::%04x:%04x:%04x:%04x",
+    snprintf(ipv6, sizeof(ipv6), "fe80::%x:%x:%x:%x",
         (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF),
         (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF));
-    snprintf(ipawdv6, sizeof(ipawdv6), "fe80::%04x:%04x:%04x:%04x",
+    snprintf(ipawdv6, sizeof(ipawdv6), "fe80::%x:%x:%x:%x",
         (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF),
         (unsigned int)(arc4random() & 0xFFFF), (unsigned int)(arc4random() & 0xFFFF));
 
