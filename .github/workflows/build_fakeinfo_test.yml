@@ -56,11 +56,6 @@ jobs:
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
-            -dynamiclib -fobjc-arc -O2 -framework Foundation \
-            -install_name @executable_path/Frameworks/MobileGestaltHook.dylib \
-            core_engine/MobileGestaltHook.m -o build/Payload/FakeInfo.app/MobileGestaltHook.dylib
-          ldid -S build/Payload/FakeInfo.app/MobileGestaltHook.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
           chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*

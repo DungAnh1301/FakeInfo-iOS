@@ -1465,15 +1465,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         char log_out[2048] = {0};
         int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
 
-        // Optional companion hook: inject MobileGestaltHook.dylib if bundled (FakeInfo_Test)
-        char mg_dylib[1024];
-        snprintf(mg_dylib, sizeof(mg_dylib), "%s/MobileGestaltHook.dylib", g_app_dir);
-        if (access(mg_dylib, F_OK) == 0) {
-            char *mg_args[] = {tool_path, "inject", target_bundle, "--path", mg_dylib, NULL};
-            char mg_log[1024] = {0};
-            run_tool_spawn("XoaInfocmd", mg_args, mg_log, sizeof(mg_log));
-        }
-
         int physically_injected = (rc == 0);
         if (bundle_p[0] != '\0') {
             char d1[1200], d2[1200];
