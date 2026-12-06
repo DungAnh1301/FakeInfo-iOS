@@ -8,6 +8,24 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <dlfcn.h>
+
+typedef CFTypeRef (*MGCopyAnswerFn)(CFStringRef);
+
+static NSString *mgAnswer(NSString *key) {
+    static MGCopyAnswerFn fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *h = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+        if (h) fn = (MGCopyAnswerFn)dlsym(h, "MGCopyAnswer");
+    });
+    if (!fn) return @"(no MGCopyAnswer)";
+    CFTypeRef ref = fn((__bridge CFStringRef)key);
+    if (!ref) return @"(nil)";
+    id obj = CFBridgingRelease(ref);
+    if ([obj isKindOfClass:[NSString class]]) return (NSString *)obj;
+    return [NSString stringWithFormat:@"%@", obj];
+}
 
 static NSString *sysctlString(const char *name) {
     size_t sz = 0;
@@ -216,7 +234,17 @@ static NSString *getLocalIPv4(void) {
     unsigned long long fFree = [fs[NSFileSystemFreeSize] unsignedLongLongValue] / (1024ULL * 1024ULL * 1024ULL);
     [self addRow:@"NSFileManager Disk (Free/Total)" actual:[NSString stringWithFormat:@"%lluGB / %lluGB", fFree, fSize] expected:@"-" matchMode:@"info"];
 
-    // 5. WebView
+    // 5. MobileGestalt (TrollStore full entitlements)
+    [self addRow:@"MG SerialNumber" actual:mgAnswer(@"SerialNumber") expected:E(@"fakeSerial") matchMode:@"exact"];
+    [self addRow:@"MG UniqueDeviceID (UDID)" actual:mgAnswer(@"UniqueDeviceID") expected:E(@"fakeUDID") matchMode:@"exact"];
+    [self addRow:@"MG IMEI" actual:mgAnswer(@"InternationalMobileEquipmentIdentity") expected:E(@"fakeIMEI") matchMode:@"contains"];
+    [self addRow:@"MG WifiAddress (MAC)" actual:mgAnswer(@"WifiAddress") expected:E(@"fakeWifiMac") matchMode:@"exact"];
+    [self addRow:@"MG BluetoothAddress" actual:mgAnswer(@"BluetoothAddress") expected:E(@"fakeBlueMac") matchMode:@"exact"];
+    [self addRow:@"MG UniqueChipID (ECID)" actual:mgAnswer(@"UniqueChipID") expected:E(@"fakeECID") matchMode:@"exact"];
+    [self addRow:@"MG ProductType" actual:mgAnswer(@"ProductType") expected:E(@"fakeModel") matchMode:@"exact"];
+    [self addRow:@"MG BuildVersion" actual:mgAnswer(@"BuildVersion") expected:E(@"fakeVersionCode") matchMode:@"exact"];
+
+    // 6. WebView
     [self addRow:@"WKWebView navigator.userAgent" actual:self.webUA expected:E(@"fakeUserAgent") matchMode:@"exact"];
     [self addRow:@"WKWebView WebGL Renderer" actual:self.webGLInfo expected:@"-" matchMode:@"info"];
 

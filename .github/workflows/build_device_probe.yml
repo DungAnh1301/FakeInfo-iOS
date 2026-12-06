@@ -26,16 +26,17 @@ jobs:
             -framework AdSupport -framework WebKit \
             device_probe/main.m -o build_probe/Payload/DeviceProbe.app/DeviceProbe
           cp device_probe/Info.plist build_probe/Payload/DeviceProbe.app/Info.plist
-          codesign -f -s - build_probe/Payload/DeviceProbe.app/DeviceProbe
+          codesign -f -s - --entitlements device_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe
           mkdir -p releases
-          cd build_probe && zip -r ../releases/DeviceProbe.ipa Payload
+          cd build_probe && zip -r ../releases/DeviceProbe.tipa Payload
+          cp ../releases/DeviceProbe.tipa ../releases/DeviceProbe.ipa
 
-      - name: Publish DeviceProbe.ipa to GitHub Release (probe)
+      - name: Publish DeviceProbe.tipa to GitHub Release (probe)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view probe >/dev/null 2>&1; then
-            gh release upload probe releases/DeviceProbe.ipa --clobber
+            gh release upload probe releases/DeviceProbe.tipa releases/DeviceProbe.ipa --clobber
           else
-            gh release create probe releases/DeviceProbe.ipa --prerelease --title "DeviceProbe.ipa" --notes "Standalone iOS API vs Plist comparison tool"
+            gh release create probe releases/DeviceProbe.tipa releases/DeviceProbe.ipa --prerelease --title "DeviceProbe.tipa" --notes "Standalone iOS API + MobileGestalt vs Plist comparison tool"
           fi
