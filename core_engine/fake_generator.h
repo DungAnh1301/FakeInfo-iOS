@@ -2081,7 +2081,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_bool(dict, "optionOnVPN", 1);
     nsdict_set_str(dict, "memoryC", "YES");
 
-    // Offline auto-generated config tokens
+    // Preserve valid Packaged* tokens (from passed args or existing master plist)
     int res_key_valid = 1;
     if (pack_in[0] && pack6_in[0]) {
         nsdict_set_str(dict, "Packaged", pack_in);
@@ -2090,13 +2090,12 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         if (pack5_in[0]) nsdict_set_str(dict, "Packaged5", pack5_in);
         nsdict_set_str(dict, "Packaged6", pack6_in);
     } else {
-        char auto_p5[64];
-        snprintf(auto_p5, sizeof(auto_p5), "%lld", (long long)time(NULL) * 14916LL + 5540LL);
-        nsdict_set_str(dict, "Packaged",  "1856400612");
-        nsdict_set_str(dict, "Packaged3", "DUMMY");
-        nsdict_set_str(dict, "Packaged4", "1");
-        nsdict_set_str(dict, "Packaged5", auto_p5);
-        nsdict_set_str(dict, "Packaged6", "AAAA");
+        char ex_p1[64] = {0}, ex_p6[1024] = {0};
+        nsdict_get_cstr(dict, "Packaged", ex_p1, sizeof(ex_p1));
+        nsdict_get_cstr(dict, "Packaged6", ex_p6, sizeof(ex_p6));
+        if (!ex_p1[0] || strlen(ex_p6) < 20) {
+            res_key_valid = 0;
+        }
     }
     nsdict_set_str(dict, "realModel", eff_real_model);
     nsdict_set_str(dict, "realInterModel", eff_real_inter);
