@@ -163,10 +163,9 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     ]];
     [stack addArrangedSubview:devCard];
 
-    // 3. Hàng nút phụ trợ 2x2: App Reset | App Lưu RRS / Lấy Key | Setting
+    // 3. Hàng nút phụ trợ: App Reset | App Lưu RRS / Setting
     self.btnAppReset = [self makeSmallButton:@"📱 App Reset" action:@selector(onOpenAppReset)];
     self.btnAppRRS = [self makeSmallButton:@"📌 App Lưu RRS" action:@selector(onOpenAppRRS)];
-    UIButton *btnGetKey = [self makeSmallButton:@"🔑 Lấy Key" action:@selector(onGetKey)];
     self.btnSetting = [self makeSmallButton:@"⚙️ Setting" action:@selector(onOpenSettings)];
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnAppReset, self.btnAppRRS]];
@@ -174,7 +173,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     row1.distribution = UIStackViewDistributionFillEqually;
     row1.spacing = 10;
 
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[btnGetKey, self.btnSetting]];
+    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnSetting]];
     row2.axis = UILayoutConstraintAxisHorizontal;
     row2.distribution = UIStackViewDistributionFillEqually;
     row2.spacing = 10;
@@ -191,7 +190,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     [stack addArrangedSubview:btnSaveReset];
     [stack addArrangedSubview:self.btnVaultRRS];
 
-    self.allButtons = @[self.btnCheckIP, self.btnMoreInfo, self.btnAppReset, self.btnAppRRS, btnGetKey, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
+    self.allButtons = @[self.btnCheckIP, self.btnMoreInfo, self.btnAppReset, self.btnAppRRS, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
 
     // 5. Log mini + nút Xoá log
     UIView *logHeader = [[UIView alloc] init];

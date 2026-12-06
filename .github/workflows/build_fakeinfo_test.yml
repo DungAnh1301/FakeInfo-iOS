@@ -1,7 +1,9 @@
-name: Build FakeInfo_Test.ipa (Isolated Test)
+name: Build FakeInfo Pro (test branch)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ test ]
 
 permissions:
   contents: write
@@ -51,8 +53,8 @@ jobs:
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.fakeinfo.test" build/Payload/FakeInfo.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo Test" build/Payload/FakeInfo.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo Test" build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo Pro" build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo Pro" build/Payload/FakeInfo.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib

@@ -2081,7 +2081,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_bool(dict, "optionOnVPN", 1);
     nsdict_set_str(dict, "memoryC", "YES");
 
-    // Preserve valid Packaged* tokens (from passed args or existing master plist)
+    // Preserve existing Packaged* (e.g. from RRS) or auto-generate clean timestamp Packaged
     int res_key_valid = 1;
     if (pack_in[0] && pack6_in[0]) {
         nsdict_set_str(dict, "Packaged", pack_in);
@@ -2094,7 +2094,14 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         nsdict_get_cstr(dict, "Packaged", ex_p1, sizeof(ex_p1));
         nsdict_get_cstr(dict, "Packaged6", ex_p6, sizeof(ex_p6));
         if (!ex_p1[0] || strlen(ex_p6) < 20) {
-            res_key_valid = 0;
+            char auto_p1[32], auto_p5[64];
+            long long now_sec = (long long)time(NULL);
+            snprintf(auto_p1, sizeof(auto_p1), "%lld", now_sec + 365LL * 86400LL);
+            snprintf(auto_p5, sizeof(auto_p5), "%lld", now_sec * 14916LL + 5540LL);
+            nsdict_set_str(dict, "Packaged", auto_p1);
+            nsdict_set_str(dict, "Packaged3", "0");
+            nsdict_set_str(dict, "Packaged4", "0");
+            nsdict_set_str(dict, "Packaged5", auto_p5);
         }
     }
     nsdict_set_str(dict, "realModel", eff_real_model);
