@@ -1,0 +1,41 @@
+name: Build DeviceProbe.ipa (iOS Info Checker)
+
+on:
+  push:
+    paths:
+      - 'device_probe/**'
+      - '.github/workflows/build_device_probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile DeviceProbe (arm64 iOS)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build_probe/Payload/DeviceProbe.app
+          clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -framework UIKit -framework Foundation -framework CoreTelephony \
+            -framework AdSupport -framework WebKit \
+            device_probe/main.m -o build_probe/Payload/DeviceProbe.app/DeviceProbe
+          cp device_probe/Info.plist build_probe/Payload/DeviceProbe.app/Info.plist
+          codesign -f -s - build_probe/Payload/DeviceProbe.app/DeviceProbe
+          mkdir -p releases
+          cd build_probe && zip -r ../releases/DeviceProbe.ipa Payload
+
+      - name: Publish DeviceProbe.ipa to GitHub Release (probe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view probe >/dev/null 2>&1; then
+            gh release upload probe releases/DeviceProbe.ipa --clobber
+          else
+            gh release create probe releases/DeviceProbe.ipa --prerelease --title "DeviceProbe.ipa" --notes "Standalone iOS API vs Plist comparison tool"
+          fi
