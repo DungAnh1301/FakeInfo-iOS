@@ -1179,13 +1179,15 @@ int native_inject(const char *bundle_path, const char *dylib_name, char *log_buf
 int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
     char fw_dir[1024];
     snprintf(fw_dir, sizeof(fw_dir), "%s/Frameworks", bundle_path);
-    char path1[1024], path2[1024], path3[1024];
+    char path1[1024], path2[1024], path3[1024], path4[1024];
     snprintf(path1, sizeof(path1), "%s/FakeInfo.dylib", fw_dir);
     snprintf(path2, sizeof(path2), "%s/XoaInfo.dylib", fw_dir);
     snprintf(path3, sizeof(path3), "%s/XoaKeyChain_Troll.dylib", fw_dir);
+    snprintf(path4, sizeof(path4), "%s/MobileGestaltHook.dylib", fw_dir);
     unlink(path1);
     unlink(path2);
     unlink(path3);
+    unlink(path4);
 
     char exe_path[1024];
     get_bundle_executable(bundle_path, exe_path, sizeof(exe_path));
@@ -1224,7 +1226,7 @@ int native_eject_all(const char *bundle_path, char *log_buf, size_t log_max) {
         if (cmd == 0x0c || cmd == 0x80000018) {
             uint32_t stroff = *(uint32_t*)&cmds[offset + 8];
             char *name = (char*)&cmds[offset + stroff];
-            if (strstr(name, "XoaInfo") || strstr(name, "FakeInfo") || strstr(name, "XoaKeyChain")) {
+            if (strstr(name, "XoaInfo") || strstr(name, "FakeInfo") || strstr(name, "XoaKeyChain") || strstr(name, "MobileGestaltHook")) {
                 *(uint32_t*)&cmds[offset] = 0;
                 ejected_count++;
             }
@@ -1462,6 +1464,15 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         char *args[] = {tool_path, "inject", target_bundle, "--path", dylib_path, NULL};
         char log_out[2048] = {0};
         int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+
+        // Optional companion hook: inject MobileGestaltHook.dylib if bundled (FakeInfo_Test)
+        char mg_dylib[1024];
+        snprintf(mg_dylib, sizeof(mg_dylib), "%s/MobileGestaltHook.dylib", g_app_dir);
+        if (access(mg_dylib, F_OK) == 0) {
+            char *mg_args[] = {tool_path, "inject", target_bundle, "--path", mg_dylib, NULL};
+            char mg_log[1024] = {0};
+            run_tool_spawn("XoaInfocmd", mg_args, mg_log, sizeof(mg_log));
+        }
 
         int physically_injected = (rc == 0);
         if (bundle_p[0] != '\0') {
