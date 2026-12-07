@@ -1516,6 +1516,13 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             char log_out[2048] = {0};
             rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
             if (bundle_p[0] != '\0') {
+                char d1[1200];
+                snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+                if (access(d1, F_OK) == 0) {
+                    char *args2[] = {tool_path, "eject", target_bundle, "--path", d1, NULL};
+                    memset(log_out, 0, sizeof(log_out));
+                    rc = run_tool_spawn("XoaInfocmd", args2, log_out, sizeof(log_out));
+                }
                 char fw_p[1200];
                 snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
                 rmdir(fw_p); // Removes Frameworks/ only if empty
