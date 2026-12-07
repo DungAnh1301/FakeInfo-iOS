@@ -52,7 +52,7 @@ jobs:
       - name: Bundle resources & set isolated Test BundleID
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.FakePro" build/Payload/FakeInfo.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.XoaInfo" build/Payload/FakeInfo.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo Pro" build/Payload/FakeInfo.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo Pro" build/Payload/FakeInfo.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
@@ -60,9 +60,6 @@ jobs:
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp resources/bin/ldid resources/bin/insert_dylib resources/bin/install_name_tool resources/bin/ct resources/bin/CydiaSubstrate.framework.zip build/Payload/FakeInfo.app/
-          ldid -e build/Payload/FakeInfo.app/bin/XoaInfocmd > /tmp/xoainfocmd_ent.plist
-          python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
-          ldid -S/tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
           chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/ldid build/Payload/FakeInfo.app/insert_dylib build/Payload/FakeInfo.app/install_name_tool build/Payload/FakeInfo.app/ct
           mkdir -p releases

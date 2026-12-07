@@ -467,8 +467,12 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         NSArray *missCfg = [result[@"missing_cfg"] isKindOfClass:[NSArray class]] ? result[@"missing_cfg"] : @[];
         NSArray *desyncCfg = [result[@"desynced_cfg"] isKindOfClass:[NSArray class]] ? result[@"desynced_cfg"] : @[];
 
+#ifdef FAKEINFO_TEST_BUILD
+        BOOL isTestApp = YES;
+#else
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
         BOOL isTestApp = ([bid hasSuffix:@".test"] || [bid hasSuffix:@".FakePro"]);
+#endif
         if (!isTestApp && (!localKeyOk || !coreKeyOk)) {
             NSString *reason = localReason ?: @"Key Packaged không hợp lệ hoặc đã bị xoá";
             self.containerHealthWarning = nil;
