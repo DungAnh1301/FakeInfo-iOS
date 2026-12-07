@@ -60,14 +60,7 @@ jobs:
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
           ldid -e build/Payload/FakeInfo.app/bin/XoaInfocmd > /tmp/xoainfocmd_ent.plist
-          python3 -c '
-p = "build/Payload/FakeInfo.app/bin/XoaInfocmd"
-d = open(p, "rb").read()
-old = b"com.ienthach.XoaInfo"
-new = b"com.ienthach.FakePro"
-assert len(old) == len(new) and old in d
-open(p, "wb").write(d.replace(old, new, 1))
-'
+          python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
           ldid -S/tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
           chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
