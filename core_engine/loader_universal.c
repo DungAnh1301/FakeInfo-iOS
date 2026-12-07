@@ -1535,29 +1535,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
             if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
-                // Fallback: restore any *.troll-fools.bak main executable and remove dylib directly
-                DIR *bd = opendir(bundle_p);
-                if (bd) {
-                    struct dirent *bde;
-                    while ((bde = readdir(bd)) != NULL) {
-                        size_t blen = strlen(bde->d_name);
-                        if (blen > 16 && strcmp(bde->d_name + blen - 16, ".troll-fools.bak") == 0) {
-                            char bak_p[1200], orig_p[1200], orig_name[256] = {0};
-                            size_t olen = blen - 16;
-                            if (olen >= sizeof(orig_name)) olen = sizeof(orig_name) - 1;
-                            memcpy(orig_name, bde->d_name, olen);
-                            orig_name[olen] = '\0';
-                            snprintf(bak_p, sizeof(bak_p), "%s/%s", bundle_p, bde->d_name);
-                            snprintf(orig_p, sizeof(orig_p), "%s/%s", bundle_p, orig_name);
-                            rename(bak_p, orig_p);
-                        }
-                    }
-                    closedir(bd);
-                }
-                unlink(d1);
-                unlink(d2);
-            }
-            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 still_injected = 1;
             }
         }
