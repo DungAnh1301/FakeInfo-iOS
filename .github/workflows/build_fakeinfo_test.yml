@@ -1,4 +1,5 @@
 name: Build FakeInfo Pro (test branch)
+# Register workflow on nhoxqu4y/FakeInfo-iOS
 
 on:
   workflow_dispatch:
