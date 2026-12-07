@@ -59,8 +59,8 @@ jobs:
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
-          python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); i=d.find(b"<plist",0x600000); j=d.find(b"</plist>",i)+8; open("/tmp/xoainfocmd_ent.plist","wb").write(d[i:j]); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
-          codesign -f -s - --entitlements /tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
+          python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); i=d.find(b"<plist",0x600000); j=d.find(b"</plist>",i)+8; hdr=b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"; open("/tmp/xoainfocmd_ent.plist","wb").write(hdr+d[i:j]); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
+          ldid -S/tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
           mkdir -p build/Payload/FakeInfo.app/bins
           cp -R build/Payload/FakeInfo.app/bin build/Payload/FakeInfo.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
