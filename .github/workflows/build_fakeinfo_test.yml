@@ -64,7 +64,7 @@ jobs:
           python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
           ldid -S/tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
-          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/ldid build/Payload/FakeInfo.app/insert_dylib build/Payload/FakeInfo.app/install_name_tool build/Payload/FakeInfo.app/ct
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo_Test.ipa Payload
 
