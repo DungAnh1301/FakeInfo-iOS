@@ -59,6 +59,7 @@ jobs:
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
+          cp resources/bin/ldid resources/bin/insert_dylib resources/bin/install_name_tool resources/bin/ct resources/bin/CydiaSubstrate.framework.zip build/Payload/FakeInfo.app/
           ldid -e build/Payload/FakeInfo.app/bin/XoaInfocmd > /tmp/xoainfocmd_ent.plist
           python3 -c 'p="build/Payload/FakeInfo.app/bin/XoaInfocmd"; d=open(p,"rb").read(); old=b"com.ienthach.XoaInfo"; new=b"com.ienthach.FakePro"; assert len(old)==len(new) and old in d; open(p,"wb").write(d.replace(old,new,1))'
           ldid -S/tmp/xoainfocmd_ent.plist build/Payload/FakeInfo.app/bin/XoaInfocmd
