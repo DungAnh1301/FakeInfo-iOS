@@ -2093,9 +2093,9 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         char ex_p1[64] = {0}, ex_p6[1024] = {0};
         nsdict_get_cstr(dict, "Packaged", ex_p1, sizeof(ex_p1));
         nsdict_get_cstr(dict, "Packaged6", ex_p6, sizeof(ex_p6));
-        if (!ex_p1[0] || strlen(ex_p6) < 20) {
+        long long now_sec = (long long)time(NULL);
+        if (!ex_p1[0] || atoll(ex_p1) <= now_sec || strlen(ex_p6) < 20) {
             char auto_p1[32], auto_p5[64];
-            long long now_sec = (long long)time(NULL);
             snprintf(auto_p1, sizeof(auto_p1), "%lld", now_sec + 365LL * 86400LL);
             snprintf(auto_p5, sizeof(auto_p5), "%lld", now_sec * 14916LL + 5540LL);
             nsdict_set_str(dict, "Packaged", auto_p1);

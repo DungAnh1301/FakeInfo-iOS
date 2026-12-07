@@ -1522,19 +1522,22 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             }
         }
 
-        remove_app_fake_configs(target_bundle);
-
         int still_injected = 0;
         if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0) {
             char d1[1200], d2[1200];
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+            if (rc == 0) {
+                unlink(d1);
+                unlink(d2);
+            }
             if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 still_injected = 1;
             }
         }
 
         if (!still_injected) {
+            remove_app_fake_configs(target_bundle);
             modify_single_app_in_managed_lists(target_bundle, 0);
             snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":0,\"output\":\"Ejected & XoainfoConfig removed\"}");
         } else {
