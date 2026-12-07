@@ -59,9 +59,10 @@ jobs:
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
-          cp resources/bin/ldid resources/bin/insert_dylib resources/bin/install_name_tool resources/bin/ct resources/bin/CydiaSubstrate.framework.zip build/Payload/FakeInfo.app/
+          mkdir -p build/Payload/FakeInfo.app/bins
+          cp -R resources/bin build/Payload/FakeInfo.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
-          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/ldid build/Payload/FakeInfo.app/insert_dylib build/Payload/FakeInfo.app/install_name_tool build/Payload/FakeInfo.app/ct
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/bins/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo_Test.ipa Payload
 
