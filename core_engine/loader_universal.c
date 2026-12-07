@@ -1287,7 +1287,7 @@ static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_b
     posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
 
     char path_env[1536];
-    snprintf(path_env, sizeof(path_env), "PATH=%s/bin:%s:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", g_app_dir, g_app_dir);
+    snprintf(path_env, sizeof(path_env), "PATH=%s/bin:%s/bins/bin:%s:/var/jb/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", g_app_dir, g_app_dir, g_app_dir);
     char dyld_env[1536];
     snprintf(dyld_env, sizeof(dyld_env), "DYLD_LIBRARY_PATH=%s/bin:%s", g_app_dir, g_app_dir);
     char *tool_env[] = {
@@ -1313,7 +1313,7 @@ static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_b
 
     int status = 0;
     waitpid(pid, &status, 0);
-    int exit_code = WEXITSTATUS(status);
+    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? (128 + WTERMSIG(status)) : 1);
 
     if (out_buf) {
         memset(out_buf, 0, out_max);
