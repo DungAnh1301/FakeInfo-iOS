@@ -1465,7 +1465,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         char log_out[2048] = {0};
         int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
 
-        int physically_injected = (rc == 0);
+        int physically_injected = 0;
         if (bundle_p[0] != '\0') {
             char d1[1200], d2[1200];
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
@@ -1473,6 +1473,8 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 physically_injected = 1;
             }
+        } else {
+            physically_injected = (rc == 0);
         }
 
         if (physically_injected) {
