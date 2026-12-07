@@ -1509,22 +1509,30 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         kill_app_by_bundle_id(target_bundle, bundle_p);
 
         int rc = 0;
-        if (strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(target_bundle, "com.apple.mobilesafari") != 0) {
-            char tool_path[1024];
-            snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
-            char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
-            char log_out[2048] = {0};
-            rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
-            if (bundle_p[0] != '\0') {
-                char d1[1200];
-                snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+        if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(target_bundle, "com.apple.mobilesafari") != 0) {
+            char d1[1200], d2[1200], fw_p[1200];
+            snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+            snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+            snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
+
+            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                char tool_path[1024];
+                snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+                char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
+                char log_out[2048] = {0};
+                rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
                 if (access(d1, F_OK) == 0) {
                     char *args2[] = {tool_path, "eject", target_bundle, "--path", d1, NULL};
                     memset(log_out, 0, sizeof(log_out));
                     rc = run_tool_spawn("XoaInfocmd", args2, log_out, sizeof(log_out));
                 }
-                char fw_p[1200];
-                snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
+                // Fallback: unlink directly with root privileges if XoaInfocmd eject failed
+                if (access(d1, F_OK) == 0) {
+                    if (unlink(d1) == 0) rc = 0;
+                }
+                if (access(d2, F_OK) == 0) {
+                    if (unlink(d2) == 0) rc = 0;
+                }
                 rmdir(fw_p); // Removes Frameworks/ only if empty
             }
         }
