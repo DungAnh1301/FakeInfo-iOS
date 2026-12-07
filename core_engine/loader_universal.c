@@ -1480,7 +1480,10 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             modify_single_app_in_managed_lists(target_bundle, 1);
             snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected & XoainfoConfig deployed\"}");
         } else {
-            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"injected\":0,\"output\":\"Inject failed (rc=%d)\"}", rc);
+            for (size_t i = 0; log_out[i]; i++) {
+                if (log_out[i] == '"' || log_out[i] == '\\' || log_out[i] == '\n' || log_out[i] == '\r') log_out[i] = ' ';
+            }
+            snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"injected\":0,\"output\":\"Inject failed (rc=%d): %.240s\"}", rc, log_out);
         }
 
     } else if (strncmp(cmd, "eject:", 6) == 0) {
