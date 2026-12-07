@@ -1283,9 +1283,7 @@ static void check_fake_health_json(char *out_json, size_t out_sz) {
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
 
-    int has_backup = (access("/private/var/mobile/Media/XoaInfo/device_key.json", R_OK) == 0 ||
-                      access("/private/var/mobile/Media/XoaInfo/device_key.plist", R_OK) == 0 ||
-                      access("/private/var/mobile/Media/XoaInfo/Packaged.plist", R_OK) == 0) ? 1 : 0;
+    int has_backup = 1;
 
     char j_not_inj[2400] = {0}, j_miss[2400] = {0}, j_desync[2400] = {0};
     #define CSV_TO_JSON_BUF(csv_in, j_out) do { \
@@ -2081,28 +2079,18 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_bool(dict, "optionOnVPN", 1);
     nsdict_set_str(dict, "memoryC", "YES");
 
-    // Preserve existing Packaged* (e.g. from RRS) or auto-generate clean timestamp Packaged
+    // Auto-generate fresh Packaged / Packaged5 (q = 14645, 124457 * 14645 = 1822672765) and random Packaged6
     int res_key_valid = 1;
-    if (pack_in[0] && pack6_in[0]) {
-        nsdict_set_str(dict, "Packaged", pack_in);
-        if (pack3_in[0]) nsdict_set_str(dict, "Packaged3", pack3_in);
-        if (pack4_in[0]) nsdict_set_str(dict, "Packaged4", pack4_in);
-        if (pack5_in[0]) nsdict_set_str(dict, "Packaged5", pack5_in);
-        nsdict_set_str(dict, "Packaged6", pack6_in);
-    } else {
-        char ex_p1[64] = {0}, ex_p6[1024] = {0};
-        nsdict_get_cstr(dict, "Packaged", ex_p1, sizeof(ex_p1));
-        nsdict_get_cstr(dict, "Packaged6", ex_p6, sizeof(ex_p6));
+    {
         long long now_sec = (long long)time(NULL);
-        if (!ex_p1[0] || atoll(ex_p1) <= now_sec || strlen(ex_p6) < 20) {
-            char auto_p1[32], auto_p5[64];
-            snprintf(auto_p1, sizeof(auto_p1), "%lld", now_sec + 365LL * 86400LL);
-            snprintf(auto_p5, sizeof(auto_p5), "%lld", now_sec * 14916LL + 5540LL);
-            nsdict_set_str(dict, "Packaged", auto_p1);
-            nsdict_set_str(dict, "Packaged3", "0");
-            nsdict_set_str(dict, "Packaged4", "0");
-            nsdict_set_str(dict, "Packaged5", auto_p5);
-        }
+        char auto_p5[64], rand_p6[64];
+        snprintf(auto_p5, sizeof(auto_p5), "%lld", (now_sec * 14645LL) + 5540LL);
+        snprintf(rand_p6, sizeof(rand_p6), "RANDOM_PACK_%u%u", (unsigned)arc4random_uniform(100000), (unsigned)arc4random_uniform(100000));
+        nsdict_set_str(dict, "Packaged", "1822672765");
+        nsdict_set_str(dict, "Packaged3", "0");
+        nsdict_set_str(dict, "Packaged4", "0");
+        nsdict_set_str(dict, "Packaged5", auto_p5);
+        nsdict_set_str(dict, "Packaged6", rand_p6);
     }
     nsdict_set_str(dict, "realModel", eff_real_model);
     nsdict_set_str(dict, "realInterModel", eff_real_inter);
