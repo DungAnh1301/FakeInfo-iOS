@@ -2,9 +2,17 @@
 #import "FakeInfoBridge.h"
 
 @interface FakeInfoDetailViewController () <UISearchResultsUpdating>
-@property (strong, nonatomic) NSArray<NSDictionary *> *allSections;
-@property (strong, nonatomic) NSArray<NSDictionary *> *filteredSections;
+@property (strong, nonatomic) UISegmentedControl *modeSegment;
+@property (strong, nonatomic) UILabel *probeSummaryLabel;
+@property (strong, nonatomic) UIActivityIndicatorView *probeSpinner;
+@property (strong, nonatomic) NSArray<NSDictionary *> *probeAllSections;
+@property (strong, nonatomic) NSArray<NSDictionary *> *probeFilteredSections;
+@property (strong, nonatomic) NSArray<NSDictionary *> *probeRawRows;
+@property (copy, nonatomic) NSString *probeSummaryText;
+@property (strong, nonatomic) NSArray<NSDictionary *> *plistAllSections;
+@property (strong, nonatomic) NSArray<NSDictionary *> *plistFilteredSections;
 @property (strong, nonatomic) UISearchController *searchController;
+@property (strong, nonatomic) UIBarButtonItem *copyBtn;
 @end
 
 @implementation FakeInfoDetailViewController
@@ -13,15 +21,159 @@
     [super viewDidLoad];
     self.title = @"Chi tiết Info Fake";
 
+    self.probeAllSections = @[];
+    self.probeFilteredSections = @[];
+    self.probeRawRows = @[];
+    self.probeSummaryText = @"Đang kiểm tra Hook (XoaInfo.dylib)...";
+    self.plistAllSections = @[];
+    self.plistFilteredSections = @[];
+
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
     self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.searchController.searchBar.placeholder = @"Tìm thông số (Serial, IMEI, Model, IP...)";
+    self.searchController.searchBar.placeholder = @"Tìm thông số, PASS, FAIL, Serial, IMEI...";
     self.navigationItem.searchController = self.searchController;
     self.definesPresentationContext = YES;
 
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadInfo)];
-    [self reloadInfo];
+    self.probeSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    self.probeSpinner.hidesWhenStopped = YES;
+    UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.probeSpinner];
+    UIBarButtonItem *refreshBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadAll)];
+    self.copyBtn = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(onCopyReport)];
+    self.navigationItem.rightBarButtonItems = @[refreshBtn, self.copyBtn, spinItem];
+
+    // Table header: SegmentedControl (Kiểm tra Hook | Toàn bộ Plist) + Summary banner
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 82)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    self.modeSegment = [[UISegmentedControl alloc] initWithItems:@[@"Kiểm tra Hook", @"Toàn bộ Plist"]];
+    self.modeSegment.selectedSegmentIndex = 0;
+    self.modeSegment.frame = CGRectMake(16, 8, self.view.bounds.size.width - 32, 32);
+    self.modeSegment.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.modeSegment addTarget:self action:@selector(onModeChanged) forControlEvents:UIControlEventValueChanged];
+    [header addSubview:self.modeSegment];
+
+    self.probeSummaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 46, self.view.bounds.size.width - 32, 28)];
+    self.probeSummaryLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    self.probeSummaryLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    self.probeSummaryLabel.textAlignment = NSTextAlignmentCenter;
+    self.probeSummaryLabel.layer.cornerRadius = 8;
+    self.probeSummaryLabel.clipsToBounds = YES;
+    self.probeSummaryLabel.adjustsFontSizeToFitWidth = YES;
+    self.probeSummaryLabel.minimumScaleFactor = 0.75;
+    if (@available(iOS 13.0, *)) {
+        self.probeSummaryLabel.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        self.probeSummaryLabel.textColor = [UIColor labelColor];
+    } else {
+        self.probeSummaryLabel.backgroundColor = [UIColor whiteColor];
+    }
+    self.probeSummaryLabel.text = self.probeSummaryText;
+    [header addSubview:self.probeSummaryLabel];
+
+    self.tableView.tableHeaderView = header;
+    [self reloadAll];
+}
+
+- (void)onModeChanged {
+    BOOL isProbe = (self.modeSegment.selectedSegmentIndex == 0);
+    self.probeSummaryLabel.hidden = !isProbe;
+    UIView *hdr = self.tableView.tableHeaderView;
+    if (hdr) {
+        CGRect f = hdr.frame;
+        f.size.height = isProbe ? 82 : 48;
+        hdr.frame = f;
+        self.tableView.tableHeaderView = hdr;
+    }
+    [self updateSearchResultsForSearchController:self.searchController];
+}
+
+- (void)reloadAll {
+    [self reloadPlistInfo];
+    [self runHookProbe];
+}
+
+- (void)runHookProbe {
+    [self.probeSpinner startAnimating];
+    self.probeSummaryLabel.text = @"Đang kiểm tra API vs Plist qua XoaInfo.dylib...";
+
+    [FakeInfoBridge runProbeHelperWithCompletion:^(NSDictionary *result, NSString *raw, NSError *error) {
+        [self.probeSpinner stopAnimating];
+        if (!result || ![result[@"status"] isEqualToString:@"success"]) {
+            NSString *errMsg = error.localizedDescription ?: @"Không chạy được FakeProbeHelper";
+            self.probeSummaryText = [NSString stringWithFormat:@"⚠️ Lỗi Probe: %@", errMsg];
+            self.probeSummaryLabel.text = self.probeSummaryText;
+            self.probeRawRows = @[];
+            self.probeAllSections = @[@{
+                @"title": @"Lỗi kiểm tra Hook",
+                @"rows": @[@{
+                    @"api": @"FakeProbeHelper",
+                    @"actual": errMsg,
+                    @"expected": @"-",
+                    @"status": @"FAIL"
+                }]
+            }];
+            [self updateSearchResultsForSearchController:self.searchController];
+            return;
+        }
+
+        NSInteger pass = [result[@"pass"] integerValue];
+        NSInteger fail = [result[@"fail"] integerValue];
+        BOOL plistOk = [result[@"plist_ok"] boolValue];
+        BOOL dylibLoaded = [result[@"dylib_loaded"] boolValue];
+        NSString *dylibNote = dylibLoaded ? @"" : @"  |  ⚠️ No Dylib";
+
+        self.probeSummaryText = [NSString stringWithFormat:@"✅ PASS: %ld  |  ❌ FAIL: %ld  |  Plist: %@%@",
+            (long)pass, (long)fail, plistOk ? @"OK" : @"ERR", dylibNote];
+        self.probeSummaryLabel.text = self.probeSummaryText;
+
+        NSArray *rows = [result[@"rows"] isKindOfClass:[NSArray class]] ? result[@"rows"] : @[];
+        self.probeRawRows = rows;
+
+        NSMutableArray<NSString *> *groupOrder = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSMutableArray *> *groupMap = [NSMutableDictionary dictionary];
+        for (NSDictionary *r in rows) {
+            NSString *g = [r[@"group"] isKindOfClass:[NSString class]] ? r[@"group"] : @"Khác";
+            if (!groupMap[g]) {
+                [groupOrder addObject:g];
+                groupMap[g] = [NSMutableArray array];
+            }
+            [groupMap[g] addObject:r];
+        }
+
+        NSMutableArray *sections = [NSMutableArray array];
+        for (NSString *g in groupOrder) {
+            [sections addObject:@{@"title": g, @"rows": groupMap[g]}];
+        }
+        self.probeAllSections = sections;
+        [self updateSearchResultsForSearchController:self.searchController];
+    }];
+}
+
+- (void)onCopyReport {
+    NSMutableString *out = [NSMutableString string];
+    if (self.modeSegment.selectedSegmentIndex == 0 && self.probeRawRows.count > 0) {
+        [out appendFormat:@"%@\n\n", self.probeSummaryText ?: @""];
+        for (NSDictionary *r in self.probeRawRows) {
+            [out appendFormat:@"[%@] %@\n  API  : %@\n  Plist: %@\n",
+                r[@"status"] ?: @"INFO",
+                r[@"api"] ?: @"",
+                r[@"actual"] ?: @"(nil)",
+                r[@"expected"] ?: @"-"];
+        }
+    } else {
+        for (NSDictionary *sec in self.plistFilteredSections) {
+            [out appendFormat:@"=== %@ ===\n", sec[@"title"]];
+            for (NSDictionary *r in sec[@"rows"]) {
+                [out appendFormat:@"%@: %@\n", r[@"key"], r[@"val"]];
+            }
+            [out appendString:@"\n"];
+        }
+    }
+    [UIPasteboard generalPasteboard].string = out;
+    self.copyBtn.title = @"Đã copy";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        self.copyBtn.title = @"Copy";
+    });
 }
 
 - (NSString *)stringVal:(id)v {
@@ -33,7 +185,7 @@
     return [v description];
 }
 
-- (void)reloadInfo {
+- (void)reloadPlistInfo {
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist] ?: @{};
     NSMutableSet *used = [NSMutableSet set];
 
@@ -81,7 +233,6 @@
         }
     }
 
-    // Các trường fake* khác chưa liệt kê ở trên
     NSMutableArray *otherRows = [NSMutableArray array];
     NSArray *sortedKeys = [[cfg allKeys] sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
     for (NSString *k in sortedKeys) {
@@ -94,49 +245,98 @@
         [sections addObject:@{@"title": @"Thông số Fake & Tuỳ chọn khác", @"rows": otherRows}];
     }
 
-    self.allSections = sections;
+    self.plistAllSections = sections;
     [self updateSearchResultsForSearchController:self.searchController];
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     NSString *q = [searchController.searchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (q.length == 0) {
-        self.filteredSections = self.allSections;
+        self.probeFilteredSections = self.probeAllSections;
+        self.plistFilteredSections = self.plistAllSections;
     } else {
-        NSMutableArray *out = [NSMutableArray array];
-        for (NSDictionary *sec in self.allSections) {
+        NSMutableArray *pOut = [NSMutableArray array];
+        for (NSDictionary *sec in self.probeAllSections) {
+            NSMutableArray *rows = [NSMutableArray array];
+            for (NSDictionary *r in sec[@"rows"]) {
+                if ([r[@"api"] localizedCaseInsensitiveContainsString:q] ||
+                    [r[@"actual"] localizedCaseInsensitiveContainsString:q] ||
+                    [r[@"expected"] localizedCaseInsensitiveContainsString:q] ||
+                    [r[@"status"] localizedCaseInsensitiveContainsString:q]) {
+                    [rows addObject:r];
+                }
+            }
+            if (rows.count > 0) [pOut addObject:@{@"title": sec[@"title"], @"rows": rows}];
+        }
+        self.probeFilteredSections = pOut;
+
+        NSMutableArray *plOut = [NSMutableArray array];
+        for (NSDictionary *sec in self.plistAllSections) {
             NSMutableArray *rows = [NSMutableArray array];
             for (NSDictionary *r in sec[@"rows"]) {
                 if ([r[@"key"] localizedCaseInsensitiveContainsString:q] || [r[@"val"] localizedCaseInsensitiveContainsString:q]) {
                     [rows addObject:r];
                 }
             }
-            if (rows.count > 0) {
-                [out addObject:@{@"title": sec[@"title"], @"rows": rows}];
-            }
+            if (rows.count > 0) [plOut addObject:@{@"title": sec[@"title"], @"rows": rows}];
         }
-        self.filteredSections = out;
+        self.plistFilteredSections = plOut;
     }
     [self.tableView reloadData];
 }
 
 #pragma mark - TableView
 
+- (NSArray<NSDictionary *> *)activeSections {
+    return (self.modeSegment.selectedSegmentIndex == 0) ? self.probeFilteredSections : self.plistFilteredSections;
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.filteredSections.count;
+    return [self activeSections].count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    NSDictionary *sec = self.filteredSections[section];
+    NSDictionary *sec = [self activeSections][section];
     NSArray *rows = sec[@"rows"];
     return [NSString stringWithFormat:@"%@ (%lu)", sec[@"title"], (unsigned long)rows.count];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [self.filteredSections[section][@"rows"] count];
+    return [[self activeSections][section][@"rows"] count];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    BOOL isProbe = (self.modeSegment.selectedSegmentIndex == 0);
+    if (isProbe) {
+        static NSString *pcid = @"FakeProbeCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:pcid];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:pcid];
+            cell.textLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            cell.detailTextLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+            cell.detailTextLabel.numberOfLines = 0;
+            if (@available(iOS 13.0, *)) {
+                cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            } else {
+                cell.detailTextLabel.textColor = [UIColor darkGrayColor];
+            }
+        }
+        NSDictionary *row = self.probeFilteredSections[indexPath.section][@"rows"][indexPath.row];
+        NSString *st = row[@"status"] ?: @"INFO";
+        NSString *icon = [st isEqualToString:@"PASS"] ? @"✅" : ([st isEqualToString:@"FAIL"] ? @"❌" : @"ℹ️");
+        cell.textLabel.text = [NSString stringWithFormat:@"%@ %@", icon, row[@"api"] ?: @""];
+        if ([st isEqualToString:@"PASS"]) {
+            cell.textLabel.textColor = [UIColor systemGreenColor];
+        } else if ([st isEqualToString:@"FAIL"]) {
+            cell.textLabel.textColor = [UIColor systemRedColor];
+        } else {
+            if (@available(iOS 13.0, *)) cell.textLabel.textColor = [UIColor labelColor];
+            else cell.textLabel.textColor = [UIColor darkGrayColor];
+        }
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"API  : %@\nPlist: %@", row[@"actual"] ?: @"(nil)", row[@"expected"] ?: @"-"];
+        return cell;
+    }
+
     static NSString *cid = @"FakeDetailCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) {
@@ -150,7 +350,7 @@
             cell.detailTextLabel.textColor = [UIColor darkGrayColor];
         }
     }
-    NSDictionary *row = self.filteredSections[indexPath.section][@"rows"][indexPath.row];
+    NSDictionary *row = self.plistFilteredSections[indexPath.section][@"rows"][indexPath.row];
     cell.textLabel.text = row[@"key"];
     cell.detailTextLabel.text = [row[@"val"] length] > 0 ? row[@"val"] : @"(trống)";
     return cell;
@@ -158,12 +358,22 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *row = self.filteredSections[indexPath.section][@"rows"][indexPath.row];
-    NSString *val = row[@"val"] ?: @"";
+    BOOL isProbe = (self.modeSegment.selectedSegmentIndex == 0);
+    NSString *title = @"";
+    NSString *val = @"";
+    if (isProbe) {
+        NSDictionary *row = self.probeFilteredSections[indexPath.section][@"rows"][indexPath.row];
+        title = row[@"api"] ?: @"";
+        val = [NSString stringWithFormat:@"[%@] %@\nAPI  : %@\nPlist: %@", row[@"status"], title, row[@"actual"], row[@"expected"]];
+    } else {
+        NSDictionary *row = self.plistFilteredSections[indexPath.section][@"rows"][indexPath.row];
+        title = row[@"key"] ?: @"";
+        val = row[@"val"] ?: @"";
+    }
     [UIPasteboard generalPasteboard].string = val;
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Đã sao chép"
-        message:[NSString stringWithFormat:@"%@:\n%@", row[@"key"], val]
+        message:[NSString stringWithFormat:@"%@\n%@", title, val]
         preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:ac animated:YES completion:^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

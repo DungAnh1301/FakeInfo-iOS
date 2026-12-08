@@ -50,6 +50,17 @@ jobs:
             -o build/Payload/FakeInfo.app/FakeInfoCore
           codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeInfoCore
 
+      - name: Compile FakeProbeHelper (Hook Verification Helper)
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -Wl,-rpath,@executable_path/Frameworks -Wl,-rpath,@executable_path \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            -framework CoreTelephony -framework AdSupport -framework SystemConfiguration \
+            core_engine/FakeProbeHelper.m \
+            -o build/Payload/FakeInfo.app/FakeProbeHelper
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeProbeHelper
+
       - name: Bundle resources & set isolated Test BundleID
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
@@ -59,11 +70,14 @@ jobs:
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfo.app/XoaInfo.dylib
           brew install ldid && ldid -S build/Payload/FakeInfo.app/XoaInfo.dylib
+          mkdir -p build/Payload/FakeInfo.app/Frameworks
+          unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfo.app/Frameworks/
+          ldid -S build/Payload/FakeInfo.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
           cp -R resources/bin build/Payload/FakeInfo.app/
           mkdir -p build/Payload/FakeInfo.app/bins
           cp -R resources/bin build/Payload/FakeInfo.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
-          chmod 0755 build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/bins/bin/*
+          chmod 0755 build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/FakeProbeHelper build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/* build/Payload/FakeInfo.app/bins/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo_Test.ipa Payload
 
