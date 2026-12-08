@@ -3,6 +3,7 @@
 #import "FakeInfoDetailViewController.h"
 #import "AppListViewController.h"
 #import "RRSListViewController.h"
+#import "RRSFolderStore.h"
 #import "FakeSettingsViewController.h"
 #include <sys/utsname.h>
 #include <ifaddrs.h>
@@ -914,30 +915,42 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
 - (void)onSaveRRSAndReset {
     NSString *lastNote = [[NSUserDefaults standardUserDefaults] stringForKey:@"FakeInfo_LastRRSNote"] ?: @"";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lưu RRS + Reset Data" message:@"Nhập tên ghi chú cho bản RRS này:" preferredStyle:UIAlertControllerStyleAlert];
+    NSDictionary *fStore = RRSFolderStoreLoad();
+    NSArray<NSString *> *folders = [fStore[@"folders"] isKindOfClass:[NSArray class]] ? fStore[@"folders"] : @[];
+    NSString *lastFolder = [fStore[@"last_save_folder"] isKindOfClass:[NSString class]] ? fStore[@"last_save_folder"] : @"";
+    if (lastFolder.length > 0 && ![folders containsObject:lastFolder]) lastFolder = @"";
+
+    NSString *msg = (folders.count > 0)
+        ? @"Nhập tên ghi chú rồi bấm chọn thư mục muốn lưu vào:"
+        : @"Nhập tên ghi chú cho bản RRS này:";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lưu RRS + Reset Data" message:msg preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"Ví dụ: US-132";
+        tf.placeholder = @"Ví dụ: BKT-1-acc";
         tf.text = lastNote;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu & Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+
+    void (^executeSave)(NSString *) = ^(NSString *targetCategory) {
         NSString *note = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (note.length == 0) note = @"FakeInfo-RRS";
         [[NSUserDefaults standardUserDefaults] setObject:note forKey:@"FakeInfo_LastRRSNote"];
         [[NSUserDefaults standardUserDefaults] synchronize];
         NSString *cmd = [NSString stringWithFormat:@"save_rrs_reset:%@", note];
         [self setBusy:YES];
-        [self appendLog:[NSString stringWithFormat:@"[LƯU RRS + RESET] Note=%@...", note]];
+        [self appendLog:[NSString stringWithFormat:@"[LƯU RRS + RESET] Note=%@%@...", note, targetCategory.length ? [NSString stringWithFormat:@" -> 📁 %@", targetCategory] : @""]];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             [self setBusy:NO];
             self.lastHealthAlertSig = nil;
             [self refreshDashboard];
             if (result && [result[@"status"] isEqualToString:@"success"]) {
-                self.selectedRRSFolder = result[@"saved_folder"];
+                NSString *savedId = [result[@"saved_folder"] isKindOfClass:[NSString class]] ? result[@"saved_folder"] : @"";
+                if (savedId.length > 0) {
+                    RRSFolderStoreAssignFolderOnSave(savedId, targetCategory);
+                }
+                self.selectedRRSFolder = savedId;
                 self.selectedRRSNote = note;
                 [self refreshDashboard];
-                [self appendLog:[NSString stringWithFormat:@"[OK] Folder=%@ Files=%@", result[@"saved_folder"] ?: @"", result[@"total_files"] ?: @0]];
+                [self appendLog:[NSString stringWithFormat:@"[OK] Folder=%@%@ Files=%@", savedId, targetCategory.length ? [NSString stringWithFormat:@" [📁 %@]", targetCategory] : @"", result[@"total_files"] ?: @0]];
                 [self checkAndAlertFakeHealth:YES];
             } else {
                 NSString *errMsg = result[@"message"] ?: (error.localizedDescription ?: (raw ?: @"Lỗi không xác định"));
@@ -950,7 +963,30 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
                 [self presentViewController:errAc animated:YES completion:nil];
             }
         }];
-    }]];
+    };
+
+    if (folders.count == 0) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Lưu & Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            executeSave(@"");
+        }]];
+    } else {
+        if (lastFolder.length > 0) {
+            [ac addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"💾 Lưu vào: 📁 %@", lastFolder] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                executeSave(lastFolder);
+            }]];
+        }
+        for (NSString *f in folders) {
+            if ([f isEqualToString:lastFolder]) continue;
+            [ac addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"📁 Lưu vào: %@", f] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                executeSave(f);
+            }]];
+        }
+        [ac addAction:[UIAlertAction actionWithTitle:@"📄 Lưu (Chưa phân loại)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            executeSave(@"");
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    }
     [self presentViewController:ac animated:YES completion:nil];
 }
 
