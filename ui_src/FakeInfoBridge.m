@@ -160,14 +160,55 @@ extern char **environ;
 
 + (void)runProbeHelperWithCompletion:(void (^)(NSDictionary * _Nullable, NSString * _Nullable, NSError * _Nullable))completion {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
         NSString *bundleDir = [[NSBundle mainBundle] bundlePath];
-        NSString *binPath = [bundleDir stringByAppendingPathComponent:@"FakeProbeHelper"];
-        if (![[NSFileManager defaultManager] isExecutableFileAtPath:binPath]) {
+        NSString *binPath = [bundleDir stringByAppendingPathComponent:@"ProbeHelper.app/FakeProbeHelper"];
+        if (![fm isExecutableFileAtPath:binPath]) {
+            binPath = [bundleDir stringByAppendingPathComponent:@"FakeProbeHelper"];
+        }
+        if (![fm isExecutableFileAtPath:binPath]) {
             NSError *err = [NSError errorWithDomain:@"FakeInfo" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Không tìm thấy FakeProbeHelper trong bundle"}];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (completion) completion(nil, nil, err);
             });
             return;
+        }
+
+        // Prepare isolated HOME sandbox with the 4 XoainfoConfig files so XoaInfo.dylib activates hooks
+        NSString *probeHome = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fakeprobe_home"];
+        NSString *cfgDir = [probeHome stringByAppendingPathComponent:@"Documents/XoainfoConfig"];
+        NSString *prefDir = [probeHome stringByAppendingPathComponent:@"Library/Preferences"];
+        [fm createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm createDirectoryAtPath:prefDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSDictionary *masterCfg = [self readMasterConfigPlist];
+        if ([masterCfg isKindOfClass:[NSDictionary class]] && masterCfg.count > 0) {
+            NSMutableDictionary *tmpCfg = [masterCfg mutableCopy];
+            NSMutableArray *rList = [tmpCfg[@"ListAppReset"] isKindOfClass:[NSArray class]]
+                ? [tmpCfg[@"ListAppReset"] mutableCopy] : [NSMutableArray array];
+            if (![rList containsObject:@"com.local.fakeprobehelper"]) {
+                [rList addObject:@"com.local.fakeprobehelper"];
+            }
+            tmpCfg[@"ListAppReset"] = rList;
+            NSData *binPlist = [NSPropertyListSerialization dataWithPropertyList:tmpCfg format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+            if (binPlist) {
+                [binPlist writeToFile:[cfgDir stringByAppendingPathComponent:@"com.ienthach.XoaInfoConfig.plist"] atomically:YES];
+                [binPlist writeToFile:[prefDir stringByAppendingPathComponent:@"com.ienthach.XoaInfoConfig.plist"] atomically:YES];
+            }
+        }
+        NSString *tplDir = [bundleDir stringByAppendingPathComponent:@"XoainfoConfig"];
+        for (NSString *fn in @[@"paths-deny", @"AppsCrash.plist", @"RemoteClasses.plist"]) {
+            NSString *src = [tplDir stringByAppendingPathComponent:fn];
+            if ([fm fileExistsAtPath:src]) {
+                NSString *dst = [cfgDir stringByAppendingPathComponent:fn];
+                [fm removeItemAtPath:dst error:nil];
+                [fm copyItemAtPath:src toPath:dst error:nil];
+                if ([fn isEqualToString:@"AppsCrash.plist"]) {
+                    NSString *pDst = [prefDir stringByAppendingPathComponent:fn];
+                    [fm removeItemAtPath:pDst error:nil];
+                    [fm copyItemAtPath:src toPath:pDst error:nil];
+                }
+            }
         }
 
         int pipefd[2];
@@ -177,6 +218,24 @@ extern char **environ;
                 if (completion) completion(nil, nil, err);
             });
             return;
+        }
+
+        // Build envp with isolated HOME + CFFIXED_USER_HOME
+        NSMutableArray<NSString *> *envList = [NSMutableArray array];
+        if (environ) {
+            for (char **e = environ; *e != NULL; e++) {
+                NSString *s = [NSString stringWithUTF8String:*e];
+                if (!s) continue;
+                if ([s hasPrefix:@"HOME="] || [s hasPrefix:@"CFFIXED_USER_HOME="]) continue;
+                [envList addObject:s];
+            }
+        }
+        [envList addObject:[NSString stringWithFormat:@"HOME=%@", probeHome]];
+        [envList addObject:[NSString stringWithFormat:@"CFFIXED_USER_HOME=%@", probeHome]];
+
+        char **envp = (char **)calloc(envList.count + 1, sizeof(char *));
+        for (NSUInteger i = 0; i < envList.count; i++) {
+            envp[i] = strdup([envList[i] UTF8String]);
         }
 
         posix_spawn_file_actions_t actions;
@@ -190,9 +249,12 @@ extern char **environ;
         char *const argv[] = {(char *)cBin, NULL};
 
         pid_t pid = -1;
-        int rc = posix_spawn(&pid, cBin, &actions, NULL, argv, environ);
+        int rc = posix_spawn(&pid, cBin, &actions, NULL, argv, envp);
         posix_spawn_file_actions_destroy(&actions);
         close(pipefd[1]);
+
+        for (NSUInteger i = 0; i < envList.count; i++) free(envp[i]);
+        free(envp);
 
         NSMutableData *outData = [NSMutableData data];
         if (rc == 0 && pid > 0) {

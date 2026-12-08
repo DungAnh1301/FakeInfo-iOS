@@ -140,19 +140,34 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        // 1. Preload CydiaSubstrate + XoaInfo.dylib so hooks activate inside this isolated helper process
-        NSString *subPath = [exeDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:subPath]) {
-            dlopen([subPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+        // 1. Preload CydiaSubstrate + XoaInfo.dylib (check both exeDir and parent FakeInfo.app)
+        NSString *parentDir = [exeDir stringByDeletingLastPathComponent];
+        NSArray *subCandidates = @[
+            [exeDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"],
+            [parentDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"]
+        ];
+        for (NSString *subPath in subCandidates) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:subPath]) {
+                dlopen([subPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+                break;
+            }
         }
 
-        NSString *dylibPath = [exeDir stringByAppendingPathComponent:@"XoaInfo.dylib"];
-        if (![[NSFileManager defaultManager] fileExistsAtPath:dylibPath]) {
-            dylibPath = [exeDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"];
+        NSArray *dylibCandidates = @[
+            [exeDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
+            [parentDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
+            [parentDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"]
+        ];
+        NSString *dylibPath = nil;
+        for (NSString *cand in dylibCandidates) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:cand]) {
+                dylibPath = cand;
+                break;
+            }
         }
         BOOL dylibLoaded = NO;
         NSString *dylibErr = @"";
-        if ([[NSFileManager defaultManager] fileExistsAtPath:dylibPath]) {
+        if (dylibPath) {
             void *h = dlopen([dylibPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
             if (h) {
                 dylibLoaded = YES;
@@ -164,8 +179,12 @@ int main(int argc, char *argv[]) {
             dylibErr = @"XoaInfo.dylib not found";
         }
 
-        // 2. Load expected Plist
-        NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"];
+        // 2. Load expected Plist (prefer sandbox HOME copy if present, else master)
+        NSString *homePlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist"];
+        NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:homePlist];
+        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
+            cfg = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"];
+        }
         if (![cfg isKindOfClass:[NSDictionary class]]) cfg = @{};
 
         NSString *(^E)(NSString *) = ^NSString *(NSString *k) {
@@ -181,13 +200,15 @@ int main(int argc, char *argv[]) {
         NSString *gKernel = @"Kernel & CPU (uname / sysctl)";
         struct utsname u = {0};
         uname(&u);
+        NSString *expDarwinRel = E(@"fakeDarwin");
+        if ([expDarwinRel hasPrefix:@"Darwin/"]) expDarwinRel = [expDarwinRel substringFromIndex:7];
         addRow(rows, gKernel, @"uname.machine", [NSString stringWithUTF8String:u.machine], E(@"fakeModel"), @"exact");
-        addRow(rows, gKernel, @"uname.release", [NSString stringWithUTF8String:u.release], E(@"fakeDarwin"), @"contains");
+        addRow(rows, gKernel, @"uname.release", [NSString stringWithUTF8String:u.release], expDarwinRel, @"contains");
         addRow(rows, gKernel, @"uname.version", [NSString stringWithUTF8String:u.version], E(@"fakeDarwinStr"), @"contains");
         addRow(rows, gKernel, @"sysctl hw.machine", sysctlString("hw.machine"), E(@"fakeModel"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.model", sysctlString("hw.model"), E(@"fakeInterModel"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.osversion", sysctlString("kern.osversion"), E(@"fakeVersionCode"), @"exact");
-        addRow(rows, gKernel, @"sysctl kern.osrelease", sysctlString("kern.osrelease"), E(@"fakeDarwin"), @"contains");
+        addRow(rows, gKernel, @"sysctl kern.osrelease", sysctlString("kern.osrelease"), expDarwinRel, @"contains");
         addRow(rows, gKernel, @"sysctl kern.version", sysctlString("kern.version"), E(@"fakeDarwinStr"), @"contains");
         addRow(rows, gKernel, @"sysctl hw.ncpu", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.ncpu")], E(@"fakeCPUCores"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.cputype", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.cputype")], E(@"fakeCPUType"), @"exact");

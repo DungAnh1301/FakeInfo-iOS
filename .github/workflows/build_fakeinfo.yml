@@ -51,14 +51,16 @@ jobs:
 
       - name: Compile FakeProbeHelper (Hook Verification Helper)
         run: |
+          mkdir -p build/Payload/FakeInfo.app/ProbeHelper.app
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
             -fobjc-arc -O2 \
-            -Wl,-rpath,@executable_path/Frameworks -Wl,-rpath,@executable_path \
+            -Wl,-rpath,@executable_path/../Frameworks -Wl,-rpath,@executable_path/.. \
             -framework UIKit -framework Foundation -framework CoreGraphics \
             -framework CoreTelephony -framework AdSupport -framework SystemConfiguration \
             core_engine/FakeProbeHelper.m \
-            -o build/Payload/FakeInfo.app/FakeProbeHelper
-          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/FakeProbeHelper
+            -o build/Payload/FakeInfo.app/ProbeHelper.app/FakeProbeHelper
+          cp core_engine/ProbeHelperInfo.plist build/Payload/FakeInfo.app/ProbeHelper.app/Info.plist
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfo.app/ProbeHelper.app/FakeProbeHelper
 
       - name: Bundle resources & package FakeInfo.tipa
         run: |
@@ -69,7 +71,7 @@ jobs:
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfo.app/Frameworks/
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
-          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/FakeProbeHelper build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
+          chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo.tipa Payload
 
