@@ -154,6 +154,7 @@ int main(int argc, char *argv[]) {
         }
 
         NSArray *dylibCandidates = @[
+            [exeDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"],
             [exeDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
             [parentDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
             [parentDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"]

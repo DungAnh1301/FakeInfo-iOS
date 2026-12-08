@@ -120,7 +120,8 @@
         NSInteger fail = [result[@"fail"] integerValue];
         BOOL plistOk = [result[@"plist_ok"] boolValue];
         BOOL dylibLoaded = [result[@"dylib_loaded"] boolValue];
-        NSString *dylibNote = dylibLoaded ? @"" : @"  |  ⚠️ No Dylib";
+        NSString *dylibErr = [result[@"dylib_error"] isKindOfClass:[NSString class]] ? result[@"dylib_error"] : @"";
+        NSString *dylibNote = dylibLoaded ? @"" : [NSString stringWithFormat:@"  |  ⚠️ No Dylib%@", dylibErr.length ? [NSString stringWithFormat:@" (%@)", dylibErr] : @""];
 
         self.probeSummaryText = [NSString stringWithFormat:@"✅ PASS: %ld  |  ❌ FAIL: %ld  |  Plist: %@%@",
             (long)pass, (long)fail, plistOk ? @"OK" : @"ERR", dylibNote];

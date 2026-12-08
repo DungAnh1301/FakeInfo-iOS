@@ -67,8 +67,10 @@ jobs:
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfo.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfo.app/
           cp resources/XoaInfo.dylib build/Payload/FakeInfo.app/
-          mkdir -p build/Payload/FakeInfo.app/Frameworks
+          mkdir -p build/Payload/FakeInfo.app/Frameworks build/Payload/FakeInfo.app/ProbeHelper.app/Frameworks
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfo.app/Frameworks/
+          cp -R build/Payload/FakeInfo.app/Frameworks/CydiaSubstrate.framework build/Payload/FakeInfo.app/ProbeHelper.app/Frameworks/
+          cp build/Payload/FakeInfo.app/XoaInfo.dylib build/Payload/FakeInfo.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
           cp -R resources/bin build/Payload/FakeInfo.app/
           cp -R resources/XoainfoConfig build/Payload/FakeInfo.app/
           chmod +x build/Payload/FakeInfo.app/FakeInfo build/Payload/FakeInfo.app/FakeInfoCore build/Payload/FakeInfo.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfo.app/DelInfoKC build/Payload/FakeInfo.app/bin/*
