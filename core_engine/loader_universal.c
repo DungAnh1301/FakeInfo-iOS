@@ -860,8 +860,11 @@ static void wipe_system_traces_root(const char *apps_csv) {
     }
     rrs_rotate_lsd_identifiers(apps_csv);
     kill_process_by_name("lsd");
+    kill_process_by_name("pasted");
+    usleep(30000);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Pasteboard", NULL, NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.UIKit.pboard", NULL, NULL);
+    kill_process_by_name("pasted");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Safari.SafeBrowsing", NULL, NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.itunesstored/fsCachedData", NULL, NULL);
     unlink("/private/var/mobile/Library/Preferences/keychain.plist");
