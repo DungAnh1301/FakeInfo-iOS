@@ -160,6 +160,8 @@
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
+    self.tableView.rowHeight = 38.0;
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 12, 0, 12);
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.tableView];
 
@@ -206,11 +208,11 @@
         [bottomBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [bottomBar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
-        [bStack.topAnchor constraintEqualToAnchor:bottomBar.topAnchor constant:10],
-        [bStack.leadingAnchor constraintEqualToAnchor:bottomBar.leadingAnchor constant:14],
-        [bStack.trailingAnchor constraintEqualToAnchor:bottomBar.trailingAnchor constant:-14],
-        [bStack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
-        [bStack.heightAnchor constraintEqualToConstant:48]
+        [bStack.topAnchor constraintEqualToAnchor:bottomBar.topAnchor constant:6],
+        [bStack.leadingAnchor constraintEqualToAnchor:bottomBar.leadingAnchor constant:12],
+        [bStack.trailingAnchor constraintEqualToAnchor:bottomBar.trailingAnchor constant:-12],
+        [bStack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-6],
+        [bStack.heightAnchor constraintEqualToConstant:38]
     ]];
 
     [self reloadRRS];
@@ -486,10 +488,10 @@
     BOOL isActive = (self.activeRRSFolder.length > 0 && [self.activeRRSFolder isEqualToString:it.folderName]);
 
     UIButton *chk = [UIButton buttonWithType:UIButtonTypeSystem];
-    chk.frame = CGRectMake(0, 0, 34, 34);
+    chk.frame = CGRectMake(0, 0, 28, 28);
     chk.tag = indexPath.row;
     [chk setTitle:(isSel ? @"☑️" : @"⬜️") forState:UIControlStateNormal];
-    chk.titleLabel.font = [UIFont systemFontOfSize:22];
+    chk.titleLabel.font = [UIFont systemFontOfSize:18];
     [chk addTarget:self action:@selector(onToggleSelect:) forControlEvents:UIControlEventTouchUpInside];
 
     cell.accessoryView = chk;
@@ -503,20 +505,24 @@
                 rsFmt = [[NSDateFormatter alloc] init];
                 rsFmt.dateFormat = @"dd/MM HH:mm";
             }
-            rsLabel = [NSString stringWithFormat:@" · ♻️ %@", [rsFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]]];
+            rsLabel = [NSString stringWithFormat:@" · ♻️%@", [rsFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]]];
         } else {
-            rsLabel = [NSString stringWithFormat:@" · ♻️ %@", rawRS];
+            rsLabel = [NSString stringWithFormat:@" · ♻️%@", rawRS];
         }
     }
+    cell.textLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     cell.textLabel.adjustsFontSizeToFitWidth = YES;
     cell.textLabel.minimumScaleFactor = 0.72;
     cell.textLabel.text = isActive
         ? [NSString stringWithFormat:@"🟢 %@%@", it.noteName, rsLabel.length ? rsLabel : @" (Đang chạy)"]
         : [NSString stringWithFormat:@"%@%@", it.noteName, rsLabel];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:10.5];
     if (@available(iOS 13.0, *)) {
         cell.textLabel.textColor = isActive ? [UIColor systemGreenColor] : [UIColor labelColor];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%.1f MB | %@ | %@", (double)it.totalBytes / (1024.0 * 1024.0), it.ipLine ?: @"", it.folderName];
+    NSString *ipShort = [it.ipLine stringByReplacingOccurrencesOfString:@"ip reset: " withString:@""];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%.1f MB · %@", (double)it.totalBytes / (1024.0 * 1024.0), ipShort.length ? ipShort : it.folderName];
     return cell;
 }
 
