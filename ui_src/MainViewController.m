@@ -15,15 +15,22 @@ static NSString *const kCloudKeySheetURL   = @"https://script.google.com/macros/
 static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
 @interface MainViewController ()
+@property (strong, nonatomic) UIView *vpnDot;
 @property (strong, nonatomic) UILabel *ipLabel;
 @property (strong, nonatomic) UIButton *btnCheckIP;
-@property (strong, nonatomic) UILabel *deviceInfoLabel;
+@property (strong, nonatomic) UILabel *hookBadgeLabel;
 @property (strong, nonatomic) UILabel *rrsStatusLabel;
+@property (strong, nonatomic) UILabel *infoModelLabel;
+@property (strong, nonatomic) UILabel *infoCarrierLabel;
+@property (strong, nonatomic) UILabel *infoSerialLabel;
+@property (strong, nonatomic) UILabel *infoImeiLabel;
 @property (strong, nonatomic) UIButton *btnMoreInfo;
 @property (strong, nonatomic) UIButton *btnAppReset;
 @property (strong, nonatomic) UIButton *btnAppRRS;
 @property (strong, nonatomic) UIButton *btnVaultRRS;
-@property (strong, nonatomic) UIButton *btnSetting;
+@property (strong, nonatomic) UILabel *vaultCountLabel;
+@property (strong, nonatomic) UIBarButtonItem *settingBarBtn;
+@property (strong, nonatomic) UIButton *btnCopyLog;
 @property (strong, nonatomic) UITextView *logView;
 @property (strong, nonatomic) UIActivityIndicatorView *spinner;
 @property (strong, nonatomic) NSArray<UIButton *> *allButtons;
@@ -40,6 +47,42 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"FakeInfo";
+
+    // Custom Nav Bar TitleView: Logo FakeInfo (AppIcon) + "FakeInfo"
+    UIImage *logoImg = [UIImage imageNamed:@"AppIcon60x60"];
+    if (!logoImg) {
+        NSString *p3 = [[NSBundle mainBundle] pathForResource:@"AppIcon60x60@3x" ofType:@"png"];
+        NSString *p2 = [[NSBundle mainBundle] pathForResource:@"AppIcon60x60@2x" ofType:@"png"];
+        if (p3) logoImg = [UIImage imageWithContentsOfFile:p3];
+        else if (p2) logoImg = [UIImage imageWithContentsOfFile:p2];
+    }
+    if (!logoImg) {
+        if (@available(iOS 13.0, *)) {
+            logoImg = [UIImage systemImageNamed:@"shield.lefthalf.filled"];
+        }
+    }
+    UIImageView *logoView = [[UIImageView alloc] initWithImage:logoImg];
+    logoView.contentMode = UIViewContentModeScaleAspectFill;
+    logoView.layer.cornerRadius = 6;
+    logoView.clipsToBounds = YES;
+    logoView.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [logoView.widthAnchor constraintEqualToConstant:24],
+        [logoView.heightAnchor constraintEqualToConstant:24]
+    ]];
+
+    UILabel *brandLabel = [[UILabel alloc] init];
+    brandLabel.text = @"FakeInfo";
+    brandLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBold];
+    if (@available(iOS 13.0, *)) {
+        brandLabel.textColor = [UIColor labelColor];
+    }
+
+    UIStackView *titleStack = [[UIStackView alloc] initWithArrangedSubviews:@[logoView, brandLabel]];
+    titleStack.axis = UILayoutConstraintAxisHorizontal;
+    titleStack.alignment = UIStackViewAlignmentCenter;
+    titleStack.spacing = 6;
+    self.navigationItem.titleView = titleStack;
     if (@available(iOS 13.0, *)) {
         self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     } else {
@@ -49,7 +92,14 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.spinner];
-    self.navigationItem.rightBarButtonItem = spinItem;
+
+    if (@available(iOS 13.0, *)) {
+        UIImage *gearImg = [UIImage systemImageNamed:@"gearshape"];
+        self.settingBarBtn = [[UIBarButtonItem alloc] initWithImage:gearImg style:UIBarButtonItemStylePlain target:self action:@selector(onOpenSettings)];
+    } else {
+        self.settingBarBtn = [[UIBarButtonItem alloc] initWithTitle:@"Cài đặt" style:UIBarButtonItemStylePlain target:self action:@selector(onOpenSettings)];
+    }
+    self.navigationItem.rightBarButtonItems = @[self.settingBarBtn, spinItem];
 
     struct utsname sysInfo;
     uname(&sysInfo);
@@ -69,29 +119,24 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     } else {
         leftInfo.textColor = [UIColor darkGrayColor];
     }
-    leftInfo.text = [NSString stringWithFormat:@"TrollStore · %@ (%@)", realSale, [[UIDevice currentDevice] systemVersion]];
+    leftInfo.text = [NSString stringWithFormat:@"%@ · %@", realSale, [[UIDevice currentDevice] systemVersion]];
     [leftInfo sizeToFit];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:leftInfo];
 
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
-    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:scroll];
+    // Full-screen Auto Layout: compact top controls + auto-expanding log console
+    UIStackView *topStack = [[UIStackView alloc] init];
+    topStack.axis = UILayoutConstraintAxisVertical;
+    topStack.spacing = 7;
+    topStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:topStack];
 
-    UIStackView *stack = [[UIStackView alloc] init];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 10;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [scroll addSubview:stack];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:10],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:14],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-14],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20]
-    ]];
-
-    // 1. Thanh IP VPN nhanh + nút Check IP
+    // 1. Thanh IP VPN gọn + nút Check IP
     UIView *ipCard = [self makeCard];
+    self.vpnDot = [[UIView alloc] init];
+    self.vpnDot.layer.cornerRadius = 4;
+    self.vpnDot.backgroundColor = [UIColor systemGrayColor];
+    self.vpnDot.translatesAutoresizingMaskIntoConstraints = NO;
+
     self.ipLabel = [[UILabel alloc] init];
     self.ipLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
     self.ipLabel.numberOfLines = 2;
@@ -99,136 +144,256 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     self.ipLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.btnCheckIP = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.btnCheckIP setTitle:@"🌐 Check IP" forState:UIControlStateNormal];
-    self.btnCheckIP.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    [self.btnCheckIP setTitle:@"Check IP" forState:UIControlStateNormal];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold];
+        [self.btnCheckIP setImage:[UIImage systemImageNamed:@"globe" withConfiguration:cfg] forState:UIControlStateNormal];
+        self.btnCheckIP.imageEdgeInsets = UIEdgeInsetsMake(0, -3, 0, 3);
+    }
+    self.btnCheckIP.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
     self.btnCheckIP.translatesAutoresizingMaskIntoConstraints = NO;
     [self.btnCheckIP setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.btnCheckIP setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.btnCheckIP addTarget:self action:@selector(onCheckIP) forControlEvents:UIControlEventTouchUpInside];
 
+    [ipCard addSubview:self.vpnDot];
     [ipCard addSubview:self.ipLabel];
     [ipCard addSubview:self.btnCheckIP];
     [NSLayoutConstraint activateConstraints:@[
-        [self.ipLabel.topAnchor constraintEqualToAnchor:ipCard.topAnchor constant:9],
-        [self.ipLabel.bottomAnchor constraintEqualToAnchor:ipCard.bottomAnchor constant:-9],
-        [self.ipLabel.leadingAnchor constraintEqualToAnchor:ipCard.leadingAnchor constant:12],
+        [self.vpnDot.leadingAnchor constraintEqualToAnchor:ipCard.leadingAnchor constant:10],
+        [self.vpnDot.centerYAnchor constraintEqualToAnchor:ipCard.centerYAnchor],
+        [self.vpnDot.widthAnchor constraintEqualToConstant:8],
+        [self.vpnDot.heightAnchor constraintEqualToConstant:8],
+
+        [self.ipLabel.topAnchor constraintEqualToAnchor:ipCard.topAnchor constant:7],
+        [self.ipLabel.bottomAnchor constraintEqualToAnchor:ipCard.bottomAnchor constant:-7],
+        [self.ipLabel.leadingAnchor constraintEqualToAnchor:self.vpnDot.trailingAnchor constant:7],
+
         [self.btnCheckIP.leadingAnchor constraintEqualToAnchor:self.ipLabel.trailingAnchor constant:8],
-        [self.btnCheckIP.trailingAnchor constraintEqualToAnchor:ipCard.trailingAnchor constant:-12],
+        [self.btnCheckIP.trailingAnchor constraintEqualToAnchor:ipCard.trailingAnchor constant:-10],
         [self.btnCheckIP.centerYAnchor constraintEqualToAnchor:ipCard.centerYAnchor]
     ]];
-    [stack addArrangedSubview:ipCard];
+    [topStack addArrangedSubview:ipCard];
 
-    // 2. Card Thông số thiết bị Fake + nút "Xem thêm ›"
+    // 2. Card Thông tin Fake gọn dạng 2 cột + Hook Pill + nút "Chi tiết ›"
     UIView *devCard = [self makeCard];
 
-    UILabel *cardTitle = [[UILabel alloc] init];
-    cardTitle.text = @"Thông tin Fake";
-    cardTitle.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightBold];
-    cardTitle.translatesAutoresizingMaskIntoConstraints = NO;
-
-    self.btnMoreInfo = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.btnMoreInfo setTitle:@"Xem thêm ›" forState:UIControlStateNormal];
-    self.btnMoreInfo.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    self.btnMoreInfo.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.btnMoreInfo addTarget:self action:@selector(onOpenFullFakeInfo) forControlEvents:UIControlEventTouchUpInside];
+    self.hookBadgeLabel = [[UILabel alloc] init];
+    self.hookBadgeLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
+    self.hookBadgeLabel.textAlignment = NSTextAlignmentCenter;
+    self.hookBadgeLabel.layer.cornerRadius = 5;
+    self.hookBadgeLabel.clipsToBounds = YES;
+    self.hookBadgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.hookBadgeLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.hookBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
     self.rrsStatusLabel = [[UILabel alloc] init];
     self.rrsStatusLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-    self.rrsStatusLabel.numberOfLines = 2;
+    self.rrsStatusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     self.rrsStatusLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
-    self.deviceInfoLabel = [[UILabel alloc] init];
-    self.deviceInfoLabel.numberOfLines = 0;
-    self.deviceInfoLabel.font = [UIFont monospacedSystemFontOfSize:11.8 weight:UIFontWeightRegular];
-    self.deviceInfoLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.btnMoreInfo = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.btnMoreInfo setTitle:@"Chi tiết ›" forState:UIControlStateNormal];
+    self.btnMoreInfo.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    self.btnMoreInfo.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.btnMoreInfo setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.btnMoreInfo setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.btnMoreInfo addTarget:self action:@selector(onOpenFullFakeInfo) forControlEvents:UIControlEventTouchUpInside];
 
-    [devCard addSubview:cardTitle];
-    [devCard addSubview:self.btnMoreInfo];
+    UIView *divider = [[UIView alloc] init];
+    if (@available(iOS 13.0, *)) {
+        divider.backgroundColor = [UIColor separatorColor];
+    } else {
+        divider.backgroundColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    }
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.infoModelLabel = [self makeInfoGridLabel];
+    self.infoCarrierLabel = [self makeInfoGridLabel];
+    self.infoSerialLabel = [self makeInfoGridLabel];
+    self.infoImeiLabel = [self makeInfoGridLabel];
+
+    UIStackView *infoRow1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.infoModelLabel, self.infoCarrierLabel]];
+    infoRow1.axis = UILayoutConstraintAxisHorizontal;
+    infoRow1.distribution = UIStackViewDistributionFillEqually;
+    infoRow1.spacing = 8;
+
+    UIStackView *infoRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[self.infoSerialLabel, self.infoImeiLabel]];
+    infoRow2.axis = UILayoutConstraintAxisHorizontal;
+    infoRow2.distribution = UIStackViewDistributionFillEqually;
+    infoRow2.spacing = 8;
+
+    UIStackView *infoGrid = [[UIStackView alloc] initWithArrangedSubviews:@[infoRow1, infoRow2]];
+    infoGrid.axis = UILayoutConstraintAxisVertical;
+    infoGrid.spacing = 3;
+    infoGrid.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [devCard addSubview:self.hookBadgeLabel];
     [devCard addSubview:self.rrsStatusLabel];
-    [devCard addSubview:self.deviceInfoLabel];
+    [devCard addSubview:self.btnMoreInfo];
+    [devCard addSubview:divider];
+    [devCard addSubview:infoGrid];
 
     [NSLayoutConstraint activateConstraints:@[
-        [cardTitle.topAnchor constraintEqualToAnchor:devCard.topAnchor constant:10],
-        [cardTitle.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
-        [self.btnMoreInfo.centerYAnchor constraintEqualToAnchor:cardTitle.centerYAnchor],
-        [self.btnMoreInfo.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
+        [self.hookBadgeLabel.topAnchor constraintEqualToAnchor:devCard.topAnchor constant:8],
+        [self.hookBadgeLabel.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:10],
+        [self.hookBadgeLabel.heightAnchor constraintEqualToConstant:19],
 
-        [self.rrsStatusLabel.topAnchor constraintEqualToAnchor:cardTitle.bottomAnchor constant:6],
-        [self.rrsStatusLabel.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
-        [self.rrsStatusLabel.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
+        [self.rrsStatusLabel.centerYAnchor constraintEqualToAnchor:self.hookBadgeLabel.centerYAnchor],
+        [self.rrsStatusLabel.leadingAnchor constraintEqualToAnchor:self.hookBadgeLabel.trailingAnchor constant:6],
+        [self.rrsStatusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.btnMoreInfo.leadingAnchor constant:-6],
 
-        [self.deviceInfoLabel.topAnchor constraintEqualToAnchor:self.rrsStatusLabel.bottomAnchor constant:6],
-        [self.deviceInfoLabel.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:12],
-        [self.deviceInfoLabel.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-12],
-        [self.deviceInfoLabel.bottomAnchor constraintEqualToAnchor:devCard.bottomAnchor constant:-10]
+        [self.btnMoreInfo.centerYAnchor constraintEqualToAnchor:self.hookBadgeLabel.centerYAnchor],
+        [self.btnMoreInfo.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-10],
+
+        [divider.topAnchor constraintEqualToAnchor:self.hookBadgeLabel.bottomAnchor constant:7],
+        [divider.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:10],
+        [divider.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-10],
+        [divider.heightAnchor constraintEqualToConstant:0.5],
+
+        [infoGrid.topAnchor constraintEqualToAnchor:divider.bottomAnchor constant:6],
+        [infoGrid.leadingAnchor constraintEqualToAnchor:devCard.leadingAnchor constant:10],
+        [infoGrid.trailingAnchor constraintEqualToAnchor:devCard.trailingAnchor constant:-10],
+        [infoGrid.bottomAnchor constraintEqualToAnchor:devCard.bottomAnchor constant:-8]
     ]];
-    [stack addArrangedSubview:devCard];
+    [topStack addArrangedSubview:devCard];
 
-    // 3. Hàng nút phụ trợ: App Reset | App Lưu RRS / Setting
-    self.btnAppReset = [self makeSmallButton:@"📱 App Reset" action:@selector(onOpenAppReset)];
-    self.btnAppRRS = [self makeSmallButton:@"📌 App Lưu RRS" action:@selector(onOpenAppRRS)];
-    self.btnSetting = [self makeSmallButton:@"⚙️ Setting" action:@selector(onOpenSettings)];
+    // 3. Hàng 1: 2 nút quản lý App gọn (34pt)
+    self.btnAppReset = [self makeSmallButton:@"App Reset" symbol:@"apps.iphone" action:@selector(onOpenAppReset)];
+    self.btnAppRRS = [self makeSmallButton:@"App Lưu RRS" symbol:@"bookmark.fill" action:@selector(onOpenAppRRS)];
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnAppReset, self.btnAppRRS]];
     row1.axis = UILayoutConstraintAxisHorizontal;
     row1.distribution = UIStackViewDistributionFillEqually;
-    row1.spacing = 10;
+    row1.spacing = 8;
+    [topStack addArrangedSubview:row1];
 
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[self.btnSetting]];
+    // 4. Hàng 2: 2 nút hành động chính đặt ngang (40pt)
+    UIButton *btnReset = [self makePrimaryButton:@"RESET DATA" symbol:@"arrow.triangle.2.circlepath" color:[UIColor systemBlueColor] action:@selector(onResetData)];
+    UIButton *btnSaveReset = [self makePrimaryButton:@"LƯU RRS + RESET" symbol:@"externaldrive.badge.plus" color:[UIColor systemIndigoColor] action:@selector(onSaveRRSAndReset)];
+
+    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[btnReset, btnSaveReset]];
     row2.axis = UILayoutConstraintAxisHorizontal;
     row2.distribution = UIStackViewDistributionFillEqually;
-    row2.spacing = 10;
+    row2.spacing = 8;
+    [topStack addArrangedSubview:row2];
 
-    [stack addArrangedSubview:row1];
-    [stack addArrangedSubview:row2];
+    // 5. Hàng 3: Thanh điều hướng Kho Lưu RRS riêng (38pt) với badge số lượng + chevron
+    self.btnVaultRRS = [self makeVaultRowButton];
+    [topStack addArrangedSubview:self.btnVaultRRS];
 
-    // 4. 3 NÚT CHỦ ĐẠO: RESET DATA | LƯU RRS + RESET DATA | KHO LƯU RRS
-    UIButton *btnReset = [self makePrimaryButton:@"🔄 RESET DATA" color:[UIColor systemBlueColor] action:@selector(onResetData)];
-    UIButton *btnSaveReset = [self makePrimaryButton:@"💾 LƯU RRS + RESET DATA" color:[UIColor systemIndigoColor] action:@selector(onSaveRRSAndReset)];
-    self.btnVaultRRS = [self makePrimaryButton:@"📂 KHO LƯU RRS" color:[UIColor systemGreenColor] action:@selector(onOpenVaultRRS)];
+    self.allButtons = @[self.btnCheckIP, self.btnMoreInfo, self.btnAppReset, self.btnAppRRS, btnReset, btnSaveReset, self.btnVaultRRS];
 
-    [stack addArrangedSubview:btnReset];
-    [stack addArrangedSubview:btnSaveReset];
-    [stack addArrangedSubview:self.btnVaultRRS];
-
-    self.allButtons = @[self.btnCheckIP, self.btnMoreInfo, self.btnAppReset, self.btnAppRRS, self.btnSetting, btnReset, btnSaveReset, self.btnVaultRRS];
-
-    // 5. Log mini + nút Xoá log
+    // 6. Header Nhật ký + icon terminal + nút Copy / Xoá log
     UIView *logHeader = [[UIView alloc] init];
+    logHeader.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:logHeader];
+
+    UIImageView *logIcon = [[UIImageView alloc] init];
+    logIcon.contentMode = UIViewContentModeScaleAspectFit;
+    logIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *lcfg = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
+        logIcon.image = [UIImage systemImageNamed:@"terminal" withConfiguration:lcfg];
+        logIcon.tintColor = [UIColor secondaryLabelColor];
+    }
+
     UILabel *logTitle = [[UILabel alloc] init];
     logTitle.text = @"Nhật ký hoạt động";
-    logTitle.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    logTitle.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
     if (@available(iOS 13.0, *)) logTitle.textColor = [UIColor secondaryLabelColor];
     logTitle.translatesAutoresizingMaskIntoConstraints = NO;
 
+    self.btnCopyLog = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.btnCopyLog setTitle:@"Copy" forState:UIControlStateNormal];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *ccfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightMedium];
+        [self.btnCopyLog setImage:[UIImage systemImageNamed:@"doc.on.doc" withConfiguration:ccfg] forState:UIControlStateNormal];
+        self.btnCopyLog.imageEdgeInsets = UIEdgeInsetsMake(0, -3, 0, 3);
+    }
+    self.btnCopyLog.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    self.btnCopyLog.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.btnCopyLog addTarget:self action:@selector(onCopyLog) forControlEvents:UIControlEventTouchUpInside];
+
     UIButton *btnClearLog = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btnClearLog setTitle:@"Xoá log" forState:UIControlStateNormal];
-    btnClearLog.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [btnClearLog setTitle:@"Xoá" forState:UIControlStateNormal];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *tcfg = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightMedium];
+        [btnClearLog setImage:[UIImage systemImageNamed:@"trash" withConfiguration:tcfg] forState:UIControlStateNormal];
+        btnClearLog.imageEdgeInsets = UIEdgeInsetsMake(0, -3, 0, 3);
+    }
+    btnClearLog.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
     btnClearLog.translatesAutoresizingMaskIntoConstraints = NO;
     [btnClearLog addTarget:self action:@selector(onClearLog) forControlEvents:UIControlEventTouchUpInside];
 
+    [logHeader addSubview:logIcon];
     [logHeader addSubview:logTitle];
+    [logHeader addSubview:self.btnCopyLog];
     [logHeader addSubview:btnClearLog];
     [NSLayoutConstraint activateConstraints:@[
-        [logTitle.leadingAnchor constraintEqualToAnchor:logHeader.leadingAnchor constant:4],
+        [logIcon.leadingAnchor constraintEqualToAnchor:logHeader.leadingAnchor constant:2],
+        [logIcon.centerYAnchor constraintEqualToAnchor:logTitle.centerYAnchor],
+        [logIcon.widthAnchor constraintEqualToConstant:14],
+        [logIcon.heightAnchor constraintEqualToConstant:14],
+
+        [logTitle.leadingAnchor constraintEqualToAnchor:logIcon.trailingAnchor constant:4],
         [logTitle.topAnchor constraintEqualToAnchor:logHeader.topAnchor],
         [logTitle.bottomAnchor constraintEqualToAnchor:logHeader.bottomAnchor],
-        [btnClearLog.trailingAnchor constraintEqualToAnchor:logHeader.trailingAnchor constant:-4],
-        [btnClearLog.centerYAnchor constraintEqualToAnchor:logTitle.centerYAnchor]
-    ]];
-    [stack addArrangedSubview:logHeader];
 
+        [btnClearLog.trailingAnchor constraintEqualToAnchor:logHeader.trailingAnchor constant:-2],
+        [btnClearLog.centerYAnchor constraintEqualToAnchor:logTitle.centerYAnchor],
+
+        [self.btnCopyLog.trailingAnchor constraintEqualToAnchor:btnClearLog.leadingAnchor constant:-14],
+        [self.btnCopyLog.centerYAnchor constraintEqualToAnchor:logTitle.centerYAnchor]
+    ]];
+
+    // 7. Khung Log tự giãn kín toàn bộ phần màn hình còn lại
     self.logView = [[UITextView alloc] init];
     self.logView.editable = NO;
     self.logView.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
     self.logView.layer.cornerRadius = 10;
-    [self.logView.heightAnchor constraintEqualToConstant:115].active = YES;
-    [stack addArrangedSubview:self.logView];
+    self.logView.layer.borderWidth = 0.5;
+    self.logView.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+    if (@available(iOS 13.0, *)) {
+        self.logView.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        self.logView.textColor = [UIColor labelColor];
+        self.logView.layer.borderColor = [UIColor separatorColor].CGColor;
+    } else {
+        self.logView.backgroundColor = [UIColor whiteColor];
+        self.logView.layer.borderColor = [UIColor colorWithWhite:0.85 alpha:1.0].CGColor;
+    }
+    self.logView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.logView];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [topStack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [topStack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+
+        [logHeader.topAnchor constraintEqualToAnchor:topStack.bottomAnchor constant:8],
+        [logHeader.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [logHeader.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+
+        [self.logView.topAnchor constraintEqualToAnchor:logHeader.bottomAnchor constant:4],
+        [self.logView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.logView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [self.logView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-8]
+    ]];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onAppDidBecomeActive)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+            self.logView.layer.borderColor = [UIColor separatorColor].CGColor;
+        }
+    }
 }
 
 - (void)dealloc {
@@ -254,40 +419,168 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     } else {
         v.backgroundColor = [UIColor whiteColor];
     }
-    v.layer.cornerRadius = 12;
+    v.layer.cornerRadius = 10;
     return v;
 }
 
-- (UIButton *)makeSmallButton:(NSString *)title action:(SEL)sel {
+- (UILabel *)makeInfoGridLabel {
+    UILabel *lb = [[UILabel alloc] init];
+    lb.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+    lb.lineBreakMode = NSLineBreakByTruncatingTail;
+    return lb;
+}
+
+- (NSAttributedString *)attributedKey:(NSString *)key value:(NSString *)val {
+    UIColor *keyColor = [UIColor darkGrayColor];
+    UIColor *valColor = [UIColor blackColor];
+    if (@available(iOS 13.0, *)) {
+        keyColor = [UIColor secondaryLabelColor];
+        valColor = [UIColor labelColor];
+    }
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:key attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: keyColor
+    }];
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:(val.length ? val : @"-") attributes:@{
+        NSFontAttributeName: [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: valColor
+    }]];
+    return out;
+}
+
+- (UIButton *)makeSmallButton:(NSString *)title symbol:(NSString *)symbolName action:(SEL)sel {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     if (@available(iOS 13.0, *)) {
+        if (symbolName.length > 0) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold];
+            [btn setImage:[UIImage systemImageNamed:symbolName withConfiguration:cfg] forState:UIControlStateNormal];
+            btn.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+        }
         btn.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     } else {
         btn.backgroundColor = [UIColor whiteColor];
     }
+    btn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    btn.layer.cornerRadius = 9;
+    [btn.heightAnchor constraintEqualToConstant:34].active = YES;
+    [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (UIButton *)makePrimaryButton:(NSString *)title symbol:(NSString *)symbolName color:(UIColor *)color action:(SEL)sel {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btn.tintColor = [UIColor whiteColor];
+    if (@available(iOS 13.0, *)) {
+        if (symbolName.length > 0) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12.5 weight:UIImageSymbolWeightBold];
+            [btn setImage:[UIImage systemImageNamed:symbolName withConfiguration:cfg] forState:UIControlStateNormal];
+            btn.imageEdgeInsets = UIEdgeInsetsMake(0, -4, 0, 4);
+        }
+    }
+    btn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+    btn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    btn.titleLabel.minimumScaleFactor = 0.8;
+    btn.backgroundColor = color;
     btn.layer.cornerRadius = 10;
     [btn.heightAnchor constraintEqualToConstant:40].active = YES;
     [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
 
-- (UIButton *)makePrimaryButton:(NSString *)title color:(UIColor *)color action:(SEL)sel {
+- (UIButton *)makeVaultRowButton {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
-    btn.backgroundColor = color;
-    btn.layer.cornerRadius = 12;
-    [btn.heightAnchor constraintEqualToConstant:48].active = YES;
-    [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    if (@available(iOS 13.0, *)) {
+        btn.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    } else {
+        btn.backgroundColor = [UIColor whiteColor];
+    }
+    btn.layer.cornerRadius = 10;
+    [btn.heightAnchor constraintEqualToConstant:38].active = YES;
+    [btn addTarget:self action:@selector(onOpenVaultRRS) forControlEvents:UIControlEventTouchUpInside];
+
+    UIView *iconBox = [[UIView alloc] init];
+    iconBox.userInteractionEnabled = NO;
+    iconBox.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.15];
+    iconBox.layer.cornerRadius = 6;
+    iconBox.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *iconImg = [[UIImageView alloc] init];
+    iconImg.userInteractionEnabled = NO;
+    iconImg.tintColor = [UIColor systemGreenColor];
+    iconImg.contentMode = UIViewContentModeScaleAspectFit;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+        iconImg.image = [UIImage systemImageNamed:@"folder.fill" withConfiguration:cfg];
+    }
+    iconImg.translatesAutoresizingMaskIntoConstraints = NO;
+    [iconBox addSubview:iconImg];
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.userInteractionEnabled = NO;
+    titleLbl.text = @"Kho Lưu RRS";
+    titleLbl.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    if (@available(iOS 13.0, *)) {
+        titleLbl.textColor = [UIColor labelColor];
+    }
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.vaultCountLabel = [[UILabel alloc] init];
+    self.vaultCountLabel.userInteractionEnabled = NO;
+    self.vaultCountLabel.text = @" 0 ";
+    self.vaultCountLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    self.vaultCountLabel.textColor = [UIColor systemGreenColor];
+    self.vaultCountLabel.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.15];
+    self.vaultCountLabel.textAlignment = NSTextAlignmentCenter;
+    self.vaultCountLabel.layer.cornerRadius = 9;
+    self.vaultCountLabel.clipsToBounds = YES;
+    self.vaultCountLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *chevron = [[UILabel alloc] init];
+    chevron.userInteractionEnabled = NO;
+    chevron.text = @"›";
+    chevron.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightMedium];
+    if (@available(iOS 13.0, *)) {
+        chevron.textColor = [UIColor tertiaryLabelColor];
+    } else {
+        chevron.textColor = [UIColor lightGrayColor];
+    }
+    chevron.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [btn addSubview:iconBox];
+    [btn addSubview:titleLbl];
+    [btn addSubview:self.vaultCountLabel];
+    [btn addSubview:chevron];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [iconBox.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor constant:10],
+        [iconBox.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [iconBox.widthAnchor constraintEqualToConstant:24],
+        [iconBox.heightAnchor constraintEqualToConstant:24],
+
+        [iconImg.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
+        [iconImg.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
+
+        [titleLbl.leadingAnchor constraintEqualToAnchor:iconBox.trailingAnchor constant:8],
+        [titleLbl.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+
+        [chevron.trailingAnchor constraintEqualToAnchor:btn.trailingAnchor constant:-10],
+        [chevron.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor constant:-1],
+
+        [self.vaultCountLabel.trailingAnchor constraintEqualToAnchor:chevron.leadingAnchor constant:-6],
+        [self.vaultCountLabel.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [self.vaultCountLabel.heightAnchor constraintEqualToConstant:20],
+        [self.vaultCountLabel.widthAnchor constraintGreaterThanOrEqualToConstant:26]
+    ]];
     return btn;
 }
 
 - (void)setBusy:(BOOL)busy {
     if (busy) [self.spinner startAnimating];
     else [self.spinner stopAnimating];
+    self.settingBarBtn.enabled = !busy;
     for (UIButton *b in self.allButtons) {
         b.enabled = !busy;
         b.alpha = busy ? 0.6 : 1.0;
@@ -302,6 +595,16 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     }
 }
 
+- (void)onCopyLog {
+    NSString *txt = self.logView.text ?: @"";
+    if (txt.length == 0) return;
+    [UIPasteboard generalPasteboard].string = txt;
+    [self.btnCopyLog setTitle:@"Đã copy" forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.btnCopyLog setTitle:@"Copy" forState:UIControlStateNormal];
+    });
+}
+
 - (void)onClearLog {
     self.logView.text = @"";
 }
@@ -310,8 +613,8 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
     NSArray *rApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
     NSArray *retApps = [cfg[@"ListAppRetention"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppRetention"] : @[];
-    [self.btnAppReset setTitle:[NSString stringWithFormat:@"📱 App Reset (%lu)", (unsigned long)rApps.count] forState:UIControlStateNormal];
-    [self.btnAppRRS setTitle:[NSString stringWithFormat:@"📌 App Lưu RRS (%lu)", (unsigned long)retApps.count] forState:UIControlStateNormal];
+    [self.btnAppReset setTitle:[NSString stringWithFormat:@"App Reset (%lu)", (unsigned long)rApps.count] forState:UIControlStateNormal];
+    [self.btnAppRRS setTitle:[NSString stringWithFormat:@"App Lưu RRS (%lu)", (unsigned long)retApps.count] forState:UIControlStateNormal];
 
     NSArray *rrsDirs = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/private/var/mobile/Media/XoaInfo" error:nil] ?: @[];
     NSUInteger rrsCount = 0;
@@ -319,31 +622,52 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         NSString *sf = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:d] stringByAppendingPathComponent:@"SytemFile"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:sf]) rrsCount++;
     }
-    [self.btnVaultRRS setTitle:[NSString stringWithFormat:@"📂 KHO LƯU RRS (%lu)", (unsigned long)rrsCount] forState:UIControlStateNormal];
+    self.vaultCountLabel.text = [NSString stringWithFormat:@" %lu ", (unsigned long)rrsCount];
 
-    if ([self.ipLabel.text hasPrefix:@"IP VPN: Chưa"] || [self.ipLabel.text hasPrefix:@"🟢 VPN"] || [self.ipLabel.text hasPrefix:@"🔴 VPN"]) {
-        BOOL vpn = [self isVPNConnected];
-        self.ipLabel.text = vpn ? @"🟢 VPN ON · Bấm Check IP để xem IP" : @"🔴 VPN OFF · Chưa kết nối VPN";
+    BOOL vpn = [self isVPNConnected];
+    self.vpnDot.backgroundColor = vpn ? [UIColor systemGreenColor] : [UIColor systemRedColor];
+    if ([self.ipLabel.text hasPrefix:@"IP VPN: Chưa"] || [self.ipLabel.text hasPrefix:@"VPN ON"] || [self.ipLabel.text hasPrefix:@"VPN OFF"]) {
+        self.ipLabel.text = vpn ? @"VPN ON · Bấm Check IP để xem IP" : @"VPN OFF · Chưa kết nối VPN";
     }
 
     if (!cfg) {
-        self.rrsStatusLabel.text = @"⚪️ Chưa có cấu hình · Bấm RESET DATA để tạo máy mới";
+        self.hookBadgeLabel.text = @" Chưa cấu hình ";
+        self.hookBadgeLabel.textColor = [UIColor systemOrangeColor];
+        self.hookBadgeLabel.backgroundColor = [[UIColor systemOrangeColor] colorWithAlphaComponent:0.15];
+        self.rrsStatusLabel.text = @"Bấm RESET DATA để tạo máy mới";
         self.rrsStatusLabel.textColor = [UIColor systemOrangeColor];
-        self.deviceInfoLabel.text = @"Hook: ⚠️ Chưa có XoaInfoConfig.plist";
+        self.infoModelLabel.attributedText = [self attributedKey:@"Model: " value:@"-"];
+        self.infoCarrierLabel.attributedText = [self attributedKey:@"Mạng: " value:@"-"];
+        self.infoSerialLabel.attributedText = [self attributedKey:@"SN: " value:@"-"];
+        self.infoImeiLabel.attributedText = [self attributedKey:@"IMEI: " value:@"-"];
         return;
     }
 
     NSArray *resetApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
     NSInteger hookedCount = 0;
     NSInteger totalTracked = 0;
-    NSString *hookStatusLine = [self checkHookStatusForApps:resetApps hookedCount:&hookedCount totalCount:&totalTracked];
+    [self checkHookStatusForApps:resetApps hookedCount:&hookedCount totalCount:&totalTracked];
     BOOL hookMissing = (totalTracked > 0 && hookedCount < totalTracked);
+
+    if (totalTracked == 0) {
+        self.hookBadgeLabel.text = @" Chưa chọn App ";
+        self.hookBadgeLabel.textColor = [UIColor systemOrangeColor];
+        self.hookBadgeLabel.backgroundColor = [[UIColor systemOrangeColor] colorWithAlphaComponent:0.15];
+    } else if (hookMissing) {
+        self.hookBadgeLabel.text = [NSString stringWithFormat:@" Thiếu Hook %ld/%ld ", (long)hookedCount, (long)totalTracked];
+        self.hookBadgeLabel.textColor = [UIColor systemRedColor];
+        self.hookBadgeLabel.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.15];
+    } else {
+        self.hookBadgeLabel.text = [NSString stringWithFormat:@" Hook %ld/%ld ", (long)hookedCount, (long)totalTracked];
+        self.hookBadgeLabel.textColor = [UIColor systemGreenColor];
+        self.hookBadgeLabel.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.15];
+    }
 
     NSString *lastRRS = [cfg[@"LastRestoreRRS"] isKindOfClass:[NSString class]] ? cfg[@"LastRestoreRRS"] : @"";
     NSString *rrsDisplay = @"";
     if (hookMissing) {
         self.currentRRSDisplay = nil;
-        self.rrsStatusLabel.text = [NSString stringWithFormat:@"⛔ THIẾU HOOK (%ld/%ld app chưa inject XoaInfo.dylib)", (long)(totalTracked - hookedCount), (long)totalTracked];
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"Thiếu XoaInfo.dylib (%ld/%ld app)", (long)(totalTracked - hookedCount), (long)totalTracked];
         self.rrsStatusLabel.textColor = [UIColor systemRedColor];
     } else if (lastRRS.length > 0) {
         NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
@@ -357,11 +681,11 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             ? [NSString stringWithFormat:@"%@ (%@)", noteName, lastRRS]
             : lastRRS;
         self.currentRRSDisplay = rrsDisplay;
-        self.rrsStatusLabel.text = [NSString stringWithFormat:@"🟢 Đang chạy RRS: %@", rrsDisplay];
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"RRS: %@", noteName.length ? noteName : lastRRS];
         self.rrsStatusLabel.textColor = [UIColor systemGreenColor];
     } else {
         self.currentRRSDisplay = nil;
-        self.rrsStatusLabel.text = @"⚪️ Đang chạy: Máy mới (Chưa restore RRS)";
+        self.rrsStatusLabel.text = @"Máy mới (Chưa restore RRS)";
         if (@available(iOS 13.0, *)) {
             self.rrsStatusLabel.textColor = [UIColor secondaryLabelColor];
         } else {
@@ -369,17 +693,17 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         }
     }
 
-    self.deviceInfoLabel.text = [NSString stringWithFormat:
-        @"Model: %@ (%@) | iOS %@\nCarrier: %@ | IP Reset: %@\nSerial: %@ | IMEI: %@\nTrạng thái Hook: %@",
-        cfg[@"fakeSaleName"] ?: @"-",
-        cfg[@"fakeModel"] ?: @"-",
-        cfg[@"fakeVersion"] ?: @"-",
-        cfg[@"fakeCarrier"] ?: @"-",
-        cfg[@"IPReset"] ?: @"-",
-        cfg[@"fakeSerial"] ?: @"-",
-        cfg[@"fakeIMEI"] ?: @"-",
-        hookStatusLine
-    ];
+    NSString *sale = [cfg[@"fakeSaleName"] isKindOfClass:[NSString class]] ? cfg[@"fakeSaleName"] : @"-";
+    if ([sale hasPrefix:@"iPhone "]) sale = [sale substringFromIndex:7];
+    NSString *ver = [cfg[@"fakeVersion"] isKindOfClass:[NSString class]] ? cfg[@"fakeVersion"] : @"-";
+    NSString *carrier = [cfg[@"fakeCarrier"] isKindOfClass:[NSString class]] ? cfg[@"fakeCarrier"] : @"-";
+    NSString *ipReset = [cfg[@"IPReset"] isKindOfClass:[NSString class]] ? cfg[@"IPReset"] : @"";
+    NSString *carrierVal = ipReset.length ? [NSString stringWithFormat:@"%@ · %@", carrier, ipReset] : carrier;
+
+    self.infoModelLabel.attributedText = [self attributedKey:@"Model: " value:[NSString stringWithFormat:@"%@ · %@", sale, ver]];
+    self.infoCarrierLabel.attributedText = [self attributedKey:@"Mạng: " value:carrierVal];
+    self.infoSerialLabel.attributedText = [self attributedKey:@"SN: " value:cfg[@"fakeSerial"] ?: @"-"];
+    self.infoImeiLabel.attributedText = [self attributedKey:@"IMEI: " value:cfg[@"fakeIMEI"] ?: @"-"];
 }
 
 - (NSString *)checkHookStatusForApps:(NSArray *)resetApps hookedCount:(NSInteger *)outHooked totalCount:(NSInteger *)outTotal {
