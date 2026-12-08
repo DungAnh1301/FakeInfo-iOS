@@ -493,7 +493,26 @@
     [chk addTarget:self action:@selector(onToggleSelect:) forControlEvents:UIControlEventTouchUpInside];
 
     cell.accessoryView = chk;
-    cell.textLabel.text = isActive ? [NSString stringWithFormat:@"🟢 %@ (Đang chạy)", it.noteName] : it.noteName;
+    NSString *rsLabel = @"";
+    NSString *rawRS = [it.lastRS stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (rawRS.length > 0) {
+        double ts = [rawRS doubleValue];
+        if (ts > 1000000000.0) {
+            static NSDateFormatter *rsFmt = nil;
+            if (!rsFmt) {
+                rsFmt = [[NSDateFormatter alloc] init];
+                rsFmt.dateFormat = @"dd/MM HH:mm";
+            }
+            rsLabel = [NSString stringWithFormat:@" · ♻️ %@", [rsFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]]];
+        } else {
+            rsLabel = [NSString stringWithFormat:@" · ♻️ %@", rawRS];
+        }
+    }
+    cell.textLabel.adjustsFontSizeToFitWidth = YES;
+    cell.textLabel.minimumScaleFactor = 0.72;
+    cell.textLabel.text = isActive
+        ? [NSString stringWithFormat:@"🟢 %@%@", it.noteName, rsLabel.length ? rsLabel : @" (Đang chạy)"]
+        : [NSString stringWithFormat:@"%@%@", it.noteName, rsLabel];
     if (@available(iOS 13.0, *)) {
         cell.textLabel.textColor = isActive ? [UIColor systemGreenColor] : [UIColor labelColor];
     }
