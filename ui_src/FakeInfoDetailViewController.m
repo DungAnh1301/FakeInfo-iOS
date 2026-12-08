@@ -12,7 +12,7 @@
 @property (strong, nonatomic) NSArray<NSDictionary *> *plistAllSections;
 @property (strong, nonatomic) NSArray<NSDictionary *> *plistFilteredSections;
 @property (strong, nonatomic) UISearchController *searchController;
-@property (strong, nonatomic) UIBarButtonItem *copyBtn;
+@property (strong, nonatomic) UIBarButtonItem *btnCopy;
 @end
 
 @implementation FakeInfoDetailViewController
@@ -39,8 +39,8 @@
     self.probeSpinner.hidesWhenStopped = YES;
     UIBarButtonItem *spinItem = [[UIBarButtonItem alloc] initWithCustomView:self.probeSpinner];
     UIBarButtonItem *refreshBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadAll)];
-    self.copyBtn = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(onCopyReport)];
-    self.navigationItem.rightBarButtonItems = @[refreshBtn, self.copyBtn, spinItem];
+    self.btnCopy = [[UIBarButtonItem alloc] initWithTitle:@"Copy" style:UIBarButtonItemStylePlain target:self action:@selector(onCopyReport)];
+    self.navigationItem.rightBarButtonItems = @[refreshBtn, self.btnCopy, spinItem];
 
     // Table header: SegmentedControl (Kiểm tra Hook | Toàn bộ Plist) + Summary banner
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 82)];
@@ -170,9 +170,9 @@
         }
     }
     [UIPasteboard generalPasteboard].string = out;
-    self.copyBtn.title = @"Đã copy";
+    self.btnCopy.title = @"Đã copy";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        self.copyBtn.title = @"Copy";
+        self.btnCopy.title = @"Copy";
     });
 }
 
