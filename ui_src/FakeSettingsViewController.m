@@ -93,7 +93,7 @@
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if (!self.workingCfg[@"optionFakeScreenSize"]) self.workingCfg[@"optionFakeScreenSize"] = @"YES";
+    if (!self.workingCfg[@"optionFakeScreenSize"]) self.workingCfg[@"optionFakeScreenSize"] = @"NO";
     [self.tableView reloadData];
 }
 

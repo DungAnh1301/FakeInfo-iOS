@@ -1522,7 +1522,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
     int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
     int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
-    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 1); // Match selected model screen by default
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Keep real screen size by default (avoid SE2/SE3 viewport mismatch)
     int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
     int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
     int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
@@ -1534,10 +1534,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_carrier     = opt_troll && get_kv_flag(cmd, "opt_carrier", 1);
     int opt_rand_carr   = get_kv_flag(cmd, "opt_rand_carrier", 1);
     int opt_serial      = opt_troll && get_kv_flag(cmd, "opt_serial", 1);
-    int opt_serial_sys  = get_kv_flag(cmd, "opt_serial_sys", 1);
+    int opt_serial_sys  = get_kv_flag(cmd, "opt_serial_sys", 0);
     int opt_serial_rand = get_kv_flag(cmd, "opt_serial_rand", 1);
     int opt_motion      = opt_troll && get_kv_flag(cmd, "opt_motion", 0);
-    int opt_webgl       = get_kv_flag(cmd, "opt_webgl", 1);
+    int opt_webgl       = get_kv_flag(cmd, "opt_webgl", 0);
 
     char radius_str[16] = {0}, man_lat[32] = {0}, man_lon[32] = {0}, custom_serial[32] = {0};
     char c_name_in[64] = {0}, c_mcc_in[16] = {0}, c_mnc_in[16] = {0}, c_iso_in[16] = {0};
