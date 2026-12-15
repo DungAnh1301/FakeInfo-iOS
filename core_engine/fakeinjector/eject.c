@@ -153,12 +153,22 @@ int fi_cmd_eject_all(const char *bundle_id) {
     }
 
     if (has_manifest && bcount == 0) {
-        fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
-               "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
-        free(entries);
-        free(backups);
-        macho_free_string_list(heuristic_plugins, hcount);
-        return 1;
+        /* Check if any target Mach-O still has @rpath/ dylib load commands.
+           If none, target is already clean (e.g. eject --path just uninstalled
+           the last plugin), so proceed with cleanup only. */
+        char **rp = NULL;
+        int rpn = 0;
+        macho_list_rpath_dylibs(app.executable_path, &rp, &rpn);
+        macho_free_string_list(rp, rpn);
+        if (rpn > 0) {
+            fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
+                   "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
+            free(entries);
+            free(backups);
+            macho_free_string_list(heuristic_plugins, hcount);
+            return 1;
+        }
+        /* Target is clean — fall through to cleanup */
     }
 
     /* 1. Restore all .troll-fools.bak files */
