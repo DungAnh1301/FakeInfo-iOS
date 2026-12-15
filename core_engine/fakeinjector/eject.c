@@ -153,14 +153,54 @@ int fi_cmd_eject_all(const char *bundle_id) {
     }
 
     if (has_manifest && bcount == 0) {
-        /* Check if any target Mach-O still has @rpath/ dylib load commands.
-           If none, target is already clean (e.g. eject --path just uninstalled
-           the last plugin), so proceed with cleanup only. */
+        /* Scan BOTH main executable AND Frameworks/ for any @rpath/ load command.
+           If any remain, we cannot safely restore target -> abort.
+           If none remain (e.g. eject --path just uninstalled the last plugin),
+           target is clean -> fall through to cleanup. */
+        int any_rpath = 0;
         char **rp = NULL;
         int rpn = 0;
         macho_list_rpath_dylibs(app.executable_path, &rp, &rpn);
         macho_free_string_list(rp, rpn);
-        if (rpn > 0) {
+        if (rpn > 0) any_rpath = 1;
+
+        if (!any_rpath) {
+            char fw_dir_scan[1024];
+            if (fi_path_join(fw_dir_scan, sizeof(fw_dir_scan), app.app_dir, "Frameworks") == 0) {
+                DIR *d = opendir(fw_dir_scan);
+                if (d) {
+                    struct dirent *de;
+                    while ((de = readdir(d)) != NULL) {
+                        if (de->d_name[0] == '.') continue;
+                        char ep[1024], bp[1024];
+                        if (fi_path_join(ep, sizeof(ep), fw_dir_scan, de->d_name) != 0) continue;
+                        int have_bin = 0;
+                        if (fi_has_suffix_ci(de->d_name, ".framework") && fi_is_dir(ep)) {
+                            char ip[1024], en[256] = {0};
+                            if (fi_path_join(ip, sizeof(ip), ep, "Info.plist") == 0 &&
+                                fi_plist_read_string(ip, "CFBundleExecutable", en, sizeof(en)) == 0 &&
+                                en[0] != '\0' &&
+                                fi_path_join(bp, sizeof(bp), ep, en) == 0 && fi_path_exists(bp)) {
+                                have_bin = 1;
+                            }
+                        } else if (fi_has_suffix_ci(de->d_name, ".dylib") && !fi_is_dir(ep)) {
+                            snprintf(bp, sizeof(bp), "%s", ep);
+                            have_bin = 1;
+                        }
+                        if (have_bin && macho_is_arm64(bp)) {
+                            char **rp2 = NULL;
+                            int rpn2 = 0;
+                            macho_list_rpath_dylibs(bp, &rp2, &rpn2);
+                            macho_free_string_list(rp2, rpn2);
+                            if (rpn2 > 0) { any_rpath = 1; break; }
+                        }
+                    }
+                    closedir(d);
+                }
+            }
+        }
+
+        if (any_rpath) {
             fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
                    "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
             free(entries);
