@@ -17,10 +17,11 @@ jobs:
       - name: Compile FakeInjector (ARM64 iOS)
         run: |
           cd core_engine/fakeinjector
-          make
+          make clean && make
           file ../../resources/bin/FakeInjector
           otool -L ../../resources/bin/FakeInjector
           codesign -dvv ../../resources/bin/FakeInjector || true
+          shasum -a 256 ../../resources/bin/FakeInjector
 
       - name: Upload FakeInjector artifact
         uses: actions/upload-artifact@v4
