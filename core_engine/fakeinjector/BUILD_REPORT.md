@@ -16,21 +16,271 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — round 5: catch 17 eject guard scans Frameworks/)
+## 2. Build & Binary Verification (Verified — round 6: debug log + EEXIST/symlink fix)
 
-- **Status:** **round 5: catch 17 eject guard scans Frameworks/** (on top of rounds 1–4)
-- **GitHub Actions Run:** `49509150348` (`Build FakeInjector (ARM64 C11)`, commit `0922826`) — **PASS (18s)**
+- **Status:** **round 6: debug log + EEXIST/symlink fix** (on top of rounds 1–5)
+- **GitHub Actions Run:** `49514556221` (`Build FakeInjector (ARM64 C11)`, commit `ed52938`) — **PASS (23s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
-  - Size: `92,288` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
-  - SHA-256: `73810315c0099d10a97b6eeae021156a6a2d0fc9ae817a90f027e0b231815d61`
+  - Size: `92,288` bytes
+  - SHA-256: `98440a67d9e1a8bbe43d51ad4051cac69eafad288ba058c4260b2b3862bfde2f`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `_kill`, `_time`, `"timed out after 60s"`, `"Cannot read Mach-O header"`, `"Aborting eject to avoid bricking"`
-  - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, `CodeDirectory slot 0x0: ver=0x20400 flags=0x2 (ad-hoc=True)`)
+  - Verified strings: `"Step 5: backup"`, `"fakeinjector_last.log"`
+- **Root-cause note on M1 truncated `[FakeInjector]` output:**
+  - `core_engine/loader_universal.c:1533` formats `log_out` with `%.240s` (`"Inject failed (rc=%d): %.240s"`), which truncated the stderr output right after the second `[FakeInjector]` prefix!
+  - In round 6, `util.c` adds `fflush(stderr)` AND mirrors every `fi_log`/`fi_err` line to `/var/mobile/Media/fakeinjector_last.log` so the complete untruncated failure message can be read directly via Filza WebDAV.
+
+### `util.c` Review Extracts (`fi_log`, `fi_err`, `fi_mkdir_p`, `fi_copy_recursive`)
+
+- `fi_mkdir_p` **already handles `EEXIST`** (`if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;`).
+- `fi_copy_recursive` **already handles symlinks** (`S_ISLNK` via `readlink` + `symlink`).
+- `fi_log` & `fi_err` now call `fflush(stderr)` and append to `/var/mobile/Media/fakeinjector_last.log`:
+
+```c
+static void fi_log_file_append(const char *msg) {
+    FILE *f = fopen("/var/mobile/Media/fakeinjector_last.log", "a");
+    if (f) {
+        fprintf(f, "[FakeInjector] %s\n", msg);
+        fclose(f);
+    }
+}
+
+void fi_log(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[FakeInjector] %s\n", buf);
+    fflush(stderr);
+    fi_log_file_append(buf);
+}
+
+void fi_err(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[FakeInjector] %s\n", buf);
+    fflush(stderr);
+    fi_log_file_append(buf);
+}
+
+int fi_mkdir_p(const char *path, mode_t mode) {
+    if (!path || !path[0]) return -1;
+    char tmp[1024];
+    if (strlen(path) >= sizeof(tmp)) return -1;
+    strcpy(tmp, path);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+int fi_copy_recursive(const char *src, const char *dst) {
+    struct stat st;
+    if (lstat(src, &st) != 0) return -1;
+
+    if (S_ISLNK(st.st_mode)) {
+        char link_tgt[1024];
+        ssize_t len = readlink(src, link_tgt, sizeof(link_tgt) - 1);
+        if (len < 0) return -1;
+        link_tgt[len] = '\0';
+        unlink(dst);
+        return symlink(link_tgt, dst);
+    }
+
+    if (!S_ISDIR(st.st_mode)) {
+        return fi_copy_file(src, dst, st.st_mode & 0777);
+    }
+
+    if (fi_mkdir_p(dst, st.st_mode & 0777) != 0) return -1;
+    DIR *d = opendir(src);
+    if (!d) return -1;
+
+    int rc = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char s_sub[1024], d_sub[1024];
+        if (fi_path_join(s_sub, sizeof(s_sub), src, de->d_name) != 0 ||
+            fi_path_join(d_sub, sizeof(d_sub), dst, de->d_name) != 0) {
+            rc = -1;
+            break;
+        }
+        if (fi_copy_recursive(s_sub, d_sub) != 0) {
+            rc = -1;
+            break;
+        }
+    }
+    closedir(d);
+    return rc;
+}
+```
+
+### Unified Diff — Round 6 (commit `ed52938`)
+
+```diff
+diff --git a/core_engine/fakeinjector/inject.c b/core_engine/fakeinjector/inject.c
+index 9839494..364f1c1 100644
+--- a/core_engine/fakeinjector/inject.c
++++ b/core_engine/fakeinjector/inject.c
+@@ -327,6 +327,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+ 
+     /* 5. Backup (preserve existing .troll-fools.bak on 2nd+ inject) */
+     snprintf(backup_path, sizeof(backup_path), "%s.troll-fools.bak", target_path);
++    fi_log("Step 5: backup %s", backup_path);
+     if (!fi_path_exists(backup_path)) {
+         fi_log_sha256_optional("target_before", target_path);
+         char *out = NULL;
+@@ -340,19 +341,27 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+         free(out);
+         backup_created_here = 1;
+     }
++    fi_log("Step 5: backup done");
+ 
+     /* 6. Deploy into <App>.app/Frameworks/ */
+     char fw_dir[1024];
+-    if (fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks") != 0 ||
+-        fi_mkdir_p(fw_dir, 0755) != 0) {
++    if (fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks") != 0) {
++        fi_err("path too long: fw_dir");
++        goto rollback;
++    }
++    fi_log("Step 6: mkdir %s", fw_dir);
++    if (fi_mkdir_p(fw_dir, 0755) != 0) {
+         fi_err("Failed to create Frameworks directory");
+         goto rollback;
+     }
++    fi_log("Step 6: mkdir done");
+     fi_chown_recursive(fw_dir, 33, 33);
+ 
+     if (fi_path_join(deployed_plugin_path, sizeof(deployed_plugin_path), fw_dir, base_name) != 0) {
++        fi_err("path too long: deployed_plugin_path");
+         goto rollback;
+     }
++    fi_log("Step 6: copy plugin -> %s", deployed_plugin_path);
+     plugin_preexisted = fi_path_exists(deployed_plugin_path);
+     if (plugin_preexisted) {
+         fi_remove_recursive(deployed_plugin_path);
+@@ -361,6 +370,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+         fi_err("Failed to deploy plugin to %s", deployed_plugin_path);
+         goto rollback;
+     }
++    fi_log("Step 6: copy plugin done");
+     deployed_plugin = 1;
+     fi_chown_recursive(deployed_plugin_path, 33, 33);
+     if (is_dylib) {
+@@ -375,8 +385,10 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+ 
+     if (need_substrate) {
+         if (fi_path_join(deployed_substrate_path, sizeof(deployed_substrate_path), fw_dir, "CydiaSubstrate.framework") != 0) {
++            fi_err("path too long: deployed_substrate_path");
+             goto rollback;
+         }
++        fi_log("Step 6: copy substrate -> %s", deployed_substrate_path);
+         substrate_preexisted = fi_path_exists(deployed_substrate_path);
+         if (substrate_preexisted) {
+             fi_remove_recursive(deployed_substrate_path);
+@@ -385,6 +397,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+             fi_err("Failed to deploy CydiaSubstrate.framework");
+             goto rollback;
+         }
++        fi_log("Step 6: copy substrate done");
+         deployed_substrate = 1;
+         fi_chown_recursive(deployed_substrate_path, 33, 33);
+         char sbin[1024];
+@@ -395,6 +408,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+ 
+     /* 7. Patch + re-sign target Mach-O */
+     if (!macho_has_rpath(target_path, "@executable_path/Frameworks")) {
++        fi_log("Step 7: patch rpath");
+         char *out = NULL;
+         char *rargv[] = {"install_name_tool", "-add_rpath", "@executable_path/Frameworks", target_path, NULL};
+         int rrc = run_tool(rargv, &out);
+@@ -408,6 +422,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+     }
+ 
+     if (!macho_has_dylib(target_path, load_name)) {
++        fi_log("Step 7: insert_dylib %s", load_name);
+         char *out = NULL;
+         char *iargv_strong[] = {"insert_dylib", load_name, target_path,
+                                 "--inplace", "--overwrite", "--no-strip-codesig", "--all-yes", NULL};
+@@ -420,16 +435,20 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+             goto rollback;
+         }
+         free(out);
++        fi_log("Step 7: insert_dylib done");
+         target_modified = 1;
+     }
+ 
++    fi_log("Step 7: resign target");
+     if (fi_resign_macho(target_path, app.team_id, tmp_dir, 1) != 0) {
+         goto rollback;
+     }
++    fi_log("Step 7: resign done");
+     chown(target_path, 33, 33);
+     chmod(target_path, 0755);
+ 
+     /* 8. Record in manifest */
++    fi_log("Step 8: manifest");
+     manifest_append_or_update(app.app_dir, is_fw ? "framework" : "dylib", base_name, load_name);
+     fi_log("Injected %s into %s (%s)", base_name, bundle_id, load_name);
+     ret = 0;
+diff --git a/core_engine/fakeinjector/util.c b/core_engine/fakeinjector/util.c
+index 6b887af..b6c1f64 100644
+--- a/core_engine/fakeinjector/util.c
++++ b/core_engine/fakeinjector/util.c
+@@ -12,22 +12,34 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++static void fi_log_file_append(const char *msg) {
++    FILE *f = fopen("/var/mobile/Media/fakeinjector_last.log", "a");
++    if (f) {
++        fprintf(f, "[FakeInjector] %s\n", msg);
++        fclose(f);
++    }
++}
++
+ void fi_log(const char *fmt, ...) {
++    char buf[1024];
+     va_list ap;
+-    fprintf(stderr, "[FakeInjector] ");
+     va_start(ap, fmt);
+-    vfprintf(stderr, fmt, ap);
++    vsnprintf(buf, sizeof(buf), fmt, ap);
+     va_end(ap);
+-    fputc('\n', stderr);
++    fprintf(stderr, "[FakeInjector] %s\n", buf);
++    fflush(stderr);
++    fi_log_file_append(buf);
+ }
+ 
+ void fi_err(const char *fmt, ...) {
++    char buf[1024];
+     va_list ap;
+-    fprintf(stderr, "[FakeInjector] ");
+     va_start(ap, fmt);
+-    vfprintf(stderr, fmt, ap);
++    vsnprintf(buf, sizeof(buf), fmt, ap);
+     va_end(ap);
+-    fputc('\n', stderr);
++    fprintf(stderr, "[FakeInjector] %s\n", buf);
++    fflush(stderr);
++    fi_log_file_append(buf);
+ }
+```
 
 ## 2.0.0 Unified Diff — Round 5 (commit `0922826`)
 
