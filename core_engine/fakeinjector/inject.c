@@ -15,7 +15,7 @@
 static const char *SUBSTRATE_TARGET_PATH =
     "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate";
 
-int fi_resign_macho(const char *target_path, const char *team_id, const char *tmp_dir, int preserve_entitlements) {
+static int fi_ldid_pseudosign(const char *target_path, const char *tmp_dir, int preserve_entitlements) {
     char *out = NULL;
     int rc = 0;
 
@@ -48,34 +48,31 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
                 return -1;
             }
             free(out);
-            out = NULL;
-        } else {
-            /* Target has no embedded entitlements — ad-hoc sign is acceptable */
-            free(ent_xml);
-            char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
-            rc = run_tool(sign_argv, &out);
-            if (rc != 0) {
-                fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
-                free(out);
-                return -1;
-            }
-            free(out);
-            out = NULL;
+            return 0;
         }
-    } else {
-        char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
-        rc = run_tool(sign_argv, &out);
-        if (rc != 0) {
-            fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
-            free(out);
-            return -1;
-        }
-        free(out);
-        out = NULL;
+        /* Target has no embedded entitlements — ad-hoc sign is acceptable */
+        free(ent_xml);
     }
 
+    char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
+    rc = run_tool(sign_argv, &out);
+    if (rc != 0) {
+        fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
+        free(out);
+        return -1;
+    }
+    free(out);
+    return 0;
+}
+
+int fi_resign_macho(const char *target_path, const char *team_id, const char *tmp_dir, int preserve_entitlements) {
+    if (fi_ldid_pseudosign(target_path, tmp_dir, preserve_entitlements) != 0) {
+        return -1;
+    }
+
+    char *out = NULL;
     char *ct_argv[] = {"ct", "-r", "-i", (char *)target_path, "-t", (char *)team_id, NULL};
-    rc = run_tool(ct_argv, &out);
+    int rc = run_tool(ct_argv, &out);
     if (rc != 0) {
         fi_err("ct bypass failed (rc=%d): %s", rc, out ? out : "");
         free(out);
@@ -270,8 +267,16 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
     int need_substrate = 0;
     if (macho_list_substrate_dylibs(tmp_plugin_bin, &sub_list, &sub_count) == 0 && sub_count > 0) {
         need_substrate = 1;
+        int did_pseudo = 0;
         for (int i = 0; i < sub_count; i++) {
             if (strcmp(sub_list[i], SUBSTRATE_TARGET_PATH) != 0) {
+                if (!did_pseudo) {
+                    if (fi_ldid_pseudosign(tmp_plugin_bin, tmp_dir, 0) != 0) {
+                        macho_free_string_list(sub_list, sub_count);
+                        goto cleanup;
+                    }
+                    did_pseudo = 1;
+                }
                 char *out = NULL;
                 char *argv[] = {"install_name_tool", "-change", sub_list[i],
                                 (char *)SUBSTRATE_TARGET_PATH, tmp_plugin_bin, NULL};
@@ -414,7 +419,11 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
 
     /* 7. Patch + re-sign target Mach-O */
     if (!macho_has_rpath(target_path, "@executable_path/Frameworks")) {
-        fi_log("Step 7: patch rpath");
+        fi_log("Step 7: patch rpath (pseudosign first to normalize __LINKEDIT)");
+        if (fi_ldid_pseudosign(target_path, tmp_dir, 1) != 0) {
+            goto rollback;
+        }
+        target_modified = 1;
         char *out = NULL;
         char *rargv[] = {"install_name_tool", "-add_rpath", "@executable_path/Frameworks", target_path, NULL};
         int rrc = run_tool(rargv, &out);
@@ -424,7 +433,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
             goto rollback;
         }
         free(out);
-        target_modified = 1;
+        fi_log("Step 7: patch rpath done");
     }
 
     if (!macho_has_dylib(target_path, load_name)) {
