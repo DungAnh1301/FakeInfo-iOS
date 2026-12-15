@@ -168,7 +168,8 @@ int macho_has_rpath(const char *path, const char *rpath) {
             if (noff < lc->cmdsize) {
                 size_t maxlen = lc->cmdsize - noff;
                 const char *str = (const char *)(s + pos + noff);
-                if (strnlen(str, maxlen) == strlen(rpath) && strncmp(str, rpath, maxlen) == 0) {
+                size_t slen = strnlen(str, maxlen);
+                if (slen == strlen(rpath) && memcmp(str, rpath, slen) == 0) {
                     found = 1;
                     break;
                 }
@@ -206,7 +207,8 @@ int macho_has_dylib(const char *path, const char *load_name) {
             if (noff < lc->cmdsize) {
                 size_t maxlen = lc->cmdsize - noff;
                 const char *str = (const char *)(s + pos + noff);
-                if (strnlen(str, maxlen) == strlen(load_name) && strncmp(str, load_name, maxlen) == 0) {
+                size_t slen = strnlen(str, maxlen);
+                if (slen == strlen(load_name) && memcmp(str, load_name, slen) == 0) {
                     found = 1;
                     break;
                 }

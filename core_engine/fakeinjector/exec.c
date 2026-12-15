@@ -4,7 +4,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <poll.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,13 +118,22 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
     posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
     posix_spawn_file_actions_addclose(&actions, pipe_fd[1]);
 
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+#ifdef __APPLE__
+    extern int posix_spawnattr_set_persona_np(posix_spawnattr_t *, int, uint32_t);
+    posix_spawnattr_set_persona_np(&attr, 99, 1);
+#endif
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+
     pid_t pid = 0;
     int sret;
     if (has_abs) {
-        sret = posix_spawn(&pid, tool_path, &actions, NULL, argv, environ);
+        sret = posix_spawn(&pid, tool_path, &actions, &attr, argv, environ);
     } else {
-        sret = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+        sret = posix_spawnp(&pid, argv[0], &actions, &attr, argv, environ);
     }
+    posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     close(pipe_fd[1]);
 
@@ -132,27 +143,55 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
         return 127;
     }
 
+    int fl = fcntl(pipe_fd[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(pipe_fd[0], F_SETFL, fl | O_NONBLOCK);
+
     size_t cap = 4096, len = 0;
     char *buf = malloc(cap);
-    if (buf) {
-        ssize_t rd;
-        while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
-            len += (size_t)rd;
-            if (cap - len - 1 < 1024) {
-                size_t ncap = cap * 2;
-                if (ncap > 2 * 1024 * 1024) break;
-                char *nb = realloc(buf, ncap);
-                if (!nb) break;
-                buf = nb;
-                cap = ncap;
+    int child_done = 0;
+    int status = 0;
+    while (!child_done) {
+        if (buf) {
+            ssize_t rd;
+            while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
+                len += (size_t)rd;
+                if (cap - len - 1 < 1024) {
+                    size_t ncap = cap * 2;
+                    if (ncap > 2 * 1024 * 1024) break;
+                    char *nb = realloc(buf, ncap);
+                    if (!nb) break;
+                    buf = nb;
+                    cap = ncap;
+                }
             }
         }
-        buf[len] = '\0';
+        pid_t wr = waitpid(pid, &status, WNOHANG);
+        if (wr == pid) {
+            if (buf) {
+                ssize_t rd;
+                while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
+                    len += (size_t)rd;
+                    if (cap - len - 1 < 1024) {
+                        size_t ncap = cap * 2;
+                        if (ncap > 2 * 1024 * 1024) break;
+                        char *nb = realloc(buf, ncap);
+                        if (!nb) break;
+                        buf = nb;
+                        cap = ncap;
+                    }
+                }
+            }
+            child_done = 1;
+        } else if (wr < 0 && errno != EINTR) {
+            child_done = 1;
+        } else {
+            struct pollfd pfd = { .fd = pipe_fd[0], .events = POLLIN };
+            poll(&pfd, 1, 50);
+        }
     }
+    if (buf) buf[len] = '\0';
     close(pipe_fd[0]);
 
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
                   : (WIFSIGNALED(status) ? (128 + WTERMSIG(status)) : 1);
 

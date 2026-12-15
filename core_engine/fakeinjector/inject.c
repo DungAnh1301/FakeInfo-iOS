@@ -98,8 +98,15 @@ static int cmp_cand(const void *a, const void *b) {
     return strcmp(ca->sort_name, cb->sort_name);
 }
 
-static int select_target_macho(const AppBundleInfo *app, char *out_target, size_t out_sz, int *out_cryptid) {
+static int select_target_macho(const AppBundleInfo *app,
+                               const char *exclude_name,
+                               char *out_target, size_t out_sz,
+                               int *out_cryptid) {
     int main_crypt = macho_cryptid(app->executable_path);
+    if (main_crypt < 0) {
+        fi_err("Cannot read Mach-O header: %s", app->executable_path);
+        return -1;
+    }
     if (main_crypt == 0) {
         snprintf(out_target, out_sz, "%s", app->executable_path);
         *out_cryptid = 0;
@@ -126,6 +133,7 @@ static int select_target_macho(const AppBundleInfo *app, char *out_target, size_
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] == '.') continue;
         if (is_ignored_framework_entry(de->d_name)) continue;
+        if (exclude_name && strcasecmp(de->d_name, exclude_name) == 0) continue;
 
         char entry_path[1024], bin_path[1024];
         if (fi_path_join(entry_path, sizeof(entry_path), fw_dir, de->d_name) != 0) continue;
@@ -209,6 +217,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
     int backup_created_here = 0;
     int deployed_plugin = 0;
     int deployed_substrate = 0;
+    int plugin_preexisted = 0;
+    int substrate_preexisted = 0;
     char target_path[1024] = {0};
     char backup_path[1060] = {0};
     char deployed_plugin_path[1024] = {0};
@@ -309,7 +319,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
 
     /* 4. Select target Mach-O */
     int target_cryptid = -1;
-    if (select_target_macho(&app, target_path, sizeof(target_path), &target_cryptid) != 0) {
+    if (select_target_macho(&app, base_name, target_path, sizeof(target_path), &target_cryptid) != 0) {
         goto cleanup;
     }
     fi_log("Target Mach-O: %s (cryptid=%d, teamID=%s, need_substrate=%d)",
@@ -343,7 +353,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
     if (fi_path_join(deployed_plugin_path, sizeof(deployed_plugin_path), fw_dir, base_name) != 0) {
         goto rollback;
     }
-    if (fi_path_exists(deployed_plugin_path)) {
+    plugin_preexisted = fi_path_exists(deployed_plugin_path);
+    if (plugin_preexisted) {
         fi_remove_recursive(deployed_plugin_path);
     }
     if (fi_copy_recursive(tmp_plugin, deployed_plugin_path) != 0) {
@@ -366,7 +377,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
         if (fi_path_join(deployed_substrate_path, sizeof(deployed_substrate_path), fw_dir, "CydiaSubstrate.framework") != 0) {
             goto rollback;
         }
-        if (fi_path_exists(deployed_substrate_path)) {
+        substrate_preexisted = fi_path_exists(deployed_substrate_path);
+        if (substrate_preexisted) {
             fi_remove_recursive(deployed_substrate_path);
         }
         if (fi_copy_recursive(tmp_sub_fw, deployed_substrate_path) != 0) {
@@ -429,10 +441,10 @@ rollback:
         char *mv_argv[] = {"mv", "-f", backup_path, target_path, NULL};
         run_tool(mv_argv, NULL);
     }
-    if (deployed_plugin && deployed_plugin_path[0]) {
+    if (deployed_plugin && deployed_plugin_path[0] && !plugin_preexisted) {
         fi_remove_recursive(deployed_plugin_path);
     }
-    if (deployed_substrate && deployed_substrate_path[0] && backup_created_here) {
+    if (deployed_substrate && deployed_substrate_path[0] && !substrate_preexisted) {
         fi_remove_recursive(deployed_substrate_path);
     }
 
