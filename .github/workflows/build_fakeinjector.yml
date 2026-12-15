@@ -1,0 +1,29 @@
+name: Build FakeInjector (ARM64 C11)
+
+on:
+  push:
+    branches: [webkit-fix]
+    paths:
+      - 'core_engine/fakeinjector/**'
+      - '.github/workflows/build_fakeinjector.yml'
+  workflow_dispatch:
+
+jobs:
+  build-fakeinjector:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile FakeInjector (ARM64 iOS)
+        run: |
+          cd core_engine/fakeinjector
+          make
+          file ../../resources/bin/FakeInjector
+          otool -L ../../resources/bin/FakeInjector
+          codesign -dvv ../../resources/bin/FakeInjector || true
+
+      - name: Upload FakeInjector artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FakeInjector-arm64
+          path: resources/bin/FakeInjector
