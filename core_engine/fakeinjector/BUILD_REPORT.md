@@ -7,30 +7,277 @@
 | CLI & arg parser | `core_engine/fakeinjector/main.c` | Manual arg parser (`inject` / `eject`, `--flag value` & `--flag=value`, flexible positional order, `--all` XOR `--path`, exit `0`/`1`/`64`) |
 | Bundle & TeamID resolver | `core_engine/fakeinjector/resolve.h`, `resolve.c` | Exact `MCMMetadataIdentifier` match (preserving `#001`), CoreFoundation `Info.plist` parser, `TeamID` from `embedded.mobileprovision` -> Mach-O `CodeDirectory` fallback |
 | Minimal Mach-O parser | `core_engine/fakeinjector/macho.h`, `macho.c` | Thin + Fat ARM64 parser: `macho_is_arm64`, `macho_cryptid` (`LC_ENCRYPTION_INFO`/`LC_ENCRYPTION_INFO_64`), `macho_has_rpath` (`LC_RPATH`), `macho_has_dylib`, substrate scan, `CodeDirectory` TeamID extraction |
-| Subprocess wrapper | `core_engine/fakeinjector/exec.h`, `exec.c` | `posix_spawn` wrapper (`run_tool`, `run_tool_stdout`), `_NSGetExecutablePath()` dirname resolution (no 20-byte Bundle ID lookup) |
+| Subprocess wrapper | `core_engine/fakeinjector/exec.h`, `exec.c` | `posix_spawn` wrapper (`run_tool`, `run_tool_stdout`) with persona 99 + `POSIX_SPAWN_SETPGROUP` + non-blocking `poll()` pipe drain, `_NSGetExecutablePath()` dirname resolution |
 | Manifest manager | `core_engine/fakeinjector/manifest.h`, `manifest.c` | `<App>.app/.fakeinjector.manifest` (`type=...	name=...	path=...	timestamp=...`) |
-| Inject pipeline + rollback | `core_engine/fakeinjector/inject.h`, `inject.c` | Conditional `CydiaSubstrate.framework` deployment (`need_substrate` check), FairPlay `cryptid != 0` fallback scan, `.troll-fools.bak` preservation, `install_name_tool` + `insert_dylib` + `ldid -e/-S` + `ct -r -i -t`, full rollback on error |
-| Eject pipeline | `core_engine/fakeinjector/eject.h`, `eject.c` | `--all` restore + manifest/heuristic cleanup (idempotent); `--path` `optool uninstall` + re-sign + auto-restore when last plugin removed |
+| Inject pipeline + rollback | `core_engine/fakeinjector/inject.h`, `inject.c` | Conditional `CydiaSubstrate.framework` deployment, FairPlay `cryptid != 0` fallback scan (`cryptid < 0` error guard + `exclude_name` self-patch guard), `.troll-fools.bak` preservation, `install_name_tool` + `insert_dylib` + `ldid -e/-S` + `ct -r -i -t`, preexistence-aware rollback |
+| Eject pipeline | `core_engine/fakeinjector/eject.h`, `eject.c` | `--all` idempotent guard + restore + manifest/heuristic cleanup; `--path` `optool uninstall` + re-sign + auto-restore when last plugin removed |
 | File & logging utils | `core_engine/fakeinjector/util.h`, `util.c` | `mkdtemp`, recursive copy/remove/chown, `[FakeInjector] ` stderr logs, optional `shasum -a 256` logging |
 | Build system & docs | `core_engine/fakeinjector/Makefile`, `core_engine/fakeinjector/README.md` | Cross-compile via `IPHONEOS_SDK` / `THEOS_SDK` / `xcrun --sdk iphoneos` |
-| CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 build on `macos-15-intel` |
+| CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified)
+## 2. Build & Binary Verification (Verified — 6 review catches applied)
 
-- **GitHub Actions Run:** `49500353982` (`Build FakeInjector (ARM64 C11)`, commit `40f7add`) — **PASS (22s)**
+- **Status:** **6 review catches applied** (`exec.c` Catch 1, `inject.c` Catch 2/5/6, `macho.c` Catch 3, `eject.c` Catch 4)
+- **GitHub Actions Run:** `49501696732` (`Build FakeInjector (ARM64 C11)`, commit `29fae1f` over `38cf0be`) — **PASS (15s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
-  - Size: `91,808` bytes (~89.7 KB vs `XoaInfocmd`'s 6,777,910 bytes)
-  - SHA-256: `7398e7961297bb5ab831ae60ca40eea969d5896977a3d64ce0e7435d76e212a0`
+  - Size: `92,240` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
+  - SHA-256: `478245ffe24d62ea5998546d9aa036a74ebdf2ebaf543f2ba9e2834313b4b952`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, ad-hoc signed)
+  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `"Nothing to eject for"`, `"Cannot read Mach-O header"`
+  - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, `CodeDirectory slot 0x0: ver=0x20400 flags=0x2 (ad-hoc=True)`)
 
-## 3. Ready-to-Apply Swap Patch for `core_engine/loader_universal.c` (NOT applied yet)
+## 3. Unified Diff of 6 Review Catches (commit `38cf0be`)
+
+```diff
+diff --git a/core_engine/fakeinjector/eject.c b/core_engine/fakeinjector/eject.c
+index 291b8fc..ed70e64 100644
+--- a/core_engine/fakeinjector/eject.c
++++ b/core_engine/fakeinjector/eject.c
+@@ -111,6 +111,22 @@ int fi_cmd_eject_all(const char *bundle_id) {
+         return 1;
+     }
+ 
++    /* Idempotent guard: nothing to eject */
++    {
++        BackupPair *probe = NULL;
++        int pcount = 0;
++        collect_backups_in_dir(app.app_dir, &probe, &pcount, 0);
++        free(probe);
++        ManifestEntry *ment = NULL;
++        int mcount_probe = 0;
++        int has_m = (manifest_load(app.app_dir, &ment, &mcount_probe) == 0);
++        free(ment);
++        if (pcount == 0 && !has_m) {
++            fi_log("Nothing to eject for %s (idempotent)", bundle_id);
++            return 0;
++        }
++    }
++
+     char fw_dir[1024];
+     fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks");
+ 
+diff --git a/core_engine/fakeinjector/exec.c b/core_engine/fakeinjector/exec.c
+index 40d34e8..2feb512 100644
+--- a/core_engine/fakeinjector/exec.c
++++ b/core_engine/fakeinjector/exec.c
+@@ -4,7 +4,9 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <mach-o/dyld.h>
++#include <poll.h>
+ #include <spawn.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -116,13 +118,22 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
+     posix_spawn_file_actions_addclose(&actions, pipe_fd[0]);
+     posix_spawn_file_actions_addclose(&actions, pipe_fd[1]);
+ 
++    posix_spawnattr_t attr;
++    posix_spawnattr_init(&attr);
++#ifdef __APPLE__
++    extern int posix_spawnattr_set_persona_np(posix_spawnattr_t *, int, uint32_t);
++    posix_spawnattr_set_persona_np(&attr, 99, 1);
++#endif
++    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
++
+     pid_t pid = 0;
+     int sret;
+     if (has_abs) {
+-        sret = posix_spawn(&pid, tool_path, &actions, NULL, argv, environ);
++        sret = posix_spawn(&pid, tool_path, &actions, &attr, argv, environ);
+     } else {
+-        sret = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
++        sret = posix_spawnp(&pid, argv[0], &actions, &attr, argv, environ);
+     }
++    posix_spawnattr_destroy(&attr);
+     posix_spawn_file_actions_destroy(&actions);
+     close(pipe_fd[1]);
+ 
+@@ -132,27 +143,55 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
+         return 127;
+     }
+ 
++    int fl = fcntl(pipe_fd[0], F_GETFL, 0);
++    if (fl >= 0) fcntl(pipe_fd[0], F_SETFL, fl | O_NONBLOCK);
++
+     size_t cap = 4096, len = 0;
+     char *buf = malloc(cap);
+-    if (buf) {
+-        ssize_t rd;
+-        while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
+-            len += (size_t)rd;
+-            if (cap - len - 1 < 1024) {
+-                size_t ncap = cap * 2;
+-                if (ncap > 2 * 1024 * 1024) break;
+-                char *nb = realloc(buf, ncap);
+-                if (!nb) break;
+-                buf = nb;
+-                cap = ncap;
++    int child_done = 0;
++    int status = 0;
++    while (!child_done) {
++        if (buf) {
++            ssize_t rd;
++            while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
++                len += (size_t)rd;
++                if (cap - len - 1 < 1024) {
++                    size_t ncap = cap * 2;
++                    if (ncap > 2 * 1024 * 1024) break;
++                    char *nb = realloc(buf, ncap);
++                    if (!nb) break;
++                    buf = nb;
++                    cap = ncap;
++                }
+             }
+         }
+-        buf[len] = '\0';
++        pid_t wr = waitpid(pid, &status, WNOHANG);
++        if (wr == pid) {
++            if (buf) {
++                ssize_t rd;
++                while ((rd = read(pipe_fd[0], buf + len, cap - len - 1)) > 0) {
++                    len += (size_t)rd;
++                    if (cap - len - 1 < 1024) {
++                        size_t ncap = cap * 2;
++                        if (ncap > 2 * 1024 * 1024) break;
++                        char *nb = realloc(buf, ncap);
++                        if (!nb) break;
++                        buf = nb;
++                        cap = ncap;
++                    }
++                }
++            }
++            child_done = 1;
++        } else if (wr < 0 && errno != EINTR) {
++            child_done = 1;
++        } else {
++            struct pollfd pfd = { .fd = pipe_fd[0], .events = POLLIN };
++            poll(&pfd, 1, 50);
++        }
+     }
++    if (buf) buf[len] = '\0';
+     close(pipe_fd[0]);
+ 
+-    int status = 0;
+-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+     int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
+                   : (WIFSIGNALED(status) ? (128 + WTERMSIG(status)) : 1);
+ 
+diff --git a/core_engine/fakeinjector/inject.c b/core_engine/fakeinjector/inject.c
+index 5809db5..9839494 100644
+--- a/core_engine/fakeinjector/inject.c
++++ b/core_engine/fakeinjector/inject.c
+@@ -98,8 +98,15 @@ static int cmp_cand(const void *a, const void *b) {
+     return strcmp(ca->sort_name, cb->sort_name);
+ }
+ 
+-static int select_target_macho(const AppBundleInfo *app, char *out_target, size_t out_sz, int *out_cryptid) {
++static int select_target_macho(const AppBundleInfo *app,
++                               const char *exclude_name,
++                               char *out_target, size_t out_sz,
++                               int *out_cryptid) {
+     int main_crypt = macho_cryptid(app->executable_path);
++    if (main_crypt < 0) {
++        fi_err("Cannot read Mach-O header: %s", app->executable_path);
++        return -1;
++    }
+     if (main_crypt == 0) {
+         snprintf(out_target, out_sz, "%s", app->executable_path);
+         *out_cryptid = 0;
+@@ -126,6 +133,7 @@ static int select_target_macho(const AppBundleInfo *app, char *out_target, size_
+     while ((de = readdir(d)) != NULL) {
+         if (de->d_name[0] == '.') continue;
+         if (is_ignored_framework_entry(de->d_name)) continue;
++        if (exclude_name && strcasecmp(de->d_name, exclude_name) == 0) continue;
+ 
+         char entry_path[1024], bin_path[1024];
+         if (fi_path_join(entry_path, sizeof(entry_path), fw_dir, de->d_name) != 0) continue;
+@@ -209,6 +217,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+     int backup_created_here = 0;
+     int deployed_plugin = 0;
+     int deployed_substrate = 0;
++    int plugin_preexisted = 0;
++    int substrate_preexisted = 0;
+     char target_path[1024] = {0};
+     char backup_path[1060] = {0};
+     char deployed_plugin_path[1024] = {0};
+@@ -309,7 +319,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+ 
+     /* 4. Select target Mach-O */
+     int target_cryptid = -1;
+-    if (select_target_macho(&app, target_path, sizeof(target_path), &target_cryptid) != 0) {
++    if (select_target_macho(&app, base_name, target_path, sizeof(target_path), &target_cryptid) != 0) {
+         goto cleanup;
+     }
+     fi_log("Target Mach-O: %s (cryptid=%d, teamID=%s, need_substrate=%d)",
+@@ -343,7 +353,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+     if (fi_path_join(deployed_plugin_path, sizeof(deployed_plugin_path), fw_dir, base_name) != 0) {
+         goto rollback;
+     }
+-    if (fi_path_exists(deployed_plugin_path)) {
++    plugin_preexisted = fi_path_exists(deployed_plugin_path);
++    if (plugin_preexisted) {
+         fi_remove_recursive(deployed_plugin_path);
+     }
+     if (fi_copy_recursive(tmp_plugin, deployed_plugin_path) != 0) {
+@@ -366,7 +377,8 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+         if (fi_path_join(deployed_substrate_path, sizeof(deployed_substrate_path), fw_dir, "CydiaSubstrate.framework") != 0) {
+             goto rollback;
+         }
+-        if (fi_path_exists(deployed_substrate_path)) {
++        substrate_preexisted = fi_path_exists(deployed_substrate_path);
++        if (substrate_preexisted) {
+             fi_remove_recursive(deployed_substrate_path);
+         }
+         if (fi_copy_recursive(tmp_sub_fw, deployed_substrate_path) != 0) {
+@@ -429,10 +441,10 @@ rollback:
+         char *mv_argv[] = {"mv", "-f", backup_path, target_path, NULL};
+         run_tool(mv_argv, NULL);
+     }
+-    if (deployed_plugin && deployed_plugin_path[0]) {
++    if (deployed_plugin && deployed_plugin_path[0] && !plugin_preexisted) {
+         fi_remove_recursive(deployed_plugin_path);
+     }
+-    if (deployed_substrate && deployed_substrate_path[0] && backup_created_here) {
++    if (deployed_substrate && deployed_substrate_path[0] && !substrate_preexisted) {
+         fi_remove_recursive(deployed_substrate_path);
+     }
+ 
+diff --git a/core_engine/fakeinjector/macho.c b/core_engine/fakeinjector/macho.c
+index 50fe72a..c154e7c 100644
+--- a/core_engine/fakeinjector/macho.c
++++ b/core_engine/fakeinjector/macho.c
+@@ -168,7 +168,8 @@ int macho_has_rpath(const char *path, const char *rpath) {
+             if (noff < lc->cmdsize) {
+                 size_t maxlen = lc->cmdsize - noff;
+                 const char *str = (const char *)(s + pos + noff);
+-                if (strnlen(str, maxlen) == strlen(rpath) && strncmp(str, rpath, maxlen) == 0) {
++                size_t slen = strnlen(str, maxlen);
++                if (slen == strlen(rpath) && memcmp(str, rpath, slen) == 0) {
+                     found = 1;
+                     break;
+                 }
+@@ -206,7 +207,8 @@ int macho_has_dylib(const char *path, const char *load_name) {
+             if (noff < lc->cmdsize) {
+                 size_t maxlen = lc->cmdsize - noff;
+                 const char *str = (const char *)(s + pos + noff);
+-                if (strnlen(str, maxlen) == strlen(load_name) && strncmp(str, load_name, maxlen) == 0) {
++                size_t slen = strnlen(str, maxlen);
++                if (slen == strlen(load_name) && memcmp(str, load_name, slen) == 0) {
+                     found = 1;
+                     break;
+                 }
+```
+
+## 4. Ready-to-Apply Swap Patch for `core_engine/loader_universal.c` (NOT applied yet)
 
 Per constraints, `core_engine/loader_universal.c` was **not** modified in this step. When ready after on-device testing, swap `XoaInfocmd` -> `FakeInjector` at lines 1473, 1481, 1504, 1553, 1556, 1560:
 
@@ -40,7 +287,7 @@ Per constraints, `core_engine/loader_universal.c` was **not** modified in this s
 ```
 and change `run_tool_spawn("XoaInfocmd", ...)` -> `run_tool_spawn("FakeInjector", ...)`.
 
-## 4. Verification Status & Remaining Live Device Checks
+## 5. Verification Status & Remaining Live Device Checks
 
-- **Verified:** Static compilation (`-Wall -Wextra -Werror`), ARM64 Mach-O structure, dependency purity (`CoreFoundation` + `libSystem` only), ad-hoc `LC_CODE_SIGNATURE`.
+- **Verified:** Static compilation (`-Wall -Wextra -Werror`, 0 warnings, 0 errors), ARM64 Mach-O structure, dependency purity (`CoreFoundation` + `libSystem` only), ad-hoc `LC_CODE_SIGNATURE`, all 6 review catches present in compiled binary.
 - **Pending on live SE 2 hardware:** On-device execution of Milestones 1–4 (`DeviceProbe`, `TikTok1`, `TikTok v48.2.0`, edge cases) once `resources/bin/FakeInjector` is deployed to the device.
