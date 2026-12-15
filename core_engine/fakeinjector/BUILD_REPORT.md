@@ -16,20 +16,132 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — round 7: fi_resign_macho entitlement fallback fix)
+## 2. Build & Binary Verification (Verified — round 8: pseudosign before install_name_tool to normalize TrollStore __LINKEDIT)
 
-- **Status:** **round 7: fi_resign_macho entitlement fallback fix** (on top of rounds 1–6)
-- **GitHub Actions Run:** `49515376024` (`Build FakeInjector (ARM64 C11)`, commit `1618701`) — **PASS (20s)**
+- **Status:** **round 8: pseudosign before `install_name_tool` to normalize TrollStore `__LINKEDIT`** (fixes M1 Step 7 `install_name_tool` fatal error captured in `/var/mobile/Media/fakeinjector_last.log`)
+- **GitHub Actions Run:** `49516863591` (`Build FakeInjector (ARM64 C11)`, commit `748119a`) — **PASS (32s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
-  - Size: `92,288` bytes
-  - SHA-256: `e250f1508f1ac63aca83cfc45047f7ad951d80355f4cf74456af66717d12f55f`
+  - Size: `92,336` bytes
+  - SHA-256: `cd351d2653adf68b234dd35035dee4fa4468bb14a32e44388147f60dfbf43b32`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Verified strings: `"ldid -e failed"`, `"Step 5: backup"`, `"fakeinjector_last.log"`
+  - Verified strings: `"normalize __LINKEDIT"`, `"ldid -e failed"`, `"Step 5: backup"`, `"fakeinjector_last.log"`
+
+### Unified Diff — Round 8 (commit `748119a`)
+
+```diff
+diff --git a/core_engine/fakeinjector/inject.c b/core_engine/fakeinjector/inject.c
+index 08f9cd5..17709ac 100644
+--- a/core_engine/fakeinjector/inject.c
++++ b/core_engine/fakeinjector/inject.c
+@@ -15,7 +15,7 @@
+ static const char *SUBSTRATE_TARGET_PATH =
+     "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate";
+ 
+-int fi_resign_macho(const char *target_path, const char *team_id, const char *tmp_dir, int preserve_entitlements) {
++static int fi_ldid_pseudosign(const char *target_path, const char *tmp_dir, int preserve_entitlements) {
+     char *out = NULL;
+     int rc = 0;
+ 
+@@ -48,34 +48,31 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
+                 return -1;
+             }
+             free(out);
+-            out = NULL;
+-        } else {
+-            /* Target has no embedded entitlements — ad-hoc sign is acceptable */
+-            free(ent_xml);
+-            char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
+-            rc = run_tool(sign_argv, &out);
+-            if (rc != 0) {
+-                fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
+-                free(out);
+-                return -1;
+-            }
+-            free(out);
+-            out = NULL;
+-        }
+-    } else {
+-        char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
+-        rc = run_tool(sign_argv, &out);
+-        if (rc != 0) {
+-            fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
+-            free(out);
+-            return -1;
++            return 0;
+         }
++        /* Target has no embedded entitlements — ad-hoc sign is acceptable */
++        free(ent_xml);
++    }
++
++    char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
++    rc = run_tool(sign_argv, &out);
++    if (rc != 0) {
++        fi_err("ldid -S failed (rc=%d): %s", rc, out ? out : "");
+         free(out);
+-        out = NULL;
++        return -1;
++    }
++    free(out);
++    return 0;
++}
++
++int fi_resign_macho(const char *target_path, const char *team_id, const char *tmp_dir, int preserve_entitlements) {
++    if (fi_ldid_pseudosign(target_path, tmp_dir, preserve_entitlements) != 0) {
++        return -1;
+     }
+ 
++    char *out = NULL;
+     char *ct_argv[] = {"ct", "-r", "-i", (char *)target_path, "-t", (char *)team_id, NULL};
+-    rc = run_tool(ct_argv, &out);
++    int rc = run_tool(ct_argv, &out);
+     if (rc != 0) {
+         fi_err("ct bypass failed (rc=%d): %s", rc, out ? out : "");
+         free(out);
+@@ -270,8 +267,16 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+     int need_substrate = 0;
+     if (macho_list_substrate_dylibs(tmp_plugin_bin, &sub_list, &sub_count) == 0 && sub_count > 0) {
+         need_substrate = 1;
++        int did_pseudo = 0;
+         for (int i = 0; i < sub_count; i++) {
+             if (strcmp(sub_list[i], SUBSTRATE_TARGET_PATH) != 0) {
++                if (!did_pseudo) {
++                    if (fi_ldid_pseudosign(tmp_plugin_bin, tmp_dir, 0) != 0) {
++                        macho_free_string_list(sub_list, sub_count);
++                        goto cleanup;
++                    }
++                    did_pseudo = 1;
++                }
+                 char *out = NULL;
+                 char *argv[] = {"install_name_tool", "-change", sub_list[i],
+                                 (char *)SUBSTRATE_TARGET_PATH, tmp_plugin_bin, NULL};
+@@ -414,7 +419,11 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+ 
+     /* 7. Patch + re-sign target Mach-O */
+     if (!macho_has_rpath(target_path, "@executable_path/Frameworks")) {
+-        fi_log("Step 7: patch rpath");
++        fi_log("Step 7: patch rpath (pseudosign first to normalize __LINKEDIT)");
++        if (fi_ldid_pseudosign(target_path, tmp_dir, 1) != 0) {
++            goto rollback;
++        }
++        target_modified = 1;
+         char *out = NULL;
+         char *rargv[] = {"install_name_tool", "-add_rpath", "@executable_path/Frameworks", target_path, NULL};
+         int rrc = run_tool(rargv, &out);
+@@ -424,7 +433,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak)
+             goto rollback;
+         }
+         free(out);
+-        target_modified = 1;
++        fi_log("Step 7: patch rpath done");
+     }
+ 
+     if (!macho_has_dylib(target_path, load_name)) {
+```
 
 ### Unified Diff — Round 7 (commit `1618701`)
 
