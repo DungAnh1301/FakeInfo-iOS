@@ -16,21 +16,113 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — 6 review catches applied)
+## 2. Build & Binary Verification (Verified — round 2: catch 7 reverted, catch 8 timeout added)
 
-- **Status:** **6 review catches applied** (`exec.c` Catch 1, `inject.c` Catch 2/5/6, `macho.c` Catch 3, `eject.c` Catch 4)
-- **GitHub Actions Run:** `49501696732` (`Build FakeInjector (ARM64 C11)`, commit `29fae1f` over `38cf0be`) — **PASS (15s)**
+- **Status:** **round 2: catch 7 reverted, catch 8 timeout added** (on top of round 1 review catches)
+- **GitHub Actions Run:** `49502788900` (`Build FakeInjector (ARM64 C11)`, commit `5cf5bb8`) — **PASS (29s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
-  - Size: `92,240` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
-  - SHA-256: `478245ffe24d62ea5998546d9aa036a74ebdf2ebaf543f2ba9e2834313b4b952`
+  - Size: `92,288` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
+  - SHA-256: `630759fd7cb56b3c9573a8e163593ac34fcf7cd423869ce5a7efe106e2d61737`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `"Nothing to eject for"`, `"Cannot read Mach-O header"`
+  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `_kill`, `_time`, `"timed out after 60s"`, `"Cannot read Mach-O header"` (and `"Nothing to eject for"` removed)
   - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, `CodeDirectory slot 0x0: ver=0x20400 flags=0x2 (ad-hoc=True)`)
+
+## 2.1 Unified Diff — Round 2 (commit `5cf5bb8`)
+
+```diff
+diff --git a/core_engine/fakeinjector/README.md b/core_engine/fakeinjector/README.md
+index 074bce0..aac3360 100644
+--- a/core_engine/fakeinjector/README.md
++++ b/core_engine/fakeinjector/README.md
+@@ -56,3 +56,13 @@ FakeInjector eject  <bundle_id> --path <dylib_or_framework>
+ | `CydiaSubstrate.framework` | Always deployed on every inject | Deployed **only** when plugin actually links Substrate/Substitute/ElleKit |
+ | Plugin tracking | Heuristic Mach-O scan | Explicit `.fakeinjector.manifest` (with `@rpath/` diff fallback for legacy apps) |
+ | Scope | 7 subcommands (`list`, `view`, `update`, ...) | Focused 2 subcommands (`inject`, `eject`) matching `loader_universal.c` |
++
++## Known Limitations
++
++- **Inject over existing plugin + mid-flight failure:** if a plugin with the
++  same basename already exists in `Frameworks/` and inject fails after
++  deployment, rollback removes the new copy without restoring the previous
++  one. Re-inject to recover. (Catch 10, accepted risk — rare scenario.)
++- **Backups in `PlugIns/` / `Watch/`:** `collect_backups_in_dir` recurses only
++  into `Frameworks/` and `*.framework`. Apps with `.troll-fools.bak` inside
++  `PlugIns/` or `Watch/` are not handled by `eject --all`.
+diff --git a/core_engine/fakeinjector/eject.c b/core_engine/fakeinjector/eject.c
+index ed70e64..291b8fc 100644
+--- a/core_engine/fakeinjector/eject.c
++++ b/core_engine/fakeinjector/eject.c
+@@ -111,22 +111,6 @@ int fi_cmd_eject_all(const char *bundle_id) {
+         return 1;
+     }
+ 
+-    /* Idempotent guard: nothing to eject */
+-    {
+-        BackupPair *probe = NULL;
+-        int pcount = 0;
+-        collect_backups_in_dir(app.app_dir, &probe, &pcount, 0);
+-        free(probe);
+-        ManifestEntry *ment = NULL;
+-        int mcount_probe = 0;
+-        int has_m = (manifest_load(app.app_dir, &ment, &mcount_probe) == 0);
+-        free(ment);
+-        if (pcount == 0 && !has_m) {
+-            fi_log("Nothing to eject for %s (idempotent)", bundle_id);
+-            return 0;
+-        }
+-    }
+-
+     char fw_dir[1024];
+     fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks");
+ 
+diff --git a/core_engine/fakeinjector/exec.c b/core_engine/fakeinjector/exec.c
+index 2feb512..67964e9 100644
+--- a/core_engine/fakeinjector/exec.c
++++ b/core_engine/fakeinjector/exec.c
+@@ -5,12 +5,14 @@
+ #include <fcntl.h>
+ #include <mach-o/dyld.h>
+ #include <poll.h>
++#include <signal.h>
+ #include <spawn.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/wait.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ extern char **environ;
+@@ -150,6 +152,7 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
+     char *buf = malloc(cap);
+     int child_done = 0;
+     int status = 0;
++    time_t deadline = time(NULL) + 60;
+     while (!child_done) {
+         if (buf) {
+             ssize_t rd;
+@@ -165,6 +168,14 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
+                 }
+             }
+         }
++        if (time(NULL) > deadline) {
++            fi_err("Tool %s timed out after 60s", argv[0]);
++            kill(pid, SIGKILL);
++            waitpid(pid, &status, 0);
++            free(buf);
++            close(pipe_fd[0]);
++            return 124;
++        }
+         pid_t wr = waitpid(pid, &status, WNOHANG);
+         if (wr == pid) {
+             if (buf) {
+```
 
 ## 3. Unified Diff of 6 Review Catches (commit `38cf0be`)
 
