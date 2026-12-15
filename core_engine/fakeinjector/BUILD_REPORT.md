@@ -16,20 +16,51 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — round 6: debug log + EEXIST/symlink fix)
+## 2. Build & Binary Verification (Verified — round 7: fi_resign_macho entitlement fallback fix)
 
-- **Status:** **round 6: debug log + EEXIST/symlink fix** (on top of rounds 1–5)
-- **GitHub Actions Run:** `49514556221` (`Build FakeInjector (ARM64 C11)`, commit `ed52938`) — **PASS (23s)**
+- **Status:** **round 7: fi_resign_macho entitlement fallback fix** (on top of rounds 1–6)
+- **GitHub Actions Run:** `49515376024` (`Build FakeInjector (ARM64 C11)`, commit `1618701`) — **PASS (20s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
   - Size: `92,288` bytes
-  - SHA-256: `98440a67d9e1a8bbe43d51ad4051cac69eafad288ba058c4260b2b3862bfde2f`
+  - SHA-256: `e250f1508f1ac63aca83cfc45047f7ad951d80355f4cf74456af66717d12f55f`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Verified strings: `"Step 5: backup"`, `"fakeinjector_last.log"`
+  - Verified strings: `"ldid -e failed"`, `"Step 5: backup"`, `"fakeinjector_last.log"`
+
+### Unified Diff — Round 7 (commit `1618701`)
+
+```diff
+diff --git a/core_engine/fakeinjector/inject.c b/core_engine/fakeinjector/inject.c
+index 364f1c1..08f9cd5 100644
+--- a/core_engine/fakeinjector/inject.c
++++ b/core_engine/fakeinjector/inject.c
+@@ -23,7 +23,12 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
+         char *ent_argv[] = {"ldid", "-e", (char *)target_path, NULL};
+         char *ent_xml = NULL;
+         int erc = run_tool_stdout(ent_argv, &ent_xml);
+-        if (erc == 0 && ent_xml && strstr(ent_xml, "<plist")) {
++        if (erc != 0) {
++            fi_err("ldid -e failed (rc=%d): %s", erc, ent_xml ? ent_xml : "");
++            free(ent_xml);
++            return -1;
++        }
++        if (ent_xml && strstr(ent_xml, "<plist")) {
+             char ent_file[1024];
+             if (fi_path_join(ent_file, sizeof(ent_file), tmp_dir, "ent.xml") != 0 ||
+                 fi_write_all(ent_file, ent_xml, strlen(ent_xml), 0600) != 0) {
+@@ -45,6 +50,7 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
+             free(out);
+             out = NULL;
+         } else {
++            /* Target has no embedded entitlements — ad-hoc sign is acceptable */
+             free(ent_xml);
+             char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
+             rc = run_tool(sign_argv, &out);
+```
 - **Root-cause note on M1 truncated `[FakeInjector]` output:**
   - `core_engine/loader_universal.c:1533` formats `log_out` with `%.240s` (`"Inject failed (rc=%d): %.240s"`), which truncated the stderr output right after the second `[FakeInjector]` prefix!
   - In round 6, `util.c` adds `fflush(stderr)` AND mirrors every `fi_log`/`fi_err` line to `/var/mobile/Media/fakeinjector_last.log` so the complete untruncated failure message can be read directly via Filza WebDAV.
