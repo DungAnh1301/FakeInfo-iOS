@@ -74,7 +74,7 @@ jobs:
       - name: Bundle resources, weak-link WebKitUAHook.dylib & set isolated BundleID
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfoWK.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.XoaInfo" build/Payload/FakeInfoWK.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fakeinfo.pro" build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfoWK.app/
@@ -90,8 +90,10 @@ jobs:
           cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
           cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
           cp -R resources/bin build/Payload/FakeInfoWK.app/
+          python3 tools/patch_xoainfocmd_bid.py build/Payload/FakeInfoWK.app/bin/XoaInfocmd "com.fakeinfo.pro" /tmp/xoainfocmd_ent.plist
+          codesign -f -s - --entitlements /tmp/xoainfocmd_ent.plist build/Payload/FakeInfoWK.app/bin/XoaInfocmd
           mkdir -p build/Payload/FakeInfoWK.app/bins
-          cp -R resources/bin build/Payload/FakeInfoWK.app/bins/bin
+          cp -R build/Payload/FakeInfoWK.app/bin build/Payload/FakeInfoWK.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfoWK.app/
           chmod 0755 build/Payload/FakeInfoWK.app/FakeInfo build/Payload/FakeInfoWK.app/FakeInfoCore build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfoWK.app/DelInfoKC build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/bin/* build/Payload/FakeInfoWK.app/bins/bin/*
           mkdir -p releases

@@ -21,7 +21,7 @@ static void loadWebKitFakeConfigOnce(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        if ([bid hasPrefix:@"com.ienthach."]) return;
+        if ([bid hasPrefix:@"com.ienthach."] || [bid hasPrefix:@"com.fakeinfo."]) return;
 
         NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         NSArray<NSString *> *paths = @[

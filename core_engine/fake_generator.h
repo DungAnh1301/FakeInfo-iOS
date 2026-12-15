@@ -2209,7 +2209,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid))) {
                 should_write = 1;
             }
-            if (!should_write && bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0) {
+            if (!should_write && bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0 && strncmp(bid, "com.fakeinfo.", 13) != 0) {
                 char bp_chk[512] = {0};
                 if (resolve_ios_app_paths(bid, bp_chk, sizeof(bp_chk), NULL, 0, NULL, 0, NULL) == 0 && bp_chk[0]) {
                     char dy1[600], dy2[600];
