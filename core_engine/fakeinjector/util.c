@@ -12,14 +12,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static void fi_log_file_append(const char *msg) {
-    FILE *f = fopen("/var/mobile/Media/fakeinjector_last.log", "a");
-    if (f) {
-        fprintf(f, "[FakeInjector] %s\n", msg);
-        fclose(f);
-    }
-}
-
 void fi_log(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -28,7 +20,6 @@ void fi_log(const char *fmt, ...) {
     va_end(ap);
     fprintf(stderr, "[FakeInjector] %s\n", buf);
     fflush(stderr);
-    fi_log_file_append(buf);
 }
 
 void fi_err(const char *fmt, ...) {
@@ -39,7 +30,6 @@ void fi_err(const char *fmt, ...) {
     va_end(ap);
     fprintf(stderr, "[FakeInjector] %s\n", buf);
     fflush(stderr);
-    fi_log_file_append(buf);
 }
 
 int fi_path_exists(const char *path) {

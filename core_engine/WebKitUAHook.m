@@ -10,6 +10,7 @@ static NSString *g_statusLogPath = nil;
 static BOOL g_shouldHookWebKitUA = NO;
 
 static void logHookEvent(NSString *msg) {
+#ifdef WK_HOOK_DEBUG
     if (!g_statusLogPath.length || !msg.length) return;
     @try {
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -27,6 +28,10 @@ static void logHookEvent(NSString *msg) {
             }
         }
     } @catch (__unused NSException *e) {}
+#else
+    (void)msg;
+    (void)g_statusLogPath;
+#endif
 }
 
 static BOOL isFlagEnabled(id val, BOOL defaultVal) {

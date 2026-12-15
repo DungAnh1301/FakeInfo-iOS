@@ -90,9 +90,10 @@ jobs:
           cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
           cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
           cp -R resources/bin build/Payload/FakeInfoWK.app/
+          rm -f build/Payload/FakeInfoWK.app/bin/XoaInfocmd
+          make -C core_engine/fakeinjector clean all
+          cp resources/bin/FakeInjector build/Payload/FakeInfoWK.app/bin/FakeInjector
           codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/bin/FakeInjector
-          python3 tools/patch_xoainfocmd_bid.py build/Payload/FakeInfoWK.app/bin/XoaInfocmd "com.fakeinfo.pro.app" /tmp/xoainfocmd_ent.plist
-          codesign -f -s - --entitlements /tmp/xoainfocmd_ent.plist build/Payload/FakeInfoWK.app/bin/XoaInfocmd
           mkdir -p build/Payload/FakeInfoWK.app/bins
           cp -R build/Payload/FakeInfoWK.app/bin build/Payload/FakeInfoWK.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfoWK.app/
