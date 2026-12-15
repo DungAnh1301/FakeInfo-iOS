@@ -80,12 +80,11 @@ jobs:
           cp resources/AppIcon*.png build/Payload/FakeInfoWK.app/
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfoWK.app/XoaInfo.dylib
           python3 tools/add_weak_dylib.py build/Payload/FakeInfoWK.app/XoaInfo.dylib "@loader_path/WebKitUAHook.dylib"
-          brew install ldid
-          ldid -S build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
-          ldid -S build/Payload/FakeInfoWK.app/XoaInfo.dylib
+          codesign -f -s - build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
+          codesign -f -s - build/Payload/FakeInfoWK.app/XoaInfo.dylib
           mkdir -p build/Payload/FakeInfoWK.app/Frameworks build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfoWK.app/Frameworks/
-          ldid -S build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
+          codesign -f -s - build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
           cp -R build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/
           cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
           cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
