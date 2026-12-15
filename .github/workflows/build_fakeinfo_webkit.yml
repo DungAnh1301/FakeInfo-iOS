@@ -79,6 +79,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfoWK.app/
           cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfoWK.app/XoaInfo.dylib
+          codesign --remove-signature build/Payload/FakeInfoWK.app/XoaInfo.dylib || true
           python3 tools/add_weak_dylib.py build/Payload/FakeInfoWK.app/XoaInfo.dylib "@loader_path/WebKitUAHook.dylib"
           codesign -f -s - build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
           codesign -f -s - build/Payload/FakeInfoWK.app/XoaInfo.dylib
