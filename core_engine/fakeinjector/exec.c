@@ -15,7 +15,6 @@ extern char **environ;
 
 int fi_get_self_bin_dir(char *out, size_t out_sz) {
     if (!out || out_sz < 4) return -1;
-    uint32_t sz = (uint32_t)out_sz;
     char raw[1024];
     uint32_t rsz = sizeof(raw);
     if (_NSGetExecutablePath(raw, &rsz) != 0) return -1;
