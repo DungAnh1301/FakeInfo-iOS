@@ -16,21 +16,46 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — round 2: catch 7 reverted, catch 8 timeout added)
+## 2. Build & Binary Verification (Verified — round 3: catch 13 eject safety guard added, catch 14 doc fix)
 
-- **Status:** **round 2: catch 7 reverted, catch 8 timeout added** (on top of round 1 review catches)
-- **GitHub Actions Run:** `49502788900` (`Build FakeInjector (ARM64 C11)`, commit `5cf5bb8`) — **PASS (29s)**
+- **Status:** **round 3: catch 13 eject safety guard added, catch 14 doc fix** (on top of round 1 & round 2 review catches)
+- **GitHub Actions Run:** `49503436626` (`Build FakeInjector (ARM64 C11)`, commit `53ca09a`) — **PASS (15s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
   - Size: `92,288` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
-  - SHA-256: `630759fd7cb56b3c9573a8e163593ac34fcf7cd423869ce5a7efe106e2d61737`
+  - SHA-256: `4aeacce1d87cc695efcacd1df8dc712967ff838a71d97aeb3bddf2e6368cac95`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
-  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `_kill`, `_time`, `"timed out after 60s"`, `"Cannot read Mach-O header"` (and `"Nothing to eject for"` removed)
+  - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `_kill`, `_time`, `"timed out after 60s"`, `"Cannot read Mach-O header"`, `"Aborting eject to avoid bricking"`
   - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, `CodeDirectory slot 0x0: ver=0x20400 flags=0x2 (ad-hoc=True)`)
+
+## 2.0 Unified Diff — Round 3 (commit `53ca09a`)
+
+```diff
+diff --git a/core_engine/fakeinjector/eject.c b/core_engine/fakeinjector/eject.c
+index 291b8fc..9809bdf 100644
+--- a/core_engine/fakeinjector/eject.c
++++ b/core_engine/fakeinjector/eject.c
+@@ -152,6 +152,15 @@ int fi_cmd_eject_all(const char *bundle_id) {
+         }
+     }
+ 
++    if (has_manifest && bcount == 0) {
++        fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
++               "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
++        free(entries);
++        free(backups);
++        macho_free_string_list(heuristic_plugins, hcount);
++        return 1;
++    }
++
+     /* 1. Restore all .troll-fools.bak files */
+     for (int i = 0; i < bcount; i++) {
+         char *out = NULL;
+```
 
 ## 2.1 Unified Diff — Round 2 (commit `5cf5bb8`)
 
@@ -124,7 +149,10 @@ index 2feb512..67964e9 100644
              if (buf) {
 ```
 
-## 3. Unified Diff of 6 Review Catches (commit `38cf0be`)
+## 3. Unified Diff of 6 Review Catches (round 1, commit `38cf0be`; catch 4 reverted in round 2)
+
+> Note: catch 4 (eject.c idempotent guard) was reverted in round 2 (commit `5cf5bb8`).
+> The diff below shows the round 1 state for historical reference.
 
 ```diff
 diff --git a/core_engine/fakeinjector/eject.c b/core_engine/fakeinjector/eject.c
