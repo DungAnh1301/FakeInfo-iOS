@@ -10,8 +10,8 @@ OLD_BID = b"com.ienthach.XoaInfo"
 
 def patch_xoainfocmd(bin_path: str, new_bid_str: str, ent_out_path: str) -> None:
     new_bid = new_bid_str.encode("ascii")
-    if len(new_bid) == 0 or len(new_bid) > len(OLD_BID):
-        raise SystemExit(f"New bundle ID must be 1..{len(OLD_BID)} ASCII chars, got {len(new_bid)}")
+    if len(new_bid) != len(OLD_BID):
+        raise SystemExit(f"Swift String requires EXACT length {len(OLD_BID)} ASCII chars, got {len(new_bid)}")
 
     data = bytearray(open(bin_path, "rb").read())
     magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved = struct.unpack_from("<8I", data, 0)
