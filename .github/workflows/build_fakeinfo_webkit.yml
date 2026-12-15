@@ -74,7 +74,7 @@ jobs:
       - name: Bundle resources, weak-link WebKitUAHook.dylib & set isolated BundleID
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfoWK.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.fakeinfo.webkit" build/Payload/FakeInfoWK.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.XoaInfo" build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
           cp resources/AppIcon*.png build/Payload/FakeInfoWK.app/
