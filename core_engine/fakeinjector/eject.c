@@ -152,6 +152,15 @@ int fi_cmd_eject_all(const char *bundle_id) {
         }
     }
 
+    if (has_manifest && bcount == 0) {
+        fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
+               "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
+        free(entries);
+        free(backups);
+        macho_free_string_list(heuristic_plugins, hcount);
+        return 1;
+    }
+
     /* 1. Restore all .troll-fools.bak files */
     for (int i = 0; i < bcount; i++) {
         char *out = NULL;
