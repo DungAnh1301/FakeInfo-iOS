@@ -5,12 +5,14 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -150,6 +152,7 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
     char *buf = malloc(cap);
     int child_done = 0;
     int status = 0;
+    time_t deadline = time(NULL) + 60;
     while (!child_done) {
         if (buf) {
             ssize_t rd;
@@ -164,6 +167,14 @@ static int run_tool_internal(char *const argv[], char **out_buf, int merge_stder
                     cap = ncap;
                 }
             }
+        }
+        if (time(NULL) > deadline) {
+            fi_err("Tool %s timed out after 60s", argv[0]);
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            free(buf);
+            close(pipe_fd[0]);
+            return 124;
         }
         pid_t wr = waitpid(pid, &status, WNOHANG);
         if (wr == pid) {

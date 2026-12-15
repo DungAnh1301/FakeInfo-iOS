@@ -111,22 +111,6 @@ int fi_cmd_eject_all(const char *bundle_id) {
         return 1;
     }
 
-    /* Idempotent guard: nothing to eject */
-    {
-        BackupPair *probe = NULL;
-        int pcount = 0;
-        collect_backups_in_dir(app.app_dir, &probe, &pcount, 0);
-        free(probe);
-        ManifestEntry *ment = NULL;
-        int mcount_probe = 0;
-        int has_m = (manifest_load(app.app_dir, &ment, &mcount_probe) == 0);
-        free(ment);
-        if (pcount == 0 && !has_m) {
-            fi_log("Nothing to eject for %s (idempotent)", bundle_id);
-            return 0;
-        }
-    }
-
     char fw_dir[1024];
     fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks");
 

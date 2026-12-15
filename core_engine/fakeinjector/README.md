@@ -56,3 +56,13 @@ FakeInjector eject  <bundle_id> --path <dylib_or_framework>
 | `CydiaSubstrate.framework` | Always deployed on every inject | Deployed **only** when plugin actually links Substrate/Substitute/ElleKit |
 | Plugin tracking | Heuristic Mach-O scan | Explicit `.fakeinjector.manifest` (with `@rpath/` diff fallback for legacy apps) |
 | Scope | 7 subcommands (`list`, `view`, `update`, ...) | Focused 2 subcommands (`inject`, `eject`) matching `loader_universal.c` |
+
+## Known Limitations
+
+- **Inject over existing plugin + mid-flight failure:** if a plugin with the
+  same basename already exists in `Frameworks/` and inject fails after
+  deployment, rollback removes the new copy without restoring the previous
+  one. Re-inject to recover. (Catch 10, accepted risk — rare scenario.)
+- **Backups in `PlugIns/` / `Watch/`:** `collect_backups_in_dir` recurses only
+  into `Frameworks/` and `*.framework`. Apps with `.troll-fools.bak` inside
+  `PlugIns/` or `Watch/` are not handled by `eject --all`.
