@@ -327,6 +327,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
 
     /* 5. Backup (preserve existing .troll-fools.bak on 2nd+ inject) */
     snprintf(backup_path, sizeof(backup_path), "%s.troll-fools.bak", target_path);
+    fi_log("Step 5: backup %s", backup_path);
     if (!fi_path_exists(backup_path)) {
         fi_log_sha256_optional("target_before", target_path);
         char *out = NULL;
@@ -340,19 +341,27 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
         free(out);
         backup_created_here = 1;
     }
+    fi_log("Step 5: backup done");
 
     /* 6. Deploy into <App>.app/Frameworks/ */
     char fw_dir[1024];
-    if (fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks") != 0 ||
-        fi_mkdir_p(fw_dir, 0755) != 0) {
+    if (fi_path_join(fw_dir, sizeof(fw_dir), app.app_dir, "Frameworks") != 0) {
+        fi_err("path too long: fw_dir");
+        goto rollback;
+    }
+    fi_log("Step 6: mkdir %s", fw_dir);
+    if (fi_mkdir_p(fw_dir, 0755) != 0) {
         fi_err("Failed to create Frameworks directory");
         goto rollback;
     }
+    fi_log("Step 6: mkdir done");
     fi_chown_recursive(fw_dir, 33, 33);
 
     if (fi_path_join(deployed_plugin_path, sizeof(deployed_plugin_path), fw_dir, base_name) != 0) {
+        fi_err("path too long: deployed_plugin_path");
         goto rollback;
     }
+    fi_log("Step 6: copy plugin -> %s", deployed_plugin_path);
     plugin_preexisted = fi_path_exists(deployed_plugin_path);
     if (plugin_preexisted) {
         fi_remove_recursive(deployed_plugin_path);
@@ -361,6 +370,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
         fi_err("Failed to deploy plugin to %s", deployed_plugin_path);
         goto rollback;
     }
+    fi_log("Step 6: copy plugin done");
     deployed_plugin = 1;
     fi_chown_recursive(deployed_plugin_path, 33, 33);
     if (is_dylib) {
@@ -375,8 +385,10 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
 
     if (need_substrate) {
         if (fi_path_join(deployed_substrate_path, sizeof(deployed_substrate_path), fw_dir, "CydiaSubstrate.framework") != 0) {
+            fi_err("path too long: deployed_substrate_path");
             goto rollback;
         }
+        fi_log("Step 6: copy substrate -> %s", deployed_substrate_path);
         substrate_preexisted = fi_path_exists(deployed_substrate_path);
         if (substrate_preexisted) {
             fi_remove_recursive(deployed_substrate_path);
@@ -385,6 +397,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
             fi_err("Failed to deploy CydiaSubstrate.framework");
             goto rollback;
         }
+        fi_log("Step 6: copy substrate done");
         deployed_substrate = 1;
         fi_chown_recursive(deployed_substrate_path, 33, 33);
         char sbin[1024];
@@ -395,6 +408,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
 
     /* 7. Patch + re-sign target Mach-O */
     if (!macho_has_rpath(target_path, "@executable_path/Frameworks")) {
+        fi_log("Step 7: patch rpath");
         char *out = NULL;
         char *rargv[] = {"install_name_tool", "-add_rpath", "@executable_path/Frameworks", target_path, NULL};
         int rrc = run_tool(rargv, &out);
@@ -408,6 +422,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
     }
 
     if (!macho_has_dylib(target_path, load_name)) {
+        fi_log("Step 7: insert_dylib %s", load_name);
         char *out = NULL;
         char *iargv_strong[] = {"insert_dylib", load_name, target_path,
                                 "--inplace", "--overwrite", "--no-strip-codesig", "--all-yes", NULL};
@@ -420,16 +435,20 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
             goto rollback;
         }
         free(out);
+        fi_log("Step 7: insert_dylib done");
         target_modified = 1;
     }
 
+    fi_log("Step 7: resign target");
     if (fi_resign_macho(target_path, app.team_id, tmp_dir, 1) != 0) {
         goto rollback;
     }
+    fi_log("Step 7: resign done");
     chown(target_path, 33, 33);
     chmod(target_path, 0755);
 
     /* 8. Record in manifest */
+    fi_log("Step 8: manifest");
     manifest_append_or_update(app.app_dir, is_fw ? "framework" : "dylib", base_name, load_name);
     fi_log("Injected %s into %s (%s)", base_name, bundle_id, load_name);
     ret = 0;

@@ -12,22 +12,34 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static void fi_log_file_append(const char *msg) {
+    FILE *f = fopen("/var/mobile/Media/fakeinjector_last.log", "a");
+    if (f) {
+        fprintf(f, "[FakeInjector] %s\n", msg);
+        fclose(f);
+    }
+}
+
 void fi_log(const char *fmt, ...) {
+    char buf[1024];
     va_list ap;
-    fprintf(stderr, "[FakeInjector] ");
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fprintf(stderr, "[FakeInjector] %s\n", buf);
+    fflush(stderr);
+    fi_log_file_append(buf);
 }
 
 void fi_err(const char *fmt, ...) {
+    char buf[1024];
     va_list ap;
-    fprintf(stderr, "[FakeInjector] ");
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fprintf(stderr, "[FakeInjector] %s\n", buf);
+    fflush(stderr);
+    fi_log_file_append(buf);
 }
 
 int fi_path_exists(const char *path) {
