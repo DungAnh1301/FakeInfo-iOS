@@ -1497,22 +1497,30 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 char wk_src[1200], wk_dst[1200];
                 snprintf(wk_src, sizeof(wk_src), "%s/WebKitUAHook.dylib", g_app_dir);
                 snprintf(wk_dst, sizeof(wk_dst), "%s/Frameworks/WebKitUAHook.dylib", bundle_p);
-                if (access(wk_src, R_OK) == 0 && copy_binary_file_501(wk_src, wk_dst, 0755) == 0) {
-                    char ct_path[1024], ldid_path[1024], sign_log[512];
-                    snprintf(ldid_path, sizeof(ldid_path), "%s/bin/ldid", g_app_dir);
-                    snprintf(ct_path, sizeof(ct_path), "%s/bin/ct", g_app_dir);
-                    if (access(ldid_path, X_OK) == 0) {
-                        char *largs[] = {ldid_path, "-S", wk_dst, NULL};
-                        memset(sign_log, 0, sizeof(sign_log));
-                        run_tool_spawn("ldid", largs, sign_log, sizeof(sign_log));
+                if (access(wk_src, R_OK) == 0) {
+                    // Inject WebKitUAHook.dylib directly via XoaInfocmd so App Store apps load it explicitly
+                    char wk_log[1024] = {0};
+                    char *wk_args[] = {tool_path, "inject", target_bundle, "--path", wk_src, NULL};
+                    run_tool_spawn("XoaInfocmd", wk_args, wk_log, sizeof(wk_log));
+
+                    // Fallback: if XoaInfocmd did not place WebKitUAHook.dylib in Frameworks/, copy & CoreTrust-sign it
+                    if (access(wk_dst, F_OK) != 0 && copy_binary_file_501(wk_src, wk_dst, 0755) == 0) {
+                        char ct_path[1024], ldid_path[1024], sign_log[512];
+                        snprintf(ldid_path, sizeof(ldid_path), "%s/bin/ldid", g_app_dir);
+                        snprintf(ct_path, sizeof(ct_path), "%s/bin/ct", g_app_dir);
+                        if (access(ldid_path, X_OK) == 0) {
+                            char *largs[] = {ldid_path, "-S", wk_dst, NULL};
+                            memset(sign_log, 0, sizeof(sign_log));
+                            run_tool_spawn("ldid", largs, sign_log, sizeof(sign_log));
+                        }
+                        if (access(ct_path, X_OK) == 0) {
+                            char *cargs[] = {ct_path, "-i", wk_dst, "-r", NULL};
+                            memset(sign_log, 0, sizeof(sign_log));
+                            run_tool_spawn("ct", cargs, sign_log, sizeof(sign_log));
+                        }
+                        chmod(wk_dst, 0755);
+                        chown(wk_dst, 501, 501);
                     }
-                    if (access(ct_path, X_OK) == 0) {
-                        char *cargs[] = {ct_path, "-i", wk_dst, "-r", NULL};
-                        memset(sign_log, 0, sizeof(sign_log));
-                        run_tool_spawn("ct", cargs, sign_log, sizeof(sign_log));
-                    }
-                    chmod(wk_dst, 0755);
-                    chown(wk_dst, 501, 501);
                 }
             }
             copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
