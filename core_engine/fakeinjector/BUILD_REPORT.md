@@ -16,21 +16,59 @@
 | CI workflow | `.github/workflows/build_fakeinjector.yml` | Automated macOS ARM64 clean build (`make clean && make`) on `macos-15-intel` |
 | Built ARM64 binary | `resources/bin/FakeInjector` | Compiled, `0755`, ad-hoc signed |
 
-## 2. Build & Binary Verification (Verified — round 3: catch 13 eject safety guard added, catch 14 doc fix)
+## 2. Build & Binary Verification (Verified — round 4: catch 15 refined eject guard, catch 16 doc fix)
 
-- **Status:** **round 3: catch 13 eject safety guard added, catch 14 doc fix** (on top of round 1 & round 2 review catches)
-- **GitHub Actions Run:** `49503436626` (`Build FakeInjector (ARM64 C11)`, commit `53ca09a`) — **PASS (15s)**
+- **Status:** **round 4: catch 15 refined eject guard, catch 16 doc fix** (on top of rounds 1–3)
+- **GitHub Actions Run:** `49508224480` (`Build FakeInjector (ARM64 C11)`, commit `11f3f97`) — **PASS (24s)**
 - **Compiler Flags:** `cc -std=c11 -arch arm64 -miphoneos-version-min=14.0 -O2 -Wall -Wextra -Werror -isysroot iPhoneOS18.5.sdk -framework CoreFoundation` (**0 warnings, 0 errors**)
 - **Binary Inspection (`lief`):**
   - Path: `resources/bin/FakeInjector`
   - Size: `92,288` bytes (~90.1 KB vs `XoaInfocmd`'s 6,777,910 bytes)
-  - SHA-256: `4aeacce1d87cc695efcacd1df8dc712967ff838a71d97aeb3bddf2e6368cac95`
+  - SHA-256: `d241c6fec7866c25e71744547eab37f6234477cf1bc4e62af1c1186f69438d3f`
   - Architecture: `CPU_TYPE.ARM64` (`MH_MAGIC_64`, `MH_EXECUTE`)
   - Linked libraries:
     - `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`
     - `/usr/lib/libSystem.B.dylib`
   - Verified symbols/strings in binary: `_posix_spawnattr_set_persona_np`, `_poll`, `_kill`, `_time`, `"timed out after 60s"`, `"Cannot read Mach-O header"`, `"Aborting eject to avoid bricking"`
   - Code Signature: `LC_CODE_SIGNATURE` present (`18,848` bytes, `CodeDirectory slot 0x0: ver=0x20400 flags=0x2 (ad-hoc=True)`)
+
+## 2.0.1 Unified Diff — Round 4 (commit `11f3f97`)
+
+```diff
+diff --git a/core_engine/fakeinjector/eject.c b/core_engine/fakeinjector/eject.c
+index 9809bdf..6e2976c 100644
+--- a/core_engine/fakeinjector/eject.c
++++ b/core_engine/fakeinjector/eject.c
+@@ -153,12 +153,22 @@ int fi_cmd_eject_all(const char *bundle_id) {
+     }
+ 
+     if (has_manifest && bcount == 0) {
+-        fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
+-               "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
+-        free(entries);
+-        free(backups);
+-        macho_free_string_list(heuristic_plugins, hcount);
+-        return 1;
++        /* Check if any target Mach-O still has @rpath/ dylib load commands.
++           If none, target is already clean (e.g. eject --path just uninstalled
++           the last plugin), so proceed with cleanup only. */
++        char **rp = NULL;
++        int rpn = 0;
++        macho_list_rpath_dylibs(app.executable_path, &rp, &rpn);
++        macho_free_string_list(rp, rpn);
++        if (rpn > 0) {
++            fi_err("Manifest present but no .troll-fools.bak found — cannot restore "
++                   "target Mach-O safely. Aborting eject to avoid bricking %s.", bundle_id);
++            free(entries);
++            free(backups);
++            macho_free_string_list(heuristic_plugins, hcount);
++            return 1;
++        }
++        /* Target is clean — fall through to cleanup */
+     }
+ 
+     /* 1. Restore all .troll-fools.bak files */
+```
 
 ## 2.0 Unified Diff — Round 3 (commit `53ca09a`)
 
@@ -409,5 +447,5 @@ and change `run_tool_spawn("XoaInfocmd", ...)` -> `run_tool_spawn("FakeInjector"
 
 ## 5. Verification Status & Remaining Live Device Checks
 
-- **Verified:** Static compilation (`-Wall -Wextra -Werror`, 0 warnings, 0 errors), ARM64 Mach-O structure, dependency purity (`CoreFoundation` + `libSystem` only), ad-hoc `LC_CODE_SIGNATURE`, all 6 review catches present in compiled binary.
+- **Verified:** Static compilation (`-Wall -Wextra -Werror`, 0 warnings, 0 errors), ARM64 Mach-O structure, dependency purity (`CoreFoundation` + `libSystem` only), ad-hoc `LC_CODE_SIGNATURE`, round 1 catches (2/3/5/6; catch 4 reverted), round 2 (catch 8 timeout), round 3 (catch 13 eject guard), round 4 (catch 15 refined guard) all present in compiled binary.
 - **Pending on live SE 2 hardware:** On-device execution of Milestones 1–4 (`DeviceProbe`, `TikTok1`, `TikTok v48.2.0`, edge cases) once `resources/bin/FakeInjector` is deployed to the device.
