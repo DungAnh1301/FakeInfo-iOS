@@ -1493,6 +1493,14 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         }
 
         if (physically_injected) {
+            if (bundle_p[0] != '\0') {
+                char wk_src[1200], wk_dst[1200];
+                snprintf(wk_src, sizeof(wk_src), "%s/WebKitUAHook.dylib", g_app_dir);
+                snprintf(wk_dst, sizeof(wk_dst), "%s/Frameworks/WebKitUAHook.dylib", bundle_p);
+                if (access(wk_src, R_OK) == 0) {
+                    copy_binary_file_501(wk_src, wk_dst, 0755);
+                }
+            }
             copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
             modify_single_app_in_managed_lists(target_bundle, 1);
             snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected & XoainfoConfig deployed\"}");
@@ -1535,6 +1543,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 }
                 if (access(d2, F_OK) == 0) {
                     if (unlink(d2) == 0) rc = 0;
+                }
+                char d_wk[1200];
+                snprintf(d_wk, sizeof(d_wk), "%s/WebKitUAHook.dylib", fw_p);
+                if (access(d_wk, F_OK) == 0) {
+                    unlink(d_wk);
                 }
                 rmdir(fw_p); // Removes Frameworks/ only if empty
             }

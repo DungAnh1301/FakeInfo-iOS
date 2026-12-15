@@ -1,0 +1,204 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+
+static NSString *g_fakeVerUnderscored = nil;
+static NSString *g_standardWebViewUA = nil;
+static BOOL g_shouldHookWebKitUA = NO;
+
+static BOOL isFlagEnabled(id val, BOOL defaultVal) {
+    if (!val) return defaultVal;
+    if ([val isKindOfClass:[NSNumber class]]) return [val boolValue];
+    if ([val isKindOfClass:[NSString class]]) {
+        NSString *u = [(NSString *)val uppercaseString];
+        return ([u isEqualToString:@"YES"] || [u isEqualToString:@"1"] || [u isEqualToString:@"TRUE"]);
+    }
+    return defaultVal;
+}
+
+static void loadWebKitFakeConfigOnce(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        if ([bid hasPrefix:@"com.ienthach."]) return;
+
+        NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSArray<NSString *> *paths = @[
+            docDir ? [docDir stringByAppendingPathComponent:@"XoainfoConfig/com.ienthach.XoaInfoConfig.plist"] : @"",
+            @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"
+        ];
+        NSDictionary *cfg = nil;
+        for (NSString *p in paths) {
+            if (p.length == 0) continue;
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+            if ([d isKindOfClass:[NSDictionary class]] && d.count > 0) {
+                cfg = d;
+                break;
+            }
+        }
+        if (!cfg) return;
+
+        BOOL optTroll = isFlagEnabled(cfg[@"optionTrollFake"], YES);
+        BOOL optVer = isFlagEnabled(cfg[@"optionFakeVersion"], YES);
+        if (!optTroll || !optVer) return;
+
+        NSString *fakeVer = [cfg[@"fakeVersion"] isKindOfClass:[NSString class]] ? cfg[@"fakeVersion"] : nil;
+        fakeVer = [fakeVer stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (fakeVer.length < 3) return;
+
+        g_fakeVerUnderscored = [fakeVer stringByReplacingOccurrencesOfString:@"." withString:@"_"];
+        g_standardWebViewUA = [NSString stringWithFormat:
+            @"Mozilla/5.0 (iPhone; CPU iPhone OS %@ like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            g_fakeVerUnderscored];
+        g_shouldHookWebKitUA = YES;
+    });
+}
+
+static NSString *rewriteUAString(NSString *input) {
+    if (!g_shouldHookWebKitUA || !g_fakeVerUnderscored.length) return input;
+    if (![input isKindOfClass:[NSString class]] || input.length < 20) return input;
+    if ([input rangeOfString:@"CPU iPhone OS "].location == NSNotFound) return input;
+
+    static NSRegularExpression *regex = nil;
+    static dispatch_once_t reOnce;
+    dispatch_once(&reOnce, ^{
+        regex = [NSRegularExpression regularExpressionWithPattern:@"CPU iPhone OS [0-9_]+" options:0 error:nil];
+    });
+    if (!regex) return input;
+    NSString *rep = [NSString stringWithFormat:@"CPU iPhone OS %@", g_fakeVerUnderscored];
+    return [regex stringByReplacingMatchesInString:input options:0 range:NSMakeRange(0, input.length) withTemplate:rep];
+}
+
+static BOOL isUAStorageKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || key.length == 0) return NO;
+    return ([key isEqualToString:@"AWEWebViewDefaultUA"] ||
+            [key rangeOfString:@"WebViewDefaultUA" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [key rangeOfString:@"UserAgent" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+#pragma mark - WKWebView Swizzles
+
+@implementation WKWebView (FakeInfoWebKitUA)
+
+- (instancetype)fi_initWithFrame:(CGRect)frame configuration:(WKWebViewConfiguration *)configuration {
+    WKWebView *wv = [self fi_initWithFrame:frame configuration:configuration];
+    if (wv && g_shouldHookWebKitUA && g_standardWebViewUA.length > 0) {
+        if (wv.customUserAgent.length == 0) {
+            wv.customUserAgent = g_standardWebViewUA;
+        } else {
+            NSString *rewritten = rewriteUAString(wv.customUserAgent);
+            if (![rewritten isEqualToString:wv.customUserAgent]) {
+                wv.customUserAgent = rewritten;
+            }
+        }
+    }
+    return wv;
+}
+
+- (instancetype)fi_initWithCoder:(NSCoder *)coder {
+    WKWebView *wv = [self fi_initWithCoder:coder];
+    if (wv && g_shouldHookWebKitUA && g_standardWebViewUA.length > 0) {
+        if (wv.customUserAgent.length == 0) {
+            wv.customUserAgent = g_standardWebViewUA;
+        } else {
+            NSString *rewritten = rewriteUAString(wv.customUserAgent);
+            if (![rewritten isEqualToString:wv.customUserAgent]) {
+                wv.customUserAgent = rewritten;
+            }
+        }
+    }
+    return wv;
+}
+
+- (void)fi_evaluateJavaScript:(NSString *)javaScriptString completionHandler:(void (^)(id, NSError *))completionHandler {
+    if (!completionHandler || !g_shouldHookWebKitUA) {
+        [self fi_evaluateJavaScript:javaScriptString completionHandler:completionHandler];
+        return;
+    }
+    [self fi_evaluateJavaScript:javaScriptString completionHandler:^(id res, NSError *err) {
+        if ([res isKindOfClass:[NSString class]]) {
+            res = rewriteUAString((NSString *)res);
+        }
+        completionHandler(res, err);
+    }];
+}
+
+- (void)fi_evaluateJavaScript:(NSString *)javaScriptString
+                      inFrame:(WKFrameInfo *)frame
+               inContentWorld:(WKContentWorld *)contentWorld
+            completionHandler:(void (^)(id, NSError *))completionHandler API_AVAILABLE(ios(14.0)) {
+    if (!completionHandler || !g_shouldHookWebKitUA) {
+        [self fi_evaluateJavaScript:javaScriptString inFrame:frame inContentWorld:contentWorld completionHandler:completionHandler];
+        return;
+    }
+    [self fi_evaluateJavaScript:javaScriptString inFrame:frame inContentWorld:contentWorld completionHandler:^(id res, NSError *err) {
+        if ([res isKindOfClass:[NSString class]]) {
+            res = rewriteUAString((NSString *)res);
+        }
+        completionHandler(res, err);
+    }];
+}
+
+@end
+
+#pragma mark - NSUserDefaults Swizzles
+
+@implementation NSUserDefaults (FakeInfoWebKitUA)
+
+- (void)fi_setObject:(id)value forKey:(NSString *)defaultName {
+    if (g_shouldHookWebKitUA && isUAStorageKey(defaultName) && [value isKindOfClass:[NSString class]]) {
+        value = rewriteUAString((NSString *)value);
+    }
+    [self fi_setObject:value forKey:defaultName];
+}
+
+- (id)fi_objectForKey:(NSString *)defaultName {
+    id val = [self fi_objectForKey:defaultName];
+    if (g_shouldHookWebKitUA && isUAStorageKey(defaultName) && [val isKindOfClass:[NSString class]]) {
+        return rewriteUAString((NSString *)val);
+    }
+    return val;
+}
+
+- (NSString *)fi_stringForKey:(NSString *)defaultName {
+    NSString *val = [self fi_stringForKey:defaultName];
+    if (g_shouldHookWebKitUA && isUAStorageKey(defaultName) && [val isKindOfClass:[NSString class]]) {
+        return rewriteUAString(val);
+    }
+    return val;
+}
+
+@end
+
+static void swizzleMethod(Class cls, SEL origSel, SEL swizSel) {
+    if (!cls) return;
+    Method m1 = class_getInstanceMethod(cls, origSel);
+    Method m2 = class_getInstanceMethod(cls, swizSel);
+    if (m1 && m2) {
+        method_exchangeImplementations(m1, m2);
+    }
+}
+
+__attribute__((constructor))
+static void init_webkit_ua_hook(void) {
+    @autoreleasepool {
+        loadWebKitFakeConfigOnce();
+        if (!g_shouldHookWebKitUA) return;
+
+        Class wkCls = [WKWebView class];
+        swizzleMethod(wkCls, @selector(initWithFrame:configuration:), @selector(fi_initWithFrame:configuration:));
+        swizzleMethod(wkCls, @selector(initWithCoder:), @selector(fi_initWithCoder:));
+        swizzleMethod(wkCls, @selector(evaluateJavaScript:completionHandler:), @selector(fi_evaluateJavaScript:completionHandler:));
+        if (@available(iOS 14.0, *)) {
+            swizzleMethod(wkCls,
+                          @selector(evaluateJavaScript:inFrame:inContentWorld:completionHandler:),
+                          @selector(fi_evaluateJavaScript:inFrame:inContentWorld:completionHandler:));
+        }
+
+        Class udCls = [NSUserDefaults class];
+        swizzleMethod(udCls, @selector(setObject:forKey:), @selector(fi_setObject:forKey:));
+        swizzleMethod(udCls, @selector(objectForKey:), @selector(fi_objectForKey:));
+        swizzleMethod(udCls, @selector(stringForKey:), @selector(fi_stringForKey:));
+    }
+}

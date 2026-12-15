@@ -1,0 +1,108 @@
+name: Build FakeInfo WebKit Test (webkit-fix branch)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ webkit-fix ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile FakeInfo WK UIKit binary (isolated test app)
+        run: |
+          mkdir -p build/Payload/FakeInfoWK.app
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 -DFAKEINFO_TEST_BUILD=1 \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            ui_src/main.m \
+            ui_src/FakeInfoAppDelegate.m \
+            ui_src/FakeInfoBridge.m \
+            ui_src/MainViewController.m \
+            ui_src/FakeInfoDetailViewController.m \
+            ui_src/AppListViewController.m \
+            ui_src/KeepFoldersViewController.m \
+            ui_src/RRSListViewController.m \
+            ui_src/FakeSettingsViewController.m \
+            -o build/Payload/FakeInfoWK.app/FakeInfo
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/FakeInfo
+
+      - name: Compile DelInfoKC
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -framework Foundation -framework Security \
+            core_engine/DelInfoKC.m \
+            -o build/Payload/FakeInfoWK.app/DelInfoKC
+          codesign -f -s - --entitlements core_engine/delinfokc_ent.plist build/Payload/FakeInfoWK.app/DelInfoKC
+
+      - name: Compile FakeInfoCore
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -O2 -framework Foundation -framework CoreFoundation -framework Security \
+            core_engine/loader_universal.c \
+            -o build/Payload/FakeInfoWK.app/FakeInfoCore
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/FakeInfoCore
+
+      - name: Compile WebKitUAHook.dylib (iOS 16+ WebKit UA fix)
+        run: |
+          xcrun -sdk iphoneos clang -dynamiclib -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -install_name @loader_path/WebKitUAHook.dylib \
+            -framework Foundation -framework UIKit -framework WebKit \
+            core_engine/WebKitUAHook.m \
+            -o build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
+
+      - name: Compile FakeProbeHelper (Hook Verification Helper)
+        run: |
+          mkdir -p build/Payload/FakeInfoWK.app/ProbeHelper.app
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -Wl,-rpath,@executable_path/../Frameworks -Wl,-rpath,@executable_path/.. \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            -framework CoreTelephony -framework AdSupport -framework SystemConfiguration \
+            core_engine/FakeProbeHelper.m \
+            -o build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
+          cp core_engine/ProbeHelperInfo.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/Info.plist
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
+
+      - name: Bundle resources, weak-link WebKitUAHook.dylib & set isolated BundleID
+        run: |
+          cp resources/Info_FakeInfo.plist build/Payload/FakeInfoWK.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.ienthach.fakeinfo.webkit" build/Payload/FakeInfoWK.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName FakeInfo WK" build/Payload/FakeInfoWK.app/Info.plist
+          cp resources/AppIcon*.png build/Payload/FakeInfoWK.app/
+          cp resources/XoaInfo_fixed.dylib build/Payload/FakeInfoWK.app/XoaInfo.dylib
+          python3 tools/add_weak_dylib.py build/Payload/FakeInfoWK.app/XoaInfo.dylib "@loader_path/WebKitUAHook.dylib"
+          brew install ldid
+          ldid -S build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
+          ldid -S build/Payload/FakeInfoWK.app/XoaInfo.dylib
+          mkdir -p build/Payload/FakeInfoWK.app/Frameworks build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks
+          unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfoWK.app/Frameworks/
+          ldid -S build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
+          cp -R build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/
+          cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
+          cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
+          cp -R resources/bin build/Payload/FakeInfoWK.app/
+          mkdir -p build/Payload/FakeInfoWK.app/bins
+          cp -R resources/bin build/Payload/FakeInfoWK.app/bins/bin
+          cp -R resources/XoainfoConfig build/Payload/FakeInfoWK.app/
+          chmod 0755 build/Payload/FakeInfoWK.app/FakeInfo build/Payload/FakeInfoWK.app/FakeInfoCore build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfoWK.app/DelInfoKC build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/bin/* build/Payload/FakeInfoWK.app/bins/bin/*
+          mkdir -p releases
+          cd build && zip -r ../releases/FakeInfo_WebKit.ipa Payload
+
+      - name: Publish FakeInfo_WebKit.ipa to isolated Release (webkit-test)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view webkit-test >/dev/null 2>&1; then
+            gh release upload webkit-test releases/FakeInfo_WebKit.ipa --clobber
+          else
+            gh release create webkit-test releases/FakeInfo_WebKit.ipa --prerelease --title "FakeInfo WK (iOS 16+ WebKit UA Fix)" --notes "Isolated test build with weak-linked WebKitUAHook.dylib (Bundle ID: com.ienthach.fakeinfo.webkit). Does not overwrite FakeInfo_Test.ipa."
+          fi

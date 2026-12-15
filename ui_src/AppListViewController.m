@@ -89,7 +89,8 @@
                 NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? [proxy performSelector:@selector(applicationIdentifier)] : nil;
                 NSString *atype = [proxy respondsToSelector:@selector(applicationType)] ? [proxy performSelector:@selector(applicationType)] : @"";
                 if (!bid.length) continue;
-                if ([bid isEqualToString:@"com.ienthach.fakeinfo"]) continue;
+                NSString *selfBid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+                if ([bid isEqualToString:@"com.ienthach.fakeinfo"] || (selfBid.length > 0 && [bid isEqualToString:selfBid])) continue;
 
                 NSURL *cURL = [proxy respondsToSelector:@selector(dataContainerURL)] ? [proxy performSelector:@selector(dataContainerURL)] : nil;
                 NSString *cPath = cURL.path ?: @"";
