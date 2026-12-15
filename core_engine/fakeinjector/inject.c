@@ -23,7 +23,12 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
         char *ent_argv[] = {"ldid", "-e", (char *)target_path, NULL};
         char *ent_xml = NULL;
         int erc = run_tool_stdout(ent_argv, &ent_xml);
-        if (erc == 0 && ent_xml && strstr(ent_xml, "<plist")) {
+        if (erc != 0) {
+            fi_err("ldid -e failed (rc=%d): %s", erc, ent_xml ? ent_xml : "");
+            free(ent_xml);
+            return -1;
+        }
+        if (ent_xml && strstr(ent_xml, "<plist")) {
             char ent_file[1024];
             if (fi_path_join(ent_file, sizeof(ent_file), tmp_dir, "ent.xml") != 0 ||
                 fi_write_all(ent_file, ent_xml, strlen(ent_xml), 0600) != 0) {
@@ -45,6 +50,7 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
             free(out);
             out = NULL;
         } else {
+            /* Target has no embedded entitlements — ad-hoc sign is acceptable */
             free(ent_xml);
             char *sign_argv[] = {"ldid", "-S", (char *)target_path, NULL};
             rc = run_tool(sign_argv, &out);
