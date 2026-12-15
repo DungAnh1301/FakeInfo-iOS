@@ -1470,7 +1470,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         // 2. Injectable App (/private/var/containers/Bundle/Application/...) -> Exact bundle_id (never strip #)
         char tool_path[1024], dylib_path[1024];
-        snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+        snprintf(tool_path, sizeof(tool_path), "%s/bin/FakeInjector", g_app_dir);
         snprintf(dylib_path, sizeof(dylib_path), "%s/XoaInfo.dylib", g_app_dir);
         if (access(dylib_path, F_OK) != 0) {
             snprintf(dylib_path, sizeof(dylib_path), "%s/FakeInfo.dylib", g_app_dir);
@@ -1478,7 +1478,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         char *args[] = {tool_path, "inject", target_bundle, "--path", dylib_path, NULL};
         char log_out[2048] = {0};
-        int rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+        int rc = run_tool_spawn("FakeInjector", args, log_out, sizeof(log_out));
 
         int physically_injected = 0;
         if (bundle_p[0] != '\0') {
@@ -1498,10 +1498,10 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 snprintf(wk_src, sizeof(wk_src), "%s/WebKitUAHook.dylib", g_app_dir);
                 snprintf(wk_dst, sizeof(wk_dst), "%s/Frameworks/WebKitUAHook.dylib", bundle_p);
                 if (access(wk_src, R_OK) == 0) {
-                    // Inject WebKitUAHook.dylib directly via XoaInfocmd so App Store apps load it explicitly
+                    // Inject WebKitUAHook.dylib directly via FakeInjector so App Store apps load it explicitly
                     char wk_log[1024] = {0};
                     char *wk_args[] = {tool_path, "inject", target_bundle, "--path", wk_src, NULL};
-                    run_tool_spawn("XoaInfocmd", wk_args, wk_log, sizeof(wk_log));
+                    run_tool_spawn("FakeInjector", wk_args, wk_log, sizeof(wk_log));
 
                     // Fallback: if XoaInfocmd did not place WebKitUAHook.dylib in Frameworks/, copy & CoreTrust-sign it
                     if (access(wk_dst, F_OK) != 0 && copy_binary_file_501(wk_src, wk_dst, 0755) == 0) {
@@ -1550,14 +1550,14 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
             if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 char tool_path[1024];
-                snprintf(tool_path, sizeof(tool_path), "%s/bin/XoaInfocmd", g_app_dir);
+                snprintf(tool_path, sizeof(tool_path), "%s/bin/FakeInjector", g_app_dir);
                 char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
                 char log_out[2048] = {0};
-                rc = run_tool_spawn("XoaInfocmd", args, log_out, sizeof(log_out));
+                rc = run_tool_spawn("FakeInjector", args, log_out, sizeof(log_out));
                 if (access(d1, F_OK) == 0) {
                     char *args2[] = {tool_path, "eject", target_bundle, "--path", d1, NULL};
                     memset(log_out, 0, sizeof(log_out));
-                    rc = run_tool_spawn("XoaInfocmd", args2, log_out, sizeof(log_out));
+                    rc = run_tool_spawn("FakeInjector", args2, log_out, sizeof(log_out));
                 }
                 // Fallback: unlink directly with root privileges if XoaInfocmd eject failed
                 if (access(d1, F_OK) == 0) {
