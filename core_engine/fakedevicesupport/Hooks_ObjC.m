@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <CoreTelephony/CTCarrier.h>
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreLocation/CoreLocation.h>
@@ -167,19 +168,40 @@ static IMP g_orig_scr_fcoord = NULL;
 static IMP g_orig_wscene_coord = NULL;
 static IMP g_orig_win_setframe = NULL;
 static IMP g_orig_win_frame = NULL;
+static IMP g_orig_win_bounds = NULL;
 static IMP g_orig_win_make_key_vis = NULL;
 static IMP g_orig_win_set_wscene = NULL;
 static IMP g_orig_win_did_move_win = NULL;
 static IMP g_orig_win_layout_sub = NULL;
+static IMP g_orig_view_transform = NULL;
+static IMP g_orig_view_center = NULL;
+static IMP g_orig_view_cscale = NULL;
+static IMP g_orig_view_conv_pt_to = NULL;
+static IMP g_orig_view_conv_pt_from = NULL;
+static IMP g_orig_view_conv_rc_to = NULL;
+static IMP g_orig_view_conv_rc_from = NULL;
+static IMP g_orig_win_conv_pt_to = NULL;
+static IMP g_orig_win_conv_pt_from = NULL;
+static IMP g_orig_win_conv_rc_to = NULL;
+static IMP g_orig_win_conv_rc_from = NULL;
+static IMP g_orig_layer_delegate = NULL;
+static IMP g_orig_layer_frame = NULL;
+static IMP g_orig_layer_position = NULL;
+static IMP g_orig_layer_affine = NULL;
+static IMP g_orig_layer_xform3d = NULL;
+static IMP g_orig_layer_cscale = NULL;
 static IMP g_orig_sbm_frame = NULL;
 static IMP g_orig_app_sb_frame = NULL;
 static IMP g_orig_touch_loc = NULL;
 static IMP g_orig_touch_prev_loc = NULL;
+static IMP g_orig_touch_prec_loc = NULL;
+static IMP g_orig_touch_prec_prev_loc = NULL;
 
 static CDSCoordSpaceSlot g_cs_slots[8];
 static int g_cs_slot_cnt = 0;
 static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
 
+static Class g_win_cls = Nil;
 static Class g_cls_text_effects_win = Nil;
 static Class g_cls_remote_kb_win = Nil;
 static Class g_cls_sb_win = Nil;
@@ -406,10 +428,16 @@ static id imp_wscene_coord(id self, SEL _cmd) {
     return cs;
 }
 
-static bool cds_is_system_overlay_window(id win) {
-    if (!win) return true;
+static bool cds_is_keyboard_or_effects_window(id win) {
+    if (!win) return false;
     if (g_cls_text_effects_win && [win isKindOfClass:g_cls_text_effects_win]) return true;
     if (g_cls_remote_kb_win && [win isKindOfClass:g_cls_remote_kb_win]) return true;
+    return false;
+}
+
+static bool cds_is_system_overlay_window(id win) {
+    if (!win) return true;
+    if (cds_is_keyboard_or_effects_window(win)) return true;
     if (g_cls_sb_win && [win isKindOfClass:g_cls_sb_win]) return true;
     if (g_cls_priv_sb_win && [win isKindOfClass:g_cls_priv_sb_win]) return true;
     return false;
@@ -431,6 +459,71 @@ static inline bool cds_xform_is_identity(CGAffineTransform t) {
             fabs(t.tx) < 0.0001 && fabs(t.ty) < 0.0001);
 }
 
+static inline CATransform3D cds_cat3d_identity(void) {
+    CATransform3D t;
+    memset(&t, 0, sizeof(t));
+    t.m11 = 1.0;
+    t.m22 = 1.0;
+    t.m33 = 1.0;
+    t.m44 = 1.0;
+    return t;
+}
+
+static inline CGAffineTransform cds_raw_view_transform(UIView *v) {
+    if (!v) return cds_xform_identity();
+    if (g_orig_view_transform) {
+        return ((CGAffineTransform (*)(id, SEL))g_orig_view_transform)(v, @selector(transform));
+    }
+    return v.transform;
+}
+
+static inline CGPoint cds_raw_view_center(UIView *v) {
+    if (!v) return CGPointMake(0.0, 0.0);
+    if (g_orig_view_center) {
+        return ((CGPoint (*)(id, SEL))g_orig_view_center)(v, @selector(center));
+    }
+    return v.center;
+}
+
+static inline CGRect cds_raw_win_bounds(UIWindow *w) {
+    if (!w) return CGRectMake(0.0, 0.0, 0.0, 0.0);
+    if (g_orig_win_bounds) {
+        return ((CGRect (*)(id, SEL))g_orig_win_bounds)(w, @selector(bounds));
+    }
+    return w.bounds;
+}
+
+static inline CGRect cds_raw_win_frame(UIWindow *w) {
+    if (!w) return CGRectMake(0.0, 0.0, 0.0, 0.0);
+    if (g_orig_win_frame) {
+        return ((CGRect (*)(id, SEL))g_orig_win_frame)(w, @selector(frame));
+    }
+    return w.frame;
+}
+
+static bool cds_is_active_downscaled_window(id win, CGFloat *outFakeW, CGFloat *outFakeH) {
+    if (!win || !g_win_cls || ![win isKindOfClass:g_win_cls]) return false;
+    if (cds_is_system_overlay_window(win)) return false;
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
+        g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0) {
+        return false;
+    }
+    CGAffineTransform tx = cds_raw_view_transform((UIView *)win);
+    if (cds_xform_is_identity(tx)) return false;
+    CGFloat realW = 375.0, realH = 667.0;
+    cds_get_real_screen_size(&realW, &realH);
+    CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+    CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+    if (fabs(tx.a - (realW / fakeW)) < 0.01 &&
+        fabs(tx.d - (realH / fakeH)) < 0.01 &&
+        fabs(tx.b) < 0.001 && fabs(tx.c) < 0.001) {
+        if (outFakeW) *outFakeW = fakeW;
+        if (outFakeH) *outFakeH = fakeH;
+        return true;
+    }
+    return false;
+}
+
 static bool cds_is_fullscreen_target_rect(CGRect r, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
     if (fabs(r.origin.x) > 1.5 || fabs(r.origin.y) > 1.5) {
         return false;
@@ -443,23 +536,21 @@ static bool cds_is_fullscreen_target_rect(CGRect r, CGFloat realW, CGFloat realH
 static bool cds_should_downscale_window(UIWindow *win, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
     if (!win || cds_is_system_overlay_window(win)) return false;
     if (fabs(fakeW - realW) < 0.5 && fabs(fakeH - realH) < 0.5) return false;
-    CGAffineTransform tx = win.transform;
+    CGAffineTransform tx = cds_raw_view_transform(win);
     if (!cds_xform_is_identity(tx)) {
         CGFloat sx = realW / fakeW;
         CGFloat sy = realH / fakeH;
         return (fabs(tx.a - sx) < 0.01 && fabs(tx.d - sy) < 0.01 &&
                 fabs(tx.b) < 0.001 && fabs(tx.c) < 0.001);
     }
-    CGRect b = win.bounds;
+    CGRect b = cds_raw_win_bounds(win);
     if (win.isKeyWindow || win.rootViewController != nil) {
         if (b.size.width <= 0.5 && b.size.height <= 0.5) return true;
         CGFloat minW = (realW < fakeW ? realW : fakeW) - 2.0;
         CGFloat minH = (realH < fakeH ? realH : fakeH) - 2.0;
         if (b.size.width >= minW && b.size.height >= minH) return true;
     }
-    CGRect f = g_orig_win_frame
-        ? ((CGRect (*)(id, SEL))g_orig_win_frame)(win, @selector(frame))
-        : win.frame;
+    CGRect f = cds_raw_win_frame(win);
     return cds_is_fullscreen_target_rect(f, realW, realH, fakeW, fakeH);
 }
 
@@ -477,9 +568,9 @@ static void cds_apply_window_downscale(UIWindow *win) {
 
     CGFloat sx = realW / fakeW;
     CGFloat sy = realH / fakeH;
-    CGRect curB = win.bounds;
-    CGPoint curC = win.center;
-    CGAffineTransform curT = win.transform;
+    CGRect curB = cds_raw_win_bounds(win);
+    CGPoint curC = cds_raw_view_center(win);
+    CGAffineTransform curT = cds_raw_view_transform(win);
     if (fabs(curB.origin.x) < 0.5 && fabs(curB.origin.y) < 0.5 &&
         fabs(curB.size.width - fakeW) < 0.5 && fabs(curB.size.height - fakeH) < 0.5 &&
         fabs(curC.x - realW * 0.5) < 0.5 && fabs(curC.y - realH * 0.5) < 0.5 &&
@@ -532,19 +623,26 @@ static CGRect imp_win_frame(id self, SEL _cmd) {
         ? ((CGRect (*)(id, SEL))g_orig_win_frame)(self, _cmd)
         : CGRectMake(0.0, 0.0, 0.0, 0.0);
     if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
-        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
-        !cds_is_system_overlay_window(self) &&
-        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        CGFloat realW = 375.0, realH = 667.0;
-        cds_get_real_screen_size(&realW, &realH);
+        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0) {
         CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
         CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
-        CGAffineTransform tx = ((UIWindow *)self).transform;
-        if (!cds_xform_is_identity(tx) &&
-            fabs(tx.a - (realW / fakeW)) < 0.01 &&
-            fabs(tx.d - (realH / fakeH)) < 0.01) {
+        if ((cds_is_active_downscaled_window(self, NULL, NULL) || cds_is_keyboard_or_effects_window(self)) &&
+            cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
             return CGRectMake(0.0, 0.0, fakeW, fakeH);
         }
+    }
+    return orig;
+}
+
+static CGRect imp_win_bounds(id self, SEL _cmd) {
+    CGRect orig = g_orig_win_bounds
+        ? ((CGRect (*)(id, SEL))g_orig_win_bounds)(self, _cmd)
+        : CGRectMake(0.0, 0.0, 0.0, 0.0);
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+        cds_is_keyboard_or_effects_window(self) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0.0, 0.0, (CGFloat)g_cds_cfg.fakeScreenWidth, (CGFloat)g_cds_cfg.fakeScreenHeight);
     }
     return orig;
 }
@@ -577,6 +675,279 @@ static void imp_win_layout_sub(id self, SEL _cmd) {
     }
 }
 
+/* Layer 1: UIView / UIWindow coordinate conversions when targetView == nil */
+static inline UIWindow *cds_downscaled_owner_window(id viewOrWin) {
+    if (!viewOrWin || !g_win_cls) return nil;
+    UIWindow *w = [viewOrWin isKindOfClass:g_win_cls]
+        ? (UIWindow *)viewOrWin
+        : ((UIView *)viewOrWin).window;
+    if (w && cds_is_active_downscaled_window(w, NULL, NULL)) {
+        return w;
+    }
+    return nil;
+}
+
+static CGPoint imp_view_conv_pt_to(id self, SEL _cmd, CGPoint pt, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        UIWindow *w = cds_downscaled_owner_window(self);
+        if (w) {
+            if (self == w) return pt;
+            return g_orig_view_conv_pt_to
+                ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_view_conv_pt_to)(self, _cmd, pt, w)
+                : pt;
+        }
+    }
+    return g_orig_view_conv_pt_to
+        ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_view_conv_pt_to)(self, _cmd, pt, view)
+        : pt;
+}
+
+static CGPoint imp_view_conv_pt_from(id self, SEL _cmd, CGPoint pt, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        UIWindow *w = cds_downscaled_owner_window(self);
+        if (w) {
+            if (self == w) return pt;
+            return g_orig_view_conv_pt_from
+                ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_view_conv_pt_from)(self, _cmd, pt, w)
+                : pt;
+        }
+    }
+    return g_orig_view_conv_pt_from
+        ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_view_conv_pt_from)(self, _cmd, pt, view)
+        : pt;
+}
+
+static CGRect imp_view_conv_rc_to(id self, SEL _cmd, CGRect rect, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        UIWindow *w = cds_downscaled_owner_window(self);
+        if (w) {
+            if (self == w) return rect;
+            return g_orig_view_conv_rc_to
+                ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_view_conv_rc_to)(self, _cmd, rect, w)
+                : rect;
+        }
+    }
+    return g_orig_view_conv_rc_to
+        ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_view_conv_rc_to)(self, _cmd, rect, view)
+        : rect;
+}
+
+static CGRect imp_view_conv_rc_from(id self, SEL _cmd, CGRect rect, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        UIWindow *w = cds_downscaled_owner_window(self);
+        if (w) {
+            if (self == w) return rect;
+            return g_orig_view_conv_rc_from
+                ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_view_conv_rc_from)(self, _cmd, rect, w)
+                : rect;
+        }
+    }
+    return g_orig_view_conv_rc_from
+        ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_view_conv_rc_from)(self, _cmd, rect, view)
+        : rect;
+}
+
+static CGPoint imp_win_conv_pt_to(id self, SEL _cmd, CGPoint pt, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_active_downscaled_window(self, NULL, NULL) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return pt;
+    }
+    return g_orig_win_conv_pt_to
+        ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_win_conv_pt_to)(self, _cmd, pt, view)
+        : pt;
+}
+
+static CGPoint imp_win_conv_pt_from(id self, SEL _cmd, CGPoint pt, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_active_downscaled_window(self, NULL, NULL) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return pt;
+    }
+    return g_orig_win_conv_pt_from
+        ? ((CGPoint (*)(id, SEL, CGPoint, UIView *))g_orig_win_conv_pt_from)(self, _cmd, pt, view)
+        : pt;
+}
+
+static CGRect imp_win_conv_rc_to(id self, SEL _cmd, CGRect rect, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_active_downscaled_window(self, NULL, NULL) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return rect;
+    }
+    return g_orig_win_conv_rc_to
+        ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_win_conv_rc_to)(self, _cmd, rect, view)
+        : rect;
+}
+
+static CGRect imp_win_conv_rc_from(id self, SEL _cmd, CGRect rect, UIView *view) {
+    if (view == nil && !g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_active_downscaled_window(self, NULL, NULL) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return rect;
+    }
+    return g_orig_win_conv_rc_from
+        ? ((CGRect (*)(id, SEL, CGRect, UIView *))g_orig_win_conv_rc_from)(self, _cmd, rect, view)
+        : rect;
+}
+
+/* Layer 2 & 4: UIView.transform / center / contentScaleFactor & CALayer.frame / position / affineTransform / transform / contentsScale */
+static CGAffineTransform imp_view_transform(id self, SEL _cmd) {
+    CGAffineTransform orig = g_orig_view_transform
+        ? ((CGAffineTransform (*)(id, SEL))g_orig_view_transform)(self, _cmd)
+        : cds_xform_identity();
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_win_cls && [self isKindOfClass:g_win_cls] && !cds_xform_is_identity(orig) &&
+        cds_is_active_downscaled_window(self, NULL, NULL) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_xform_identity();
+    }
+    return orig;
+}
+
+static CGPoint imp_view_center(id self, SEL _cmd) {
+    CGPoint orig = g_orig_view_center
+        ? ((CGPoint (*)(id, SEL))g_orig_view_center)(self, _cmd)
+        : CGPointMake(0.0, 0.0);
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_win_cls && [self isKindOfClass:g_win_cls]) {
+        CGFloat fakeW = 0.0, fakeH = 0.0;
+        if (cds_is_active_downscaled_window(self, &fakeW, &fakeH) &&
+            cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+            return CGPointMake(fakeW * 0.5, fakeH * 0.5);
+        }
+        if (cds_is_keyboard_or_effects_window(self) &&
+            g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+            cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+            return CGPointMake((CGFloat)g_cds_cfg.fakeScreenWidth * 0.5,
+                               (CGFloat)g_cds_cfg.fakeScreenHeight * 0.5);
+        }
+    }
+    return orig;
+}
+
+static CGFloat imp_view_cscale(id self, SEL _cmd) {
+    CGFloat orig = g_orig_view_cscale
+        ? ((CGFloat (*)(id, SEL))g_orig_view_cscale)(self, _cmd)
+        : 2.0;
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenScale > 0.0 && orig >= 1.9 &&
+        fabs(orig - (CGFloat)g_cds_cfg.fakeScreenScale) > 0.05 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (CGFloat)g_cds_cfg.fakeScreenScale;
+    }
+    return orig;
+}
+
+static inline void *cds_raw_layer_delegate_ptr(id layer) {
+    if (!layer || !g_orig_layer_delegate) return NULL;
+    return ((void *(*)(id, SEL))g_orig_layer_delegate)(layer, @selector(delegate));
+}
+
+static CGRect imp_layer_frame(id self, SEL _cmd) {
+    CGRect orig = g_orig_layer_frame
+        ? ((CGRect (*)(id, SEL))g_orig_layer_frame)(self, _cmd)
+        : CGRectMake(0.0, 0.0, 0.0, 0.0);
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_win_cls) {
+        void *del_ptr = cds_raw_layer_delegate_ptr(self);
+        if (del_ptr) {
+            __unsafe_unretained id del = (__bridge id)del_ptr;
+            if ([del isKindOfClass:g_win_cls]) {
+                CGFloat fakeW = 0.0, fakeH = 0.0;
+                if (cds_is_active_downscaled_window(del, &fakeW, &fakeH) &&
+                    cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                    return CGRectMake(0.0, 0.0, fakeW, fakeH);
+                }
+                if (cds_is_keyboard_or_effects_window(del) &&
+                    g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+                    cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                    return CGRectMake(0.0, 0.0, (CGFloat)g_cds_cfg.fakeScreenWidth, (CGFloat)g_cds_cfg.fakeScreenHeight);
+                }
+            }
+        }
+    }
+    return orig;
+}
+
+static CGPoint imp_layer_position(id self, SEL _cmd) {
+    CGPoint orig = g_orig_layer_position
+        ? ((CGPoint (*)(id, SEL))g_orig_layer_position)(self, _cmd)
+        : CGPointMake(0.0, 0.0);
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_win_cls) {
+        void *del_ptr = cds_raw_layer_delegate_ptr(self);
+        if (del_ptr) {
+            __unsafe_unretained id del = (__bridge id)del_ptr;
+            if ([del isKindOfClass:g_win_cls]) {
+                CGFloat fakeW = 0.0, fakeH = 0.0;
+                if (cds_is_active_downscaled_window(del, &fakeW, &fakeH) &&
+                    cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                    return CGPointMake(fakeW * 0.5, fakeH * 0.5);
+                }
+                if (cds_is_keyboard_or_effects_window(del) &&
+                    g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+                    cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                    return CGPointMake((CGFloat)g_cds_cfg.fakeScreenWidth * 0.5,
+                                       (CGFloat)g_cds_cfg.fakeScreenHeight * 0.5);
+                }
+            }
+        }
+    }
+    return orig;
+}
+
+static CGAffineTransform imp_layer_affine(id self, SEL _cmd) {
+    CGAffineTransform orig = g_orig_layer_affine
+        ? ((CGAffineTransform (*)(id, SEL))g_orig_layer_affine)(self, _cmd)
+        : cds_xform_identity();
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_win_cls && !cds_xform_is_identity(orig)) {
+        void *del_ptr = cds_raw_layer_delegate_ptr(self);
+        if (del_ptr) {
+            __unsafe_unretained id del = (__bridge id)del_ptr;
+            if (cds_is_active_downscaled_window(del, NULL, NULL) &&
+                cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                return cds_xform_identity();
+            }
+        }
+    }
+    return orig;
+}
+
+static CATransform3D imp_layer_xform3d(id self, SEL _cmd) {
+    CATransform3D orig = g_orig_layer_xform3d
+        ? ((CATransform3D (*)(id, SEL))g_orig_layer_xform3d)(self, _cmd)
+        : cds_cat3d_identity();
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_win_cls &&
+        (fabs(orig.m11 - 1.0) > 0.0001 || fabs(orig.m22 - 1.0) > 0.0001)) {
+        void *del_ptr = cds_raw_layer_delegate_ptr(self);
+        if (del_ptr) {
+            __unsafe_unretained id del = (__bridge id)del_ptr;
+            if (cds_is_active_downscaled_window(del, NULL, NULL) &&
+                cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+                return cds_cat3d_identity();
+            }
+        }
+    }
+    return orig;
+}
+
+static CGFloat imp_layer_cscale(id self, SEL _cmd) {
+    CGFloat orig = g_orig_layer_cscale
+        ? ((CGFloat (*)(id, SEL))g_orig_layer_cscale)(self, _cmd)
+        : 1.0;
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenScale > 0.0 && orig >= 1.9 &&
+        fabs(orig - (CGFloat)g_cds_cfg.fakeScreenScale) > 0.05 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (CGFloat)g_cds_cfg.fakeScreenScale;
+    }
+    return orig;
+}
+
 static CGRect imp_sbm_frame(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
@@ -604,7 +975,7 @@ static CGRect imp_app_sb_frame(id self, SEL _cmd) {
 }
 
 static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView *view, const void *ret_addr) {
-    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
+    if (g_in_win_xform || !g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
         g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0 ||
         !cds_is_app_caller(ret_addr)) {
         return pt;
@@ -612,10 +983,11 @@ static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView
     /* When touch belongs to a downscaled app UIWindow, UIKitCore has ALREADY inverse-transformed
        pt into (0..fakeW, 0..fakeH) matching window.bounds — return as-is to prevent double-scaling. */
     UIWindow *tw = touch ? touch.window : nil;
-    if (tw != nil && !cds_xform_is_identity(tw.transform)) {
+    if (tw != nil && !cds_xform_is_identity(cds_raw_view_transform(tw))) {
         return pt;
     }
-    /* Only map touches originating on unscaled system windows (e.g. UIRemoteKeyboardWindow OTP keypad) */
+    /* Unscaled system windows (UIRemoteKeyboardWindow / UITextEffectsWindow): always scale linearly
+       unless caller explicitly requested conversion into an already-downscaled target UIView/UIWindow. */
     CGFloat realW = 375.0, realH = 667.0;
     cds_get_real_screen_size(&realW, &realH);
     CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
@@ -624,12 +996,11 @@ static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView
         return pt;
     }
     if (view != nil) {
-        if (!cds_xform_is_identity(view.transform)) {
+        if (!cds_xform_is_identity(cds_raw_view_transform(view))) {
             return pt;
         }
-        CGRect vb = view.bounds;
-        if (vb.size.width < realW - 2.0 || vb.size.height < realH - 20.0 ||
-            vb.size.width >= fakeW - 0.5) {
+        UIWindow *vw = (g_win_cls && [view isKindOfClass:g_win_cls]) ? (UIWindow *)view : view.window;
+        if (vw != nil && !cds_xform_is_identity(cds_raw_view_transform(vw))) {
             return pt;
         }
     }
@@ -648,6 +1019,20 @@ static CGPoint imp_touch_loc(id self, SEL _cmd, UIView *view) {
 static CGPoint imp_touch_prev_loc(id self, SEL _cmd, UIView *view) {
     CGPoint pt = g_orig_touch_prev_loc
         ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_prev_loc)(self, _cmd, view)
+        : CGPointMake(0.0, 0.0);
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+static CGPoint imp_touch_prec_loc(id self, SEL _cmd, UIView *view) {
+    CGPoint pt = g_orig_touch_prec_loc
+        ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_prec_loc)(self, _cmd, view)
+        : CGPointMake(0.0, 0.0);
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+static CGPoint imp_touch_prec_prev_loc(id self, SEL _cmd, UIView *view) {
+    CGPoint pt = g_orig_touch_prec_prev_loc
+        ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_prec_prev_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
     return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
@@ -1703,8 +2088,23 @@ void cds_install_objc_hooks(void) {
         g_cls_sb_win           = NSClassFromString(@"UIStatusBarWindow");
         g_cls_priv_sb_win      = NSClassFromString(@"_UIStatusBarWindow");
         Class winCls = [UIWindow class];
+        g_win_cls = winCls;
+        Class viewCls = [UIView class];
+        if (viewCls) {
+            g_orig_view_transform    = cds_hook_inst(viewCls, @selector(transform), (IMP)imp_view_transform);
+            g_orig_view_center       = cds_hook_inst(viewCls, @selector(center), (IMP)imp_view_center);
+            g_orig_view_cscale       = cds_hook_inst(viewCls, @selector(contentScaleFactor), (IMP)imp_view_cscale);
+            g_orig_view_conv_pt_to   = cds_hook_inst(viewCls, @selector(convertPoint:toView:), (IMP)imp_view_conv_pt_to);
+            g_orig_view_conv_pt_from = cds_hook_inst(viewCls, @selector(convertPoint:fromView:), (IMP)imp_view_conv_pt_from);
+            g_orig_view_conv_rc_to   = cds_hook_inst(viewCls, @selector(convertRect:toView:), (IMP)imp_view_conv_rc_to);
+            g_orig_view_conv_rc_from = cds_hook_inst(viewCls, @selector(convertRect:fromView:), (IMP)imp_view_conv_rc_from);
+            if (@available(iOS 11.0, *)) {
+                g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
+            }
+        }
         if (winCls) {
             g_orig_win_frame        = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
+            g_orig_win_bounds       = cds_hook_inst(winCls, @selector(bounds), (IMP)imp_win_bounds);
             g_orig_win_setframe     = cds_hook_inst(winCls, @selector(setFrame:), (IMP)imp_win_setframe);
             g_orig_win_make_key_vis = cds_hook_inst(winCls, @selector(makeKeyAndVisible), (IMP)imp_win_make_key_vis);
             g_orig_win_did_move_win = cds_hook_inst(winCls, @selector(didMoveToWindow), (IMP)imp_win_did_move_win);
@@ -1712,12 +2112,44 @@ void cds_install_objc_hooks(void) {
             if (@available(iOS 13.0, *)) {
                 g_orig_win_set_wscene = cds_hook_inst(winCls, @selector(setWindowScene:), (IMP)imp_win_set_wscene);
             }
+            Method m;
+            m = class_getInstanceMethod(winCls, @selector(convertPoint:toView:));
+            if (m && method_getImplementation(m) != (IMP)imp_view_conv_pt_to) {
+                g_orig_win_conv_pt_to = cds_hook_inst(winCls, @selector(convertPoint:toView:), (IMP)imp_win_conv_pt_to);
+            }
+            m = class_getInstanceMethod(winCls, @selector(convertPoint:fromView:));
+            if (m && method_getImplementation(m) != (IMP)imp_view_conv_pt_from) {
+                g_orig_win_conv_pt_from = cds_hook_inst(winCls, @selector(convertPoint:fromView:), (IMP)imp_win_conv_pt_from);
+            }
+            m = class_getInstanceMethod(winCls, @selector(convertRect:toView:));
+            if (m && method_getImplementation(m) != (IMP)imp_view_conv_rc_to) {
+                g_orig_win_conv_rc_to = cds_hook_inst(winCls, @selector(convertRect:toView:), (IMP)imp_win_conv_rc_to);
+            }
+            m = class_getInstanceMethod(winCls, @selector(convertRect:fromView:));
+            if (m && method_getImplementation(m) != (IMP)imp_view_conv_rc_from) {
+                g_orig_win_conv_rc_from = cds_hook_inst(winCls, @selector(convertRect:fromView:), (IMP)imp_win_conv_rc_from);
+            }
+        }
+
+        Class layerCls = NSClassFromString(@"CALayer");
+        if (layerCls) {
+            Method mDel = class_getInstanceMethod(layerCls, @selector(delegate));
+            if (mDel) {
+                g_orig_layer_delegate = method_getImplementation(mDel);
+            }
+            g_orig_layer_frame    = cds_hook_inst(layerCls, @selector(frame), (IMP)imp_layer_frame);
+            g_orig_layer_position = cds_hook_inst(layerCls, @selector(position), (IMP)imp_layer_position);
+            g_orig_layer_affine   = cds_hook_inst(layerCls, @selector(affineTransform), (IMP)imp_layer_affine);
+            g_orig_layer_xform3d  = cds_hook_inst(layerCls, @selector(transform), (IMP)imp_layer_xform3d);
+            g_orig_layer_cscale   = cds_hook_inst(layerCls, @selector(contentsScale), (IMP)imp_layer_cscale);
         }
 
         Class touchCls = [UITouch class];
         if (touchCls) {
-            g_orig_touch_loc      = cds_hook_inst(touchCls, @selector(locationInView:), (IMP)imp_touch_loc);
-            g_orig_touch_prev_loc = cds_hook_inst(touchCls, @selector(previousLocationInView:), (IMP)imp_touch_prev_loc);
+            g_orig_touch_loc           = cds_hook_inst(touchCls, @selector(locationInView:), (IMP)imp_touch_loc);
+            g_orig_touch_prev_loc      = cds_hook_inst(touchCls, @selector(previousLocationInView:), (IMP)imp_touch_prev_loc);
+            g_orig_touch_prec_loc      = cds_hook_inst(touchCls, @selector(preciseLocationInView:), (IMP)imp_touch_prec_loc);
+            g_orig_touch_prec_prev_loc = cds_hook_inst(touchCls, @selector(precisePreviousLocationInView:), (IMP)imp_touch_prec_prev_loc);
         }
 
         Class tcCls = [UITraitCollection class];
@@ -1728,11 +2160,6 @@ void cds_install_objc_hooks(void) {
         Class modeCls = [UIScreenMode class];
         if (modeCls) {
             g_orig_scrmode_size = cds_hook_inst(modeCls, @selector(size), (IMP)imp_scrmode_size);
-        }
-
-        if (@available(iOS 11.0, *)) {
-            Class viewCls = [UIView class];
-            g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
         }
 
         void *mtl_h = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
