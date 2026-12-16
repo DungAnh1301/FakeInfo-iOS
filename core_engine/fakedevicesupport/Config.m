@@ -8,9 +8,10 @@ CDSConfig g_cds_cfg;
 
 /* Decode small XOR-masked path tokens at runtime (key = 0x5A) */
 static void cds_dec(char *out, size_t out_sz, const uint8_t *enc, size_t len) {
+    volatile uint8_t mask = 0x5A;
     size_t n = (len < out_sz - 1) ? len : (out_sz - 1);
     for (size_t i = 0; i < n; i++) {
-        out[i] = (char)(enc[i] ^ 0x5A);
+        out[i] = (char)(enc[i] ^ mask);
     }
     out[n] = '\0';
 }
