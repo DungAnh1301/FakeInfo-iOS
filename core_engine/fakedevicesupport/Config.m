@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 CDSConfig g_cds_cfg;
+uint64_t g_cds_real_disk_bytes = 0;
 const void *g_cds_self_header = NULL;
 uintptr_t g_cds_self_vm_start = 0;
 uintptr_t g_cds_self_vm_end = 0;
@@ -631,4 +632,34 @@ void cds_load_config_once(void) {
         cds_load_deny_paths(primaryCfgDir, legacyCfgDir);
         (void)cds_ensure_virtual_sysver_plist();
     });
+}
+
+uint32_t cds_storage_scale_factor(uint64_t hint_total_bytes) {
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeModel || !g_cds_cfg.fakeModel[0]) {
+        return 1u;
+    }
+    const char *m = g_cds_cfg.fakeModel;
+    if (strncmp(m, "iPhone", 6) != 0) return 1u;
+    if (strcmp(m, "iPhone12,8") == 0 || strcmp(m, "iPhone14,6") == 0) {
+        return 1u;
+    }
+    int maj = 0, min = 0;
+    if (sscanf(m + 6, "%d,%d", &maj, &min) != 2) return 1u;
+    uint32_t min_sku_gb = 64u;
+    if ((maj == 16 && min == 2) || (maj == 17 && min == 2) || (maj == 18 && min == 2)) {
+        min_sku_gb = 256u;
+    } else if ((maj == 13 && (min == 3 || min == 4)) || maj >= 14) {
+        min_sku_gb = 128u;
+    } else {
+        return 1u;
+    }
+    uint64_t base = hint_total_bytes > 0 ? hint_total_bytes : g_cds_real_disk_bytes;
+    if (base == 0) base = 63966400512ULL;
+    if (base < 90000000000ULL) {
+        return (min_sku_gb >= 256u) ? 4u : 2u;
+    }
+    if (base < 180000000000ULL && min_sku_gb >= 256u) {
+        return 2u;
+    }
+    return 1u;
 }

@@ -14,6 +14,7 @@
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <os/lock.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,7 +146,7 @@ static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
     return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
 }
 
-#pragma mark - UIScreen, UIWindowScene, UIStatusBarManager & UITouch
+#pragma mark - UIScreen, UIWindowScene, UIWindow (Virtual Viewport Downscale), UIStatusBarManager & UITouch
 
 typedef struct {
     Class cls;
@@ -164,6 +165,12 @@ static IMP g_orig_scr_maxfps = NULL;
 static IMP g_orig_scr_coord = NULL;
 static IMP g_orig_scr_fcoord = NULL;
 static IMP g_orig_wscene_coord = NULL;
+static IMP g_orig_win_setframe = NULL;
+static IMP g_orig_win_frame = NULL;
+static IMP g_orig_win_make_key_vis = NULL;
+static IMP g_orig_win_set_wscene = NULL;
+static IMP g_orig_win_did_move_win = NULL;
+static IMP g_orig_win_layout_sub = NULL;
 static IMP g_orig_sbm_frame = NULL;
 static IMP g_orig_app_sb_frame = NULL;
 static IMP g_orig_touch_loc = NULL;
@@ -172,6 +179,12 @@ static IMP g_orig_touch_prev_loc = NULL;
 static CDSCoordSpaceSlot g_cs_slots[8];
 static int g_cs_slot_cnt = 0;
 static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
+
+static Class g_cls_text_effects_win = Nil;
+static Class g_cls_remote_kb_win = Nil;
+static Class g_cls_sb_win = Nil;
+static Class g_cls_priv_sb_win = Nil;
+static _Thread_local bool g_in_win_xform = false;
 
 static CGFloat g_cached_real_w = 0.0;
 static CGFloat g_cached_real_h = 0.0;
@@ -223,22 +236,6 @@ static CGFloat cds_fake_statusbar_height(void) {
         return 44.0;
     }
     return 20.0;
-}
-
-static bool cds_is_promotion_model(void) {
-    const char *m = g_cds_cfg.fakeModel;
-    static const char * const k_promo[] = {
-        "iPhone13,3", "iPhone13,4",
-        "iPhone14,2", "iPhone14,3",
-        "iPhone15,2", "iPhone15,3",
-        "iPhone16,1", "iPhone16,2",
-        "iPhone17,1", "iPhone17,2",
-        "iPhone18,1", "iPhone18,2"
-    };
-    for (size_t i = 0; i < sizeof(k_promo) / sizeof(k_promo[0]); i++) {
-        if (strcmp(m, k_promo[i]) == 0) return true;
-    }
-    return false;
 }
 
 static CGRect imp_scr_bounds(id self, SEL _cmd) {
@@ -325,7 +322,7 @@ static CGFloat imp_tc_dispscale(id self, SEL _cmd) {
 static NSInteger imp_scr_maxfps(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        return cds_is_promotion_model() ? 120 : 60;
+        return 60;
     }
     return g_orig_scr_maxfps ? ((NSInteger (*)(id, SEL))g_orig_scr_maxfps)(self, _cmd) : 60;
 }
@@ -361,8 +358,6 @@ static CGRect imp_cs_slot_bounds(id self, SEL _cmd) {
 
 static void cds_hook_coord_space_cls(Class cls) {
     if (!cls || cls == [UIScreen class] || [cls isSubclassOfClass:[UIView class]]) return;
-    Class wsCS = NSClassFromString(@"_UIWindowSceneCoordinateSpace");
-    if (wsCS && (cls == wsCS || [cls isSubclassOfClass:wsCS])) return;
     os_unfair_lock_lock(&g_cs_lock);
     for (int i = 0; i < g_cs_slot_cnt; i++) {
         if (g_cs_slots[i].cls == cls) {
@@ -404,7 +399,166 @@ static id imp_scr_fcoord(id self, SEL _cmd) {
 }
 
 static id imp_wscene_coord(id self, SEL _cmd) {
-    return g_orig_wscene_coord ? ((id (*)(id, SEL))g_orig_wscene_coord)(self, _cmd) : nil;
+    id cs = g_orig_wscene_coord ? ((id (*)(id, SEL))g_orig_wscene_coord)(self, _cmd) : nil;
+    if (cs && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        cds_maybe_hook_coord_space_obj(cs);
+    }
+    return cs;
+}
+
+static bool cds_is_system_overlay_window(id win) {
+    if (!win) return true;
+    if (g_cls_text_effects_win && [win isKindOfClass:g_cls_text_effects_win]) return true;
+    if (g_cls_remote_kb_win && [win isKindOfClass:g_cls_remote_kb_win]) return true;
+    if (g_cls_sb_win && [win isKindOfClass:g_cls_sb_win]) return true;
+    if (g_cls_priv_sb_win && [win isKindOfClass:g_cls_priv_sb_win]) return true;
+    return false;
+}
+
+static bool cds_is_fullscreen_target_rect(CGRect r, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
+    if (fabs(r.origin.x) > 1.5 || fabs(r.origin.y) > 1.5) {
+        return false;
+    }
+    CGFloat minW = (realW < fakeW ? realW : fakeW) - 2.0;
+    CGFloat minH = (realH < fakeH ? realH : fakeH) - 2.0;
+    return (r.size.width >= minW && r.size.height >= minH);
+}
+
+static bool cds_should_downscale_window(UIWindow *win, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
+    if (!win || cds_is_system_overlay_window(win)) return false;
+    if (fabs(fakeW - realW) < 0.5 && fabs(fakeH - realH) < 0.5) return false;
+    CGAffineTransform tx = win.transform;
+    if (!CGAffineTransformIsIdentity(tx)) {
+        CGFloat sx = realW / fakeW;
+        CGFloat sy = realH / fakeH;
+        return (fabs(tx.a - sx) < 0.01 && fabs(tx.d - sy) < 0.01 &&
+                fabs(tx.b) < 0.001 && fabs(tx.c) < 0.001);
+    }
+    CGRect b = win.bounds;
+    if (win.isKeyWindow || win.rootViewController != nil) {
+        if (b.size.width <= 0.5 && b.size.height <= 0.5) return true;
+        CGFloat minW = (realW < fakeW ? realW : fakeW) - 2.0;
+        CGFloat minH = (realH < fakeH ? realH : fakeH) - 2.0;
+        if (b.size.width >= minW && b.size.height >= minH) return true;
+    }
+    CGRect f = g_orig_win_frame
+        ? ((CGRect (*)(id, SEL))g_orig_win_frame)(win, @selector(frame))
+        : win.frame;
+    return cds_is_fullscreen_target_rect(f, realW, realH, fakeW, fakeH);
+}
+
+static void cds_apply_window_downscale(UIWindow *win) {
+    if (!win || g_in_win_xform || ![NSThread isMainThread]) return;
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
+        g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0) {
+        return;
+    }
+    CGFloat realW = 375.0, realH = 667.0;
+    cds_get_real_screen_size(&realW, &realH);
+    CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+    CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+    if (!cds_should_downscale_window(win, realW, realH, fakeW, fakeH)) return;
+
+    CGFloat sx = realW / fakeW;
+    CGFloat sy = realH / fakeH;
+    CGRect curB = win.bounds;
+    CGPoint curC = win.center;
+    CGAffineTransform curT = win.transform;
+    if (fabs(curB.origin.x) < 0.5 && fabs(curB.origin.y) < 0.5 &&
+        fabs(curB.size.width - fakeW) < 0.5 && fabs(curB.size.height - fakeH) < 0.5 &&
+        fabs(curC.x - realW * 0.5) < 0.5 && fabs(curC.y - realH * 0.5) < 0.5 &&
+        fabs(curT.a - sx) < 0.0005 && fabs(curT.d - sy) < 0.0005 &&
+        fabs(curT.b) < 0.0005 && fabs(curT.c) < 0.0005) {
+        return;
+    }
+
+    g_in_win_xform = true;
+    win.transform = CGAffineTransformIdentity;
+    if (g_orig_win_setframe) {
+        ((void (*)(id, SEL, CGRect))g_orig_win_setframe)(win, @selector(setFrame:), CGRectMake(0.0, 0.0, fakeW, fakeH));
+    }
+    win.bounds = CGRectMake(0.0, 0.0, fakeW, fakeH);
+    win.center = CGPointMake(realW * 0.5, realH * 0.5);
+    win.transform = CGAffineTransformMakeScale(sx, sy);
+    g_in_win_xform = false;
+}
+
+static void imp_win_setframe(id self, SEL _cmd, CGRect frame) {
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+        [NSThread isMainThread] && !cds_is_system_overlay_window(self)) {
+        CGFloat realW = 375.0, realH = 667.0;
+        cds_get_real_screen_size(&realW, &realH);
+        CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+        CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+        if ((fabs(fakeW - realW) >= 0.5 || fabs(fakeH - realH) >= 0.5) &&
+            cds_is_fullscreen_target_rect(frame, realW, realH, fakeW, fakeH)) {
+            g_in_win_xform = true;
+            UIWindow *win = (UIWindow *)self;
+            win.transform = CGAffineTransformIdentity;
+            if (g_orig_win_setframe) {
+                ((void (*)(id, SEL, CGRect))g_orig_win_setframe)(self, _cmd, CGRectMake(0.0, 0.0, fakeW, fakeH));
+            }
+            win.bounds = CGRectMake(0.0, 0.0, fakeW, fakeH);
+            win.center = CGPointMake(realW * 0.5, realH * 0.5);
+            win.transform = CGAffineTransformMakeScale(realW / fakeW, realH / fakeH);
+            g_in_win_xform = false;
+            return;
+        }
+    }
+    if (g_orig_win_setframe) {
+        ((void (*)(id, SEL, CGRect))g_orig_win_setframe)(self, _cmd, frame);
+    }
+}
+
+static CGRect imp_win_frame(id self, SEL _cmd) {
+    CGRect orig = g_orig_win_frame
+        ? ((CGRect (*)(id, SEL))g_orig_win_frame)(self, _cmd)
+        : CGRectMake(0.0, 0.0, 0.0, 0.0);
+    if (!g_in_win_xform && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+        !cds_is_system_overlay_window(self) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        CGFloat realW = 375.0, realH = 667.0;
+        cds_get_real_screen_size(&realW, &realH);
+        CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+        CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+        CGAffineTransform tx = ((UIWindow *)self).transform;
+        if (!CGAffineTransformIsIdentity(tx) &&
+            fabs(tx.a - (realW / fakeW)) < 0.01 &&
+            fabs(tx.d - (realH / fakeH)) < 0.01) {
+            return CGRectMake(0.0, 0.0, fakeW, fakeH);
+        }
+    }
+    return orig;
+}
+
+static void imp_win_make_key_vis(id self, SEL _cmd) {
+    if (g_orig_win_make_key_vis) {
+        ((void (*)(id, SEL))g_orig_win_make_key_vis)(self, _cmd);
+    }
+    cds_apply_window_downscale((UIWindow *)self);
+}
+
+static void imp_win_set_wscene(id self, SEL _cmd, id scene) {
+    if (g_orig_win_set_wscene) {
+        ((void (*)(id, SEL, id))g_orig_win_set_wscene)(self, _cmd, scene);
+    }
+    cds_apply_window_downscale((UIWindow *)self);
+}
+
+static void imp_win_did_move_win(id self, SEL _cmd) {
+    if (g_orig_win_did_move_win) {
+        ((void (*)(id, SEL))g_orig_win_did_move_win)(self, _cmd);
+    }
+    cds_apply_window_downscale((UIWindow *)self);
+}
+
+static void imp_win_layout_sub(id self, SEL _cmd) {
+    cds_apply_window_downscale((UIWindow *)self);
+    if (g_orig_win_layout_sub) {
+        ((void (*)(id, SEL))g_orig_win_layout_sub)(self, _cmd);
+    }
 }
 
 static CGRect imp_sbm_frame(id self, SEL _cmd) {
@@ -433,22 +587,38 @@ static CGRect imp_app_sb_frame(id self, SEL _cmd) {
         : CGRectMake(0.0, 0.0, 0.0, 0.0);
 }
 
-static CGPoint cds_map_touch_point_for_caller(CGPoint pt, UIView *view, const void *ret_addr) {
+static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView *view, const void *ret_addr) {
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
         g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0 ||
         !cds_is_app_caller(ret_addr)) {
         return pt;
     }
+    /* When touch belongs to a downscaled app UIWindow, UIKitCore has ALREADY inverse-transformed
+       pt into (0..fakeW, 0..fakeH) matching window.bounds — return as-is to prevent double-scaling. */
+    UIWindow *tw = touch ? touch.window : nil;
+    if (tw != nil && !CGAffineTransformIsIdentity(tw.transform)) {
+        return pt;
+    }
+    /* Only map touches originating on unscaled system windows (e.g. UIRemoteKeyboardWindow OTP keypad) */
     CGFloat realW = 375.0, realH = 667.0;
     cds_get_real_screen_size(&realW, &realH);
+    CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+    CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+    if (fabs(fakeW - realW) < 0.5 && fabs(fakeH - realH) < 0.5) {
+        return pt;
+    }
     if (view != nil) {
+        if (!CGAffineTransformIsIdentity(view.transform)) {
+            return pt;
+        }
         CGRect vb = view.bounds;
-        if (vb.size.width < realW - 2.0 || vb.size.height < realH - 20.0) {
+        if (vb.size.width < realW - 2.0 || vb.size.height < realH - 20.0 ||
+            vb.size.width >= fakeW - 0.5) {
             return pt;
         }
     }
-    pt.x = pt.x * ((CGFloat)g_cds_cfg.fakeScreenWidth / realW);
-    pt.y = pt.y * ((CGFloat)g_cds_cfg.fakeScreenHeight / realH);
+    pt.x = pt.x * (fakeW / realW);
+    pt.y = pt.y * (fakeH / realH);
     return pt;
 }
 
@@ -456,14 +626,14 @@ static CGPoint imp_touch_loc(id self, SEL _cmd, UIView *view) {
     CGPoint pt = g_orig_touch_loc
         ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller(pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 static CGPoint imp_touch_prev_loc(id self, SEL _cmd, UIView *view) {
     CGPoint pt = g_orig_touch_prev_loc
         ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_prev_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller(pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 #pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices)
@@ -1337,6 +1507,97 @@ static NSArray<NSString *> *imp_fm_subpaths_err(id self, SEL _cmd, NSString *pat
 }
 
 static IMP g_orig_fm_attrs = NULL;
+static IMP g_orig_fm_fs_attrs = NULL;
+static IMP g_orig_url_get_resval = NULL;
+static IMP g_orig_url_resvals = NULL;
+
+static NSDictionary<NSFileAttributeKey, id> *imp_fm_fs_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        }
+        return nil;
+    }
+    NSDictionary<NSFileAttributeKey, id> *res = g_orig_fm_fs_attrs
+        ? ((NSDictionary *(*)(id, SEL, NSString *, NSError **))g_orig_fm_fs_attrs)(self, _cmd, path, error)
+        : nil;
+    if (res && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSNumber *tot = res[NSFileSystemSize];
+        if ([tot isKindOfClass:[NSNumber class]]) {
+            uint64_t totBytes = [tot unsignedLongLongValue];
+            uint32_t mult = cds_storage_scale_factor(totBytes);
+            if (mult > 1u) {
+                NSMutableDictionary *mut = [res mutableCopy];
+                mut[NSFileSystemSize] = @(totBytes * (uint64_t)mult);
+                NSNumber *freeNum = res[NSFileSystemFreeSize];
+                if ([freeNum isKindOfClass:[NSNumber class]]) {
+                    mut[NSFileSystemFreeSize] = @([freeNum unsignedLongLongValue] * (uint64_t)mult);
+                }
+                return mut;
+            }
+        }
+    }
+    return res;
+}
+
+static bool cds_is_volume_capacity_url_key(NSURLResourceKey key) {
+    if (!key) return false;
+    if ([key isEqualToString:NSURLVolumeTotalCapacityKey] ||
+        [key isEqualToString:NSURLVolumeAvailableCapacityKey]) {
+        return true;
+    }
+    if (@available(iOS 11.0, *)) {
+        if ([key isEqualToString:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
+            [key isEqualToString:NSURLVolumeAvailableCapacityForOpportunisticUsageKey]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static BOOL imp_url_get_resval(id self, SEL _cmd, id *value, NSURLResourceKey key, NSError **error) {
+    BOOL ok = g_orig_url_get_resval
+        ? ((BOOL (*)(id, SEL, id *, NSURLResourceKey, NSError **))g_orig_url_get_resval)(self, _cmd, value, key, error)
+        : NO;
+    if (ok && value && [*value isKindOfClass:[NSNumber class]] &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        [((NSURL *)self) isFileURL] && cds_is_volume_capacity_url_key(key) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        uint64_t hint = [key isEqualToString:NSURLVolumeTotalCapacityKey]
+            ? [(NSNumber *)(*value) unsignedLongLongValue]
+            : 0ULL;
+        uint32_t mult = cds_storage_scale_factor(hint);
+        if (mult > 1u) {
+            *value = @([(NSNumber *)(*value) unsignedLongLongValue] * (uint64_t)mult);
+        }
+    }
+    return ok;
+}
+
+static NSDictionary<NSURLResourceKey, id> *imp_url_resvals(id self, SEL _cmd, NSArray<NSURLResourceKey> *keys, NSError **error) {
+    NSDictionary<NSURLResourceKey, id> *res = g_orig_url_resvals
+        ? ((NSDictionary *(*)(id, SEL, NSArray *, NSError **))g_orig_url_resvals)(self, _cmd, keys, error)
+        : nil;
+    if (res && res.count > 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        [((NSURL *)self) isFileURL] &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSNumber *totN = res[NSURLVolumeTotalCapacityKey];
+        uint64_t hint = [totN isKindOfClass:[NSNumber class]] ? [totN unsignedLongLongValue] : 0ULL;
+        uint32_t mult = cds_storage_scale_factor(hint);
+        if (mult > 1u) {
+            NSMutableDictionary *mut = nil;
+            for (NSURLResourceKey k in res) {
+                if (cds_is_volume_capacity_url_key(k) && [res[k] isKindOfClass:[NSNumber class]]) {
+                    if (!mut) mut = [res mutableCopy];
+                    mut[k] = @([(NSNumber *)res[k] unsignedLongLongValue] * (uint64_t)mult);
+                }
+            }
+            if (mut) return mut;
+        }
+    }
+    return res;
+}
 
 static NSDictionary<NSFileAttributeKey, id> *imp_fm_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
     if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
@@ -1390,7 +1651,7 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
 
-    /* UIScreen, UIWindowScene, UIStatusBarManager & UITouch (caller-aware: UIKitCore & UIWindow/Scene layout keep physical 375x667 geometry, app screen queries & touch telemetry get virtual geometry) */
+    /* UIScreen, UIWindowScene, UIWindow (Virtual Viewport Downscale), UIStatusBarManager & UITouch */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
         g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
@@ -1403,6 +1664,7 @@ void cds_install_objc_hooks(void) {
         g_orig_scr_fcoord   = cds_hook_inst(scrCls, @selector(fixedCoordinateSpace), (IMP)imp_scr_fcoord);
 
         cds_hook_coord_space_cls(NSClassFromString(@"_UIScreenFixedCoordinateSpace"));
+        cds_hook_coord_space_cls(NSClassFromString(@"_UIWindowSceneCoordinateSpace"));
 
         if (@available(iOS 13.0, *)) {
             Class wsceneCls = [UIWindowScene class];
@@ -1418,6 +1680,22 @@ void cds_install_objc_hooks(void) {
         Class appCls = [UIApplication class];
         if (appCls) {
             g_orig_app_sb_frame = cds_hook_inst(appCls, @selector(statusBarFrame), (IMP)imp_app_sb_frame);
+        }
+
+        g_cls_text_effects_win = NSClassFromString(@"UITextEffectsWindow");
+        g_cls_remote_kb_win    = NSClassFromString(@"UIRemoteKeyboardWindow");
+        g_cls_sb_win           = NSClassFromString(@"UIStatusBarWindow");
+        g_cls_priv_sb_win      = NSClassFromString(@"_UIStatusBarWindow");
+        Class winCls = [UIWindow class];
+        if (winCls) {
+            g_orig_win_frame        = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
+            g_orig_win_setframe     = cds_hook_inst(winCls, @selector(setFrame:), (IMP)imp_win_setframe);
+            g_orig_win_make_key_vis = cds_hook_inst(winCls, @selector(makeKeyAndVisible), (IMP)imp_win_make_key_vis);
+            g_orig_win_did_move_win = cds_hook_inst(winCls, @selector(didMoveToWindow), (IMP)imp_win_did_move_win);
+            g_orig_win_layout_sub   = cds_hook_inst(winCls, @selector(layoutSubviews), (IMP)imp_win_layout_sub);
+            if (@available(iOS 13.0, *)) {
+                g_orig_win_set_wscene = cds_hook_inst(winCls, @selector(setWindowScene:), (IMP)imp_win_set_wscene);
+            }
         }
 
         Class touchCls = [UITouch class];
@@ -1568,7 +1846,7 @@ void cds_install_objc_hooks(void) {
         g_orig_loc_mgr = cds_hook_inst(locMgr, @selector(location), (IMP)imp_loc_mgr);
     }
 
-    /* NSFileManager */
+    /* NSFileManager & NSURL volume capacity */
     Class fmCls = [NSFileManager class];
     g_orig_fm_exists        = cds_hook_inst(fmCls, @selector(fileExistsAtPath:), (IMP)imp_fm_exists);
     g_orig_fm_exists_dir    = cds_hook_inst(fmCls, @selector(fileExistsAtPath:isDirectory:), (IMP)imp_fm_exists_dir);
@@ -1577,4 +1855,9 @@ void cds_install_objc_hooks(void) {
     g_orig_fm_subpaths      = cds_hook_inst(fmCls, @selector(subpathsAtPath:), (IMP)imp_fm_subpaths);
     g_orig_fm_subpaths_err  = cds_hook_inst(fmCls, @selector(subpathsOfDirectoryAtPath:error:), (IMP)imp_fm_subpaths_err);
     g_orig_fm_attrs         = cds_hook_inst(fmCls, @selector(attributesOfItemAtPath:error:), (IMP)imp_fm_attrs);
+    g_orig_fm_fs_attrs      = cds_hook_inst(fmCls, @selector(attributesOfFileSystemForPath:error:), (IMP)imp_fm_fs_attrs);
+
+    Class urlCls = [NSURL class];
+    g_orig_url_get_resval   = cds_hook_inst(urlCls, @selector(getResourceValue:forKey:error:), (IMP)imp_url_get_resval);
+    g_orig_url_resvals      = cds_hook_inst(urlCls, @selector(resourceValuesForKeys:error:), (IMP)imp_url_resvals);
 }

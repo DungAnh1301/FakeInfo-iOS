@@ -106,6 +106,7 @@ typedef struct {
 } CDSConfig;
 
 extern CDSConfig g_cds_cfg;
+extern uint64_t g_cds_real_disk_bytes;
 extern const void *g_cds_self_header;
 extern uintptr_t g_cds_self_vm_start;
 extern uintptr_t g_cds_self_vm_end;
@@ -125,6 +126,7 @@ bool cds_is_system_version_plist_path(const char *path);
 const char *cds_ensure_virtual_sysver_plist(void);
 bool cds_is_app_container_or_bundle_path(const char *path);
 int32_t cds_cpufamily_for_profile(void);
+uint32_t cds_storage_scale_factor(uint64_t hint_total_bytes);
 
 #ifdef __cplusplus
 }

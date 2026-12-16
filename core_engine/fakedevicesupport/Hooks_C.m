@@ -22,8 +22,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -63,6 +65,10 @@ static void (*cds_orig_objc_add_loadimg)(cds_objc_loadimg_cb_t) = NULL;
 static int (*cds_orig_dladdr)(const void *, Dl_info *) = NULL;
 static kern_return_t (*cds_orig_host_stats64)(host_t, host_flavor_t, host_info64_t, mach_msg_type_number_t *) = NULL;
 static kern_return_t (*cds_orig_host_stats)(host_t, host_flavor_t, host_info_t, mach_msg_type_number_t *) = NULL;
+static int (*cds_orig_statfs)(const char *, struct statfs *) = NULL;
+static int (*cds_orig_fstatfs)(int, struct statfs *) = NULL;
+static int (*cds_orig_statvfs)(const char *, struct statvfs *) = NULL;
+static int (*cds_orig_fstatvfs)(int, struct statvfs *) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
 
@@ -1192,6 +1198,75 @@ static kern_return_t cds_wrap_host_stats(host_t host_priv,
     return kr;
 }
 
+/* 2.11b statfs / fstatfs / statvfs / fstatvfs SKU capacity scaling */
+static void cds_scale_statfs_buf(struct statfs *buf) {
+    if (!buf || buf->f_blocks == 0 || buf->f_bsize == 0) return;
+    uint64_t tot = (uint64_t)buf->f_blocks * (uint64_t)buf->f_bsize;
+    uint32_t mult = cds_storage_scale_factor(tot);
+    if (mult > 1u) {
+        buf->f_blocks *= (uint64_t)mult;
+        buf->f_bfree  *= (uint64_t)mult;
+        buf->f_bavail *= (uint64_t)mult;
+    }
+}
+
+static void cds_scale_statvfs_buf(struct statvfs *buf) {
+    if (!buf || buf->f_blocks == 0) return;
+    uint64_t unit = (buf->f_frsize > 0) ? (uint64_t)buf->f_frsize : (uint64_t)buf->f_bsize;
+    if (unit == 0) return;
+    uint64_t tot = (uint64_t)buf->f_blocks * unit;
+    uint32_t mult = cds_storage_scale_factor(tot);
+    if (mult > 1u) {
+        buf->f_blocks *= (fsblkcnt_t)mult;
+        buf->f_bfree  *= (fsblkcnt_t)mult;
+        buf->f_bavail *= (fsblkcnt_t)mult;
+    }
+}
+
+static int cds_wrap_statfs(const char *path, struct statfs *buf) {
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    int rc = cds_orig_statfs ? cds_orig_statfs(path, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_scale_statfs_buf(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_fstatfs(int fd, struct statfs *buf) {
+    int rc = cds_orig_fstatfs ? cds_orig_fstatfs(fd, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_scale_statfs_buf(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_statvfs(const char *path, struct statvfs *buf) {
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    int rc = cds_orig_statvfs ? cds_orig_statvfs(path, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_scale_statvfs_buf(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_fstatvfs(int fd, struct statvfs *buf) {
+    int rc = cds_orig_fstatvfs ? cds_orig_fstatvfs(fd, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_scale_statvfs_buf(buf);
+    }
+    return rc;
+}
+
 /* 2.12 dladdr wrapper — maps wrapper pointers back to genuine Apple system dylibs, hides internal addresses */
 static int cds_wrap_dladdr(const void *addr, Dl_info *info);
 
@@ -1230,6 +1305,10 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_objc_add_loadimg, (const void *)cds_orig_objc_add_loadimg },
         { (const void *)&cds_wrap_host_stats64,     (const void *)cds_orig_host_stats64 },
         { (const void *)&cds_wrap_host_stats,       (const void *)cds_orig_host_stats },
+        { (const void *)&cds_wrap_statfs,           (const void *)cds_orig_statfs },
+        { (const void *)&cds_wrap_fstatfs,          (const void *)cds_orig_fstatfs },
+        { (const void *)&cds_wrap_statvfs,          (const void *)cds_orig_statvfs },
+        { (const void *)&cds_wrap_fstatvfs,         (const void *)cds_orig_fstatvfs },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1298,13 +1377,22 @@ void cds_patch_c_apis(void) {
     cds_orig_dladdr           = dladdr;
     cds_orig_host_stats64     = host_statistics64;
     cds_orig_host_stats       = host_statistics;
+    cds_orig_statfs           = statfs;
+    cds_orig_fstatfs          = fstatfs;
+    cds_orig_statvfs          = statvfs;
+    cds_orig_fstatvfs         = fstatvfs;
 
-    /* Capture genuine physical memory size before rebinding sysctlbyname */
+    /* Capture genuine physical memory and disk sizes before rebinding */
     {
         uint64_t real_mem = 0;
         size_t msz = sizeof(real_mem);
         if (cds_orig_sysctlbyname && cds_orig_sysctlbyname("hw.memsize", &real_mem, &msz, NULL, 0) == 0 && real_mem > 0) {
             g_real_memsize_bytes = real_mem;
+        }
+        struct statfs sfs;
+        memset(&sfs, 0, sizeof(sfs));
+        if (cds_orig_statfs && cds_orig_statfs("/private/var/mobile", &sfs) == 0 && sfs.f_blocks > 0 && sfs.f_bsize > 0) {
+            g_cds_real_disk_bytes = (uint64_t)sfs.f_blocks * (uint64_t)sfs.f_bsize;
         }
     }
 
@@ -1352,6 +1440,10 @@ void cds_patch_c_apis(void) {
         { g_sym_objc_load,                        (void *)cds_wrap_objc_add_loadimg, (void **)&cds_orig_objc_add_loadimg },
         { "host_statistics64",                    (void *)cds_wrap_host_stats64,     (void **)&cds_orig_host_stats64 },
         { "host_statistics",                      (void *)cds_wrap_host_stats,       (void **)&cds_orig_host_stats },
+        { "statfs",                               (void *)cds_wrap_statfs,           (void **)&cds_orig_statfs },
+        { "fstatfs",                              (void *)cds_wrap_fstatfs,          (void **)&cds_orig_fstatfs },
+        { "statvfs",                              (void *)cds_wrap_statvfs,          (void **)&cds_orig_statvfs },
+        { "fstatvfs",                             (void *)cds_wrap_fstatvfs,         (void **)&cds_orig_fstatvfs },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 
