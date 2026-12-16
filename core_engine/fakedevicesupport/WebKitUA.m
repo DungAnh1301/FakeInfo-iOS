@@ -3,7 +3,19 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import "Config.h"
+#import "CDSXorStrings.h"
 #import "WebKitUA.h"
+
+static IMP cds_wk_hook_inst(Class cls, SEL sel, IMP newImp) {
+    if (!cls || !sel || !newImp) return NULL;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NULL;
+    IMP orig = method_getImplementation(m);
+    if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
+        orig = method_setImplementation(m, newImp);
+    }
+    return orig;
+}
 
 static BOOL cds_wk_active(void) {
     return (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.fakeVerUnderscored[0] != '\0');
@@ -40,148 +52,163 @@ static NSString *cds_rewrite_ua(NSString *input) {
                                       withTemplate:rep];
 }
 
+static NSString *g_ns_awe_ua_key = nil;
+static NSString *g_ns_def_ua_key = nil;
+
 static BOOL cds_is_ua_key(NSString *key) {
     if (![key isKindOfClass:[NSString class]] || key.length == 0) return NO;
-    return ([key isEqualToString:@"AWEWebViewDefaultUA"] ||
-            [key rangeOfString:@"WebViewDefaultUA" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [key rangeOfString:@"UserAgent" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    if (g_ns_awe_ua_key && [key isEqualToString:g_ns_awe_ua_key]) return YES;
+    if (g_ns_def_ua_key && [key rangeOfString:g_ns_def_ua_key options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return ([key rangeOfString:@"UserAgent" options:NSCaseInsensitiveSearch].location != NSNotFound);
 }
 
-@implementation WKWebView (CDSWebKitUA)
+/* WKWebView IMPs (zero custom Objective-C selectors) */
+typedef id (*wk_init_frame_fn)(__attribute__((ns_consumed)) id, SEL, CGRect, WKWebViewConfiguration *) __attribute__((ns_returns_retained));
+typedef id (*wk_init_coder_fn)(__attribute__((ns_consumed)) id, SEL, NSCoder *) __attribute__((ns_returns_retained));
+typedef NSString *(*wk_get_str_fn)(id, SEL);
+typedef void (*wk_set_str_fn)(id, SEL, NSString *);
+typedef void (*wk_eval1_fn)(id, SEL, NSString *, void (^)(id, NSError *));
+typedef void (*wk_eval2_fn)(id, SEL, NSString *, WKFrameInfo *, WKContentWorld *, void (^)(id, NSError *));
+typedef void (*wk_async_fn)(id, SEL, NSString *, NSDictionary<NSString *, id> *, WKFrameInfo *, WKContentWorld *, void (^)(id, NSError *));
 
-- (instancetype)cds_initWithFrame:(CGRect)frame configuration:(WKWebViewConfiguration *)configuration {
-    WKWebView *wv = [self cds_initWithFrame:frame configuration:configuration];
-    if (wv && cds_wk_active()) {
+static IMP g_orig_wk_init_frame = NULL;
+static IMP g_orig_wk_init_coder = NULL;
+static IMP g_orig_wk_get_ua     = NULL;
+static IMP g_orig_wk_set_ua     = NULL;
+static IMP g_orig_wk_priv_ua    = NULL;
+static IMP g_orig_wk_eval1      = NULL;
+static IMP g_orig_wk_eval2      = NULL;
+static IMP g_orig_wk_async      = NULL;
+
+static id imp_wk_init_frame(__attribute__((ns_consumed)) id self, SEL _cmd, CGRect frame, WKWebViewConfiguration *configuration) __attribute__((ns_returns_retained)) {
+    WKWebView *wv = ((wk_init_frame_fn)g_orig_wk_init_frame)(self, _cmd, frame, configuration);
+    if (wv && cds_wk_active() && g_orig_wk_get_ua && g_orig_wk_set_ua) {
         NSString *stdUA = cds_standard_wk_ua();
-        NSString *cur = [wv cds_customUserAgent];
+        NSString *cur = ((wk_get_str_fn)g_orig_wk_get_ua)(wv, @selector(customUserAgent));
         if (cur.length == 0 && stdUA.length > 0) {
-            [wv cds_setCustomUserAgent:stdUA];
+            ((wk_set_str_fn)g_orig_wk_set_ua)(wv, @selector(setCustomUserAgent:), stdUA);
         } else if (cur.length > 0) {
             NSString *rw = cds_rewrite_ua(cur);
             if (![rw isEqualToString:cur]) {
-                [wv cds_setCustomUserAgent:rw];
+                ((wk_set_str_fn)g_orig_wk_set_ua)(wv, @selector(setCustomUserAgent:), rw);
             }
         }
     }
     return wv;
 }
 
-- (instancetype)cds_initWithCoder:(NSCoder *)coder {
-    WKWebView *wv = [self cds_initWithCoder:coder];
-    if (wv && cds_wk_active()) {
+static id imp_wk_init_coder(__attribute__((ns_consumed)) id self, SEL _cmd, NSCoder *coder) __attribute__((ns_returns_retained)) {
+    WKWebView *wv = ((wk_init_coder_fn)g_orig_wk_init_coder)(self, _cmd, coder);
+    if (wv && cds_wk_active() && g_orig_wk_get_ua && g_orig_wk_set_ua) {
         NSString *stdUA = cds_standard_wk_ua();
-        NSString *cur = [wv cds_customUserAgent];
+        NSString *cur = ((wk_get_str_fn)g_orig_wk_get_ua)(wv, @selector(customUserAgent));
         if (cur.length == 0 && stdUA.length > 0) {
-            [wv cds_setCustomUserAgent:stdUA];
+            ((wk_set_str_fn)g_orig_wk_set_ua)(wv, @selector(setCustomUserAgent:), stdUA);
         } else if (cur.length > 0) {
             NSString *rw = cds_rewrite_ua(cur);
             if (![rw isEqualToString:cur]) {
-                [wv cds_setCustomUserAgent:rw];
+                ((wk_set_str_fn)g_orig_wk_set_ua)(wv, @selector(setCustomUserAgent:), rw);
             }
         }
     }
     return wv;
 }
 
-- (NSString *)cds_customUserAgent {
-    NSString *val = [self cds_customUserAgent];
+static NSString *imp_wk_get_ua(id self, SEL _cmd) {
+    NSString *val = g_orig_wk_get_ua ? ((wk_get_str_fn)g_orig_wk_get_ua)(self, _cmd) : nil;
     if (cds_wk_active() && [val isKindOfClass:[NSString class]]) {
         return cds_rewrite_ua(val);
     }
     return val;
 }
 
-- (void)cds_setCustomUserAgent:(NSString *)customUserAgent {
+static void imp_wk_set_ua(id self, SEL _cmd, NSString *customUserAgent) {
     if (cds_wk_active() && [customUserAgent isKindOfClass:[NSString class]]) {
         customUserAgent = cds_rewrite_ua(customUserAgent);
     }
-    [self cds_setCustomUserAgent:customUserAgent];
+    if (g_orig_wk_set_ua) {
+        ((wk_set_str_fn)g_orig_wk_set_ua)(self, _cmd, customUserAgent);
+    }
 }
 
-- (NSString *)cds_privateUserAgent {
-    NSString *val = [self cds_privateUserAgent];
+static NSString *imp_wk_priv_ua(id self, SEL _cmd) {
+    NSString *val = g_orig_wk_priv_ua ? ((wk_get_str_fn)g_orig_wk_priv_ua)(self, _cmd) : nil;
     if (cds_wk_active() && [val isKindOfClass:[NSString class]]) {
         return cds_rewrite_ua(val);
     }
     return val;
 }
 
-- (void)cds_evaluateJavaScript:(NSString *)javaScriptString
-             completionHandler:(void (^)(id, NSError *))completionHandler {
+static void imp_wk_eval1(id self, SEL _cmd, NSString *js, void (^completionHandler)(id, NSError *)) {
+    if (!g_orig_wk_eval1) return;
     if (!completionHandler || !cds_wk_active()) {
-        [self cds_evaluateJavaScript:javaScriptString completionHandler:completionHandler];
+        ((wk_eval1_fn)g_orig_wk_eval1)(self, _cmd, js, completionHandler);
         return;
     }
-    [self cds_evaluateJavaScript:javaScriptString completionHandler:^(id res, NSError *err) {
+    ((wk_eval1_fn)g_orig_wk_eval1)(self, _cmd, js, ^(id res, NSError *err) {
         if ([res isKindOfClass:[NSString class]]) {
             res = cds_rewrite_ua((NSString *)res);
         }
         completionHandler(res, err);
-    }];
+    });
 }
 
-- (void)cds_evaluateJavaScript:(NSString *)javaScriptString
-                       inFrame:(WKFrameInfo *)frame
-                inContentWorld:(WKContentWorld *)contentWorld
-             completionHandler:(void (^)(id, NSError *))completionHandler API_AVAILABLE(ios(14.0)) {
+static void imp_wk_eval2(id self, SEL _cmd, NSString *js, WKFrameInfo *frame, WKContentWorld *world, void (^completionHandler)(id, NSError *)) {
+    if (!g_orig_wk_eval2) return;
     if (!completionHandler || !cds_wk_active()) {
-        [self cds_evaluateJavaScript:javaScriptString inFrame:frame inContentWorld:contentWorld completionHandler:completionHandler];
+        ((wk_eval2_fn)g_orig_wk_eval2)(self, _cmd, js, frame, world, completionHandler);
         return;
     }
-    [self cds_evaluateJavaScript:javaScriptString
-                         inFrame:frame
-                  inContentWorld:contentWorld
-               completionHandler:^(id res, NSError *err) {
+    ((wk_eval2_fn)g_orig_wk_eval2)(self, _cmd, js, frame, world, ^(id res, NSError *err) {
         if ([res isKindOfClass:[NSString class]]) {
             res = cds_rewrite_ua((NSString *)res);
         }
         completionHandler(res, err);
-    }];
+    });
 }
 
-- (void)cds_callAsyncJavaScript:(NSString *)functionBody
-                      arguments:(NSDictionary<NSString *, id> *)arguments
-                        inFrame:(WKFrameInfo *)frame
-                 inContentWorld:(WKContentWorld *)contentWorld
-              completionHandler:(void (^)(id, NSError *))completionHandler API_AVAILABLE(ios(14.0)) {
+static void imp_wk_async(id self, SEL _cmd, NSString *body, NSDictionary<NSString *, id> *args, WKFrameInfo *frame, WKContentWorld *world, void (^completionHandler)(id, NSError *)) {
+    if (!g_orig_wk_async) return;
     if (!completionHandler || !cds_wk_active()) {
-        [self cds_callAsyncJavaScript:functionBody arguments:arguments inFrame:frame inContentWorld:contentWorld completionHandler:completionHandler];
+        ((wk_async_fn)g_orig_wk_async)(self, _cmd, body, args, frame, world, completionHandler);
         return;
     }
-    [self cds_callAsyncJavaScript:functionBody
-                        arguments:arguments
-                          inFrame:frame
-                   inContentWorld:contentWorld
-                completionHandler:^(id res, NSError *err) {
+    ((wk_async_fn)g_orig_wk_async)(self, _cmd, body, args, frame, world, ^(id res, NSError *err) {
         if ([res isKindOfClass:[NSString class]]) {
             res = cds_rewrite_ua((NSString *)res);
         }
         completionHandler(res, err);
-    }];
+    });
 }
 
-@end
+/* NSUserDefaults IMPs */
+typedef void (*ud_set_fn)(id, SEL, id, NSString *);
+typedef id (*ud_get_obj_fn)(id, SEL, NSString *);
+typedef NSString *(*ud_get_str_fn)(id, SEL, NSString *);
 
-@implementation NSUserDefaults (CDSWebKitUA)
+static IMP g_orig_ud_set_obj = NULL;
+static IMP g_orig_ud_set_val = NULL;
+static IMP g_orig_ud_obj_key = NULL;
+static IMP g_orig_ud_str_key = NULL;
 
-- (void)cds_setObject:(id)value forKey:(NSString *)defaultName {
+static void imp_ud_set_obj(id self, SEL _cmd, id value, NSString *defaultName) {
     if (cds_wk_active() && [value isKindOfClass:[NSString class]] &&
         (cds_is_ua_key(defaultName) || cds_looks_like_wk_ua(value))) {
         value = cds_rewrite_ua((NSString *)value);
     }
-    [self cds_setObject:value forKey:defaultName];
+    if (g_orig_ud_set_obj) ((ud_set_fn)g_orig_ud_set_obj)(self, _cmd, value, defaultName);
 }
 
-- (void)cds_setValue:(id)value forKey:(NSString *)key {
+static void imp_ud_set_val(id self, SEL _cmd, id value, NSString *key) {
     if (cds_wk_active() && [value isKindOfClass:[NSString class]] &&
         (cds_is_ua_key(key) || cds_looks_like_wk_ua(value))) {
         value = cds_rewrite_ua((NSString *)value);
     }
-    [self cds_setValue:value forKey:key];
+    if (g_orig_ud_set_val) ((ud_set_fn)g_orig_ud_set_val)(self, _cmd, value, key);
 }
 
-- (id)cds_objectForKey:(NSString *)defaultName {
-    id val = [self cds_objectForKey:defaultName];
+static id imp_ud_obj_key(id self, SEL _cmd, NSString *defaultName) {
+    id val = g_orig_ud_obj_key ? ((ud_get_obj_fn)g_orig_ud_obj_key)(self, _cmd, defaultName) : nil;
     if (cds_wk_active() && [val isKindOfClass:[NSString class]] &&
         (cds_is_ua_key(defaultName) || cds_looks_like_wk_ua(val))) {
         return cds_rewrite_ua((NSString *)val);
@@ -189,8 +216,8 @@ static BOOL cds_is_ua_key(NSString *key) {
     return val;
 }
 
-- (NSString *)cds_stringForKey:(NSString *)defaultName {
-    NSString *val = [self cds_stringForKey:defaultName];
+static NSString *imp_ud_str_key(id self, SEL _cmd, NSString *defaultName) {
+    NSString *val = g_orig_ud_str_key ? ((ud_get_str_fn)g_orig_ud_str_key)(self, _cmd, defaultName) : nil;
     if (cds_wk_active() && [val isKindOfClass:[NSString class]] &&
         (cds_is_ua_key(defaultName) || cds_looks_like_wk_ua(val))) {
         return cds_rewrite_ua(val);
@@ -198,50 +225,44 @@ static BOOL cds_is_ua_key(NSString *key) {
     return val;
 }
 
-@end
-
-static void cds_swizzle_inst(Class cls, SEL origSel, SEL swizSel) {
-    if (!cls || !origSel || !swizSel) return;
-    Method m1 = class_getInstanceMethod(cls, origSel);
-    Method m2 = class_getInstanceMethod(cls, swizSel);
-    if (m1 && m2) {
-        method_exchangeImplementations(m1, m2);
-    }
-}
-
 void cds_install_webkit_ua_hooks(void) {
     if (!cds_wk_active()) return;
 
+    g_ns_awe_ua_key = CDS_NS(K_WK_AWEUA);
+    g_ns_def_ua_key = CDS_NS(K_WK_DEFUA);
+
     Class wkCls = [WKWebView class];
-    cds_swizzle_inst(wkCls, @selector(initWithFrame:configuration:), @selector(cds_initWithFrame:configuration:));
-    cds_swizzle_inst(wkCls, @selector(initWithCoder:), @selector(cds_initWithCoder:));
-    cds_swizzle_inst(wkCls, @selector(customUserAgent), @selector(cds_customUserAgent));
-    cds_swizzle_inst(wkCls, @selector(setCustomUserAgent:), @selector(cds_setCustomUserAgent:));
-    cds_swizzle_inst(wkCls, NSSelectorFromString(@"_userAgent"), @selector(cds_privateUserAgent));
-    cds_swizzle_inst(wkCls, @selector(evaluateJavaScript:completionHandler:), @selector(cds_evaluateJavaScript:completionHandler:));
+    /* Install getter/setter IMPs first so init hooks can invoke g_orig_wk_get_ua / g_orig_wk_set_ua */
+    g_orig_wk_get_ua     = cds_wk_hook_inst(wkCls, @selector(customUserAgent), (IMP)imp_wk_get_ua);
+    g_orig_wk_set_ua     = cds_wk_hook_inst(wkCls, @selector(setCustomUserAgent:), (IMP)imp_wk_set_ua);
+    g_orig_wk_priv_ua    = cds_wk_hook_inst(wkCls, NSSelectorFromString(@"_userAgent"), (IMP)imp_wk_priv_ua);
+    g_orig_wk_init_frame = cds_wk_hook_inst(wkCls, @selector(initWithFrame:configuration:), (IMP)imp_wk_init_frame);
+    g_orig_wk_init_coder = cds_wk_hook_inst(wkCls, @selector(initWithCoder:), (IMP)imp_wk_init_coder);
+    g_orig_wk_eval1      = cds_wk_hook_inst(wkCls, @selector(evaluateJavaScript:completionHandler:), (IMP)imp_wk_eval1);
     if (@available(iOS 14.0, *)) {
-        cds_swizzle_inst(wkCls,
-                         @selector(evaluateJavaScript:inFrame:inContentWorld:completionHandler:),
-                         @selector(cds_evaluateJavaScript:inFrame:inContentWorld:completionHandler:));
-        cds_swizzle_inst(wkCls,
-                         @selector(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:),
-                         @selector(cds_callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:));
+        g_orig_wk_eval2 = cds_wk_hook_inst(wkCls,
+                                           @selector(evaluateJavaScript:inFrame:inContentWorld:completionHandler:),
+                                           (IMP)imp_wk_eval2);
+        g_orig_wk_async = cds_wk_hook_inst(wkCls,
+                                           @selector(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:),
+                                           (IMP)imp_wk_async);
     }
 
     Class udCls = [NSUserDefaults class];
-    cds_swizzle_inst(udCls, @selector(setObject:forKey:), @selector(cds_setObject:forKey:));
-    cds_swizzle_inst(udCls, @selector(setValue:forKey:), @selector(cds_setValue:forKey:));
-    cds_swizzle_inst(udCls, @selector(objectForKey:), @selector(cds_objectForKey:));
-    cds_swizzle_inst(udCls, @selector(stringForKey:), @selector(cds_stringForKey:));
+    g_orig_ud_set_obj = cds_wk_hook_inst(udCls, @selector(setObject:forKey:), (IMP)imp_ud_set_obj);
+    g_orig_ud_set_val = cds_wk_hook_inst(udCls, @selector(setValue:forKey:), (IMP)imp_ud_set_val);
+    g_orig_ud_obj_key = cds_wk_hook_inst(udCls, @selector(objectForKey:), (IMP)imp_ud_obj_key);
+    g_orig_ud_str_key = cds_wk_hook_inst(udCls, @selector(stringForKey:), (IMP)imp_ud_str_key);
 
-    /* Proactively sanitize any cached AWEWebViewDefaultUA */
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSString *existing = [ud cds_stringForKey:@"AWEWebViewDefaultUA"];
-    if (existing.length > 0) {
-        NSString *rw = cds_rewrite_ua(existing);
-        if (![rw isEqualToString:existing]) {
-            [ud cds_setObject:rw forKey:@"AWEWebViewDefaultUA"];
-            [ud synchronize];
+    if (g_ns_awe_ua_key.length > 0 && g_orig_ud_str_key && g_orig_ud_set_obj) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSString *existing = ((ud_get_str_fn)g_orig_ud_str_key)(ud, @selector(stringForKey:), g_ns_awe_ua_key);
+        if (existing.length > 0) {
+            NSString *rw = cds_rewrite_ua(existing);
+            if (![rw isEqualToString:existing]) {
+                ((ud_set_fn)g_orig_ud_set_obj)(ud, @selector(setObject:forKey:), rw, g_ns_awe_ua_key);
+                [ud synchronize];
+            }
         }
     }
 }

@@ -4,76 +4,85 @@
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreLocation/CoreLocation.h>
 #import <NetworkExtension/NetworkExtension.h>
+#import <StoreKit/StoreKit.h>
 #import <objc/runtime.h>
 #import "Config.h"
+#import "CDSXorStrings.h"
 #import "IDFV.h"
 #import "Hooks_ObjC.h"
+#include <string.h>
+#include <strings.h>
 #include <time.h>
 
-static void cds_swizzle_instance(Class cls, SEL origSel, SEL swizSel) {
-    if (!cls || !origSel || !swizSel) return;
-    Method m1 = class_getInstanceMethod(cls, origSel);
-    Method m2 = class_getInstanceMethod(cls, swizSel);
-    if (m1 && m2) {
-        method_exchangeImplementations(m1, m2);
+static IMP cds_hook_inst(Class cls, SEL sel, IMP newImp) {
+    if (!cls || !sel || !newImp) return NULL;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NULL;
+    IMP orig = method_getImplementation(m);
+    if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
+        orig = method_setImplementation(m, newImp);
     }
+    return orig;
 }
 
-static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
-    if (!cls || !origSel || !swizSel) return;
-    Method m1 = class_getClassMethod(cls, origSel);
-    Method m2 = class_getClassMethod(cls, swizSel);
-    if (m1 && m2) {
-        method_exchangeImplementations(m1, m2);
-    }
+static IMP cds_hook_cls(Class cls, SEL sel, IMP newImp) {
+    if (!cls) return NULL;
+    return cds_hook_inst(object_getClass((id)cls), sel, newImp);
 }
 
 #pragma mark - UIDevice
 
-@implementation UIDevice (CDSDeviceProfile)
+static IMP g_orig_dev_name = NULL;
+static IMP g_orig_dev_sysver = NULL;
+static IMP g_orig_dev_idfv = NULL;
+static IMP g_orig_dev_batlvl = NULL;
+static IMP g_orig_dev_batst = NULL;
 
-- (NSString *)cds_name {
+static NSString *imp_dev_name(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeName && g_cds_cfg.fakeName[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeName];
     }
-    return [self cds_name];
+    return g_orig_dev_name ? ((NSString *(*)(id, SEL))g_orig_dev_name)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_systemVersion {
+static NSString *imp_dev_sysver(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.fakeVersion[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeVersion];
     }
-    return [self cds_systemVersion];
+    return g_orig_dev_sysver ? ((NSString *(*)(id, SEL))g_orig_dev_sysver)(self, _cmd) : nil;
 }
 
-- (NSUUID *)cds_identifierForVendor {
+static NSUUID *imp_dev_idfv(id self, SEL _cmd) {
     if (g_cds_cfg.enabled) {
         return cds_get_or_create_idfv();
     }
-    return [self cds_identifierForVendor];
+    return g_orig_dev_idfv ? ((NSUUID *(*)(id, SEL))g_orig_dev_idfv)(self, _cmd) : nil;
 }
 
-- (float)cds_batteryLevel {
+static float imp_dev_batlvl(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBatteryLevel >= 0.0f) {
         return g_cds_cfg.fakeBatteryLevel;
     }
-    return [self cds_batteryLevel];
+    return g_orig_dev_batlvl ? ((float (*)(id, SEL))g_orig_dev_batlvl)(self, _cmd) : -1.0f;
 }
 
-- (UIDeviceBatteryState)cds_batteryState {
+static UIDeviceBatteryState imp_dev_batst(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBatteryState > 0) {
         return (UIDeviceBatteryState)g_cds_cfg.fakeBatteryState;
     }
-    return [self cds_batteryState];
+    return g_orig_dev_batst ? ((UIDeviceBatteryState (*)(id, SEL))g_orig_dev_batst)(self, _cmd) : UIDeviceBatteryStateUnknown;
 }
-
-@end
 
 #pragma mark - NSProcessInfo
 
-@implementation NSProcessInfo (CDSDeviceProfile)
+static IMP g_orig_pi_osver = NULL;
+static IMP g_orig_pi_osverstr = NULL;
+static IMP g_orig_pi_procs = NULL;
+static IMP g_orig_pi_actprocs = NULL;
+static IMP g_orig_pi_physmem = NULL;
+static IMP g_orig_pi_uptime = NULL;
 
-- (NSOperatingSystemVersion)cds_operatingSystemVersion {
+static NSOperatingSystemVersion imp_pi_osver(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.majorVer > 0) {
         NSOperatingSystemVersion v;
         v.majorVersion = g_cds_cfg.majorVer;
@@ -81,10 +90,14 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
         v.patchVersion = g_cds_cfg.patchVer;
         return v;
     }
-    return [self cds_operatingSystemVersion];
+    if (g_orig_pi_osver) {
+        return ((NSOperatingSystemVersion (*)(id, SEL))g_orig_pi_osver)(self, _cmd);
+    }
+    NSOperatingSystemVersion z = {0, 0, 0};
+    return z;
 }
 
-- (NSString *)cds_operatingSystemVersionString {
+static NSString *imp_pi_osverstr(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.fakeVersion[0]) {
         if (g_cds_cfg.fakeVersionCode[0]) {
             return [NSString stringWithFormat:@"Version %s (Build %s)",
@@ -92,241 +105,260 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
         }
         return [NSString stringWithFormat:@"Version %s", g_cds_cfg.fakeVersion];
     }
-    return [self cds_operatingSystemVersionString];
+    return g_orig_pi_osverstr ? ((NSString *(*)(id, SEL))g_orig_pi_osverstr)(self, _cmd) : nil;
 }
 
-- (NSUInteger)cds_processorCount {
+static NSUInteger imp_pi_procs(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeCPUCores > 0) {
         return (NSUInteger)g_cds_cfg.fakeCPUCores;
     }
-    return [self cds_processorCount];
+    return g_orig_pi_procs ? ((NSUInteger (*)(id, SEL))g_orig_pi_procs)(self, _cmd) : 6;
 }
 
-- (NSUInteger)cds_activeProcessorCount {
+static NSUInteger imp_pi_actprocs(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeCPUCores > 0) {
         return (NSUInteger)g_cds_cfg.fakeCPUCores;
     }
-    return [self cds_activeProcessorCount];
+    return g_orig_pi_actprocs ? ((NSUInteger (*)(id, SEL))g_orig_pi_actprocs)(self, _cmd) : 6;
 }
 
-- (unsigned long long)cds_physicalMemory {
+static unsigned long long imp_pi_physmem(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeMemoryGB > 0) {
         return (unsigned long long)g_cds_cfg.fakeMemoryGB * 1024ULL * 1024ULL * 1024ULL;
     }
-    return [self cds_physicalMemory];
+    return g_orig_pi_physmem ? ((unsigned long long (*)(id, SEL))g_orig_pi_physmem)(self, _cmd) : 0ULL;
 }
 
-- (NSTimeInterval)cds_systemUptime {
+static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBootTime > 0) {
         double now = (double)time(NULL);
         double up = now - (double)g_cds_cfg.fakeBootTime;
         if (up > 60.0) return up;
     }
-    return [self cds_systemUptime];
+    return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
 }
-
-@end
 
 #pragma mark - UIScreen
 
-@implementation UIScreen (CDSDeviceProfile)
+static IMP g_orig_scr_bounds = NULL;
+static IMP g_orig_scr_scale = NULL;
+static IMP g_orig_scr_nbounds = NULL;
+static IMP g_orig_scr_nscale = NULL;
 
-- (CGRect)cds_bounds {
+static CGRect imp_scr_bounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0) {
         return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
     }
-    return [self cds_bounds];
+    return g_orig_scr_bounds ? ((CGRect (*)(id, SEL))g_orig_scr_bounds)(self, _cmd) : CGRectZero;
 }
 
-- (CGFloat)cds_scale {
+static CGFloat imp_scr_scale(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenScale > 0) {
         return (CGFloat)g_cds_cfg.fakeScreenScale;
     }
-    return [self cds_scale];
+    return g_orig_scr_scale ? ((CGFloat (*)(id, SEL))g_orig_scr_scale)(self, _cmd) : 2.0;
 }
 
-- (CGRect)cds_nativeBounds {
+static CGRect imp_scr_nbounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
         return CGRectMake(0, 0,
                           g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale,
                           g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
     }
-    return [self cds_nativeBounds];
+    return g_orig_scr_nbounds ? ((CGRect (*)(id, SEL))g_orig_scr_nbounds)(self, _cmd) : CGRectZero;
 }
 
-- (CGFloat)cds_nativeScale {
+static CGFloat imp_scr_nscale(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenScale > 0) {
         return (CGFloat)g_cds_cfg.fakeScreenScale;
     }
-    return [self cds_nativeScale];
+    return g_orig_scr_nscale ? ((CGFloat (*)(id, SEL))g_orig_scr_nscale)(self, _cmd) : 2.0;
 }
-
-@end
 
 #pragma mark - CTCarrier & CTTelephonyNetworkInfo
 
-@interface CDSVirtualCarrier : CTCarrier
-@end
+static IMP g_orig_car_name = NULL;
+static IMP g_orig_car_mcc = NULL;
+static IMP g_orig_car_mnc = NULL;
+static IMP g_orig_car_iso = NULL;
+static IMP g_orig_car_voip = NULL;
 
-@implementation CDSVirtualCarrier
-- (NSString *)carrierName {
-    return g_cds_cfg.fakeCarrier[0] ? [NSString stringWithUTF8String:g_cds_cfg.fakeCarrier] : nil;
-}
-- (NSString *)mobileCountryCode {
-    return g_cds_cfg.fakeCarrierCountry[0] ? [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierCountry] : nil;
-}
-- (NSString *)mobileNetworkCode {
-    return g_cds_cfg.fakeCarrierNetwork[0] ? [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierNetwork] : nil;
-}
-- (NSString *)isoCountryCode {
-    return g_cds_cfg.fakeCarrierISO[0] ? [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierISO] : nil;
-}
-- (BOOL)allowsVOIP {
-    return YES;
-}
-@end
+static IMP g_orig_net_svctech = NULL;
+static IMP g_orig_net_curtech = NULL;
+static IMP g_orig_net_svcprov = NULL;
+static IMP g_orig_net_subprov = NULL;
 
-@implementation CTCarrier (CDSDeviceProfile)
-
-- (NSString *)cds_carrierName {
+static NSString *imp_car_name(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrier];
     }
-    return [self cds_carrierName];
+    return g_orig_car_name ? ((NSString *(*)(id, SEL))g_orig_car_name)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_mobileCountryCode {
+static NSString *imp_car_mcc(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierCountry[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierCountry];
     }
-    return [self cds_mobileCountryCode];
+    return g_orig_car_mcc ? ((NSString *(*)(id, SEL))g_orig_car_mcc)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_mobileNetworkCode {
+static NSString *imp_car_mnc(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierNetwork[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierNetwork];
     }
-    return [self cds_mobileNetworkCode];
+    return g_orig_car_mnc ? ((NSString *(*)(id, SEL))g_orig_car_mnc)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_isoCountryCode {
+static NSString *imp_car_iso(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierISO[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierISO];
     }
-    return [self cds_isoCountryCode];
+    return g_orig_car_iso ? ((NSString *(*)(id, SEL))g_orig_car_iso)(self, _cmd) : nil;
 }
 
-@end
+static BOOL imp_car_voip(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
+        return YES;
+    }
+    return g_orig_car_voip ? ((BOOL (*)(id, SEL))g_orig_car_voip)(self, _cmd) : YES;
+}
 
-@implementation CTTelephonyNetworkInfo (CDSDeviceProfile)
+static CTCarrier *cds_shared_carrier_instance(void) {
+    static CTCarrier *s_carrier = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s_carrier = [[CTCarrier alloc] init];
+    });
+    return s_carrier;
+}
 
-- (NSDictionary<NSString *, NSString *> *)cds_serviceCurrentRadioAccessTechnology {
+static NSDictionary<NSString *, NSString *> *imp_net_svctech(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierAccTech[0]) {
         NSString *tech = [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierAccTech];
         return @{ @"0000000100000001": tech };
     }
-    return [self cds_serviceCurrentRadioAccessTechnology];
+    return g_orig_net_svctech ? ((NSDictionary *(*)(id, SEL))g_orig_net_svctech)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_currentRadioAccessTechnology {
+static NSString *imp_net_curtech(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierAccTech[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierAccTech];
     }
-    return [self cds_currentRadioAccessTechnology];
+    return g_orig_net_curtech ? ((NSString *(*)(id, SEL))g_orig_net_curtech)(self, _cmd) : nil;
 }
 
-- (NSDictionary<NSString *, CTCarrier *> *)cds_serviceSubscriberCellularProviders {
+static NSDictionary<NSString *, CTCarrier *> *imp_net_svcprov(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
-        static CDSVirtualCarrier *carrier = nil;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            carrier = [[CDSVirtualCarrier alloc] init];
-        });
-        if (carrier) {
-            return @{ @"0000000100000001": carrier };
+        CTCarrier *c = cds_shared_carrier_instance();
+        if (c) return @{ @"0000000100000001": c };
+    }
+    return g_orig_net_svcprov ? ((NSDictionary *(*)(id, SEL))g_orig_net_svcprov)(self, _cmd) : nil;
+}
+
+static CTCarrier *imp_net_subprov(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
+        CTCarrier *c = cds_shared_carrier_instance();
+        if (c) return c;
+    }
+    return g_orig_net_subprov ? ((CTCarrier *(*)(id, SEL))g_orig_net_subprov)(self, _cmd) : nil;
+}
+
+#pragma mark - StoreKit (SKStorefront countryCode alignment)
+
+static IMP g_orig_sf_country = NULL;
+
+static NSString *cds_iso2_to_storefront_alpha3(const char *iso2) {
+    if (!iso2 || !iso2[0]) return nil;
+    static const struct { const char *a2; const char *a3; } k_map[] = {
+        { "US", "USA" }, { "VN", "VNM" }, { "GB", "GBR" }, { "UK", "GBR" },
+        { "CA", "CAN" }, { "AU", "AUS" }, { "JP", "JPN" }, { "KR", "KOR" },
+        { "SG", "SGP" }, { "DE", "DEU" }, { "FR", "FRA" }, { "MX", "MEX" },
+        { "BR", "BRA" }, { "TH", "THA" }, { "TW", "TWN" }, { "PH", "PHL" },
+        { "ID", "IDN" }, { "MY", "MYS" }, { "IN", "IND" }, { "IT", "ITA" },
+        { "ES", "ESP" }, { "NL", "NLD" }, { "CH", "CHE" }, { "SE", "SWE" },
+        { "NO", "NOR" }, { "DK", "DNK" }, { "FI", "FIN" }, { "PL", "POL" },
+        { "AT", "AUT" }, { "BE", "BEL" }, { "IE", "IRL" }, { "NZ", "NZL" },
+        { "HK", "HKG" }, { "AE", "ARE" }, { "SA", "SAU" }
+    };
+    for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
+        if (strcasecmp(iso2, k_map[i].a2) == 0) {
+            return [NSString stringWithUTF8String:k_map[i].a3];
         }
     }
-    return [self cds_serviceSubscriberCellularProviders];
+    return nil;
 }
 
-- (CTCarrier *)cds_subscriberCellularProvider {
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
-        static CDSVirtualCarrier *carrier = nil;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            carrier = [[CDSVirtualCarrier alloc] init];
-        });
-        if (carrier) return carrier;
+static NSString *imp_sf_country(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeCarrier) && g_cds_cfg.fakeCarrierISO[0]) {
+        NSString *mapped = cds_iso2_to_storefront_alpha3(g_cds_cfg.fakeCarrierISO);
+        if (mapped) return mapped;
     }
-    return [self cds_subscriberCellularProvider];
+    return g_orig_sf_country ? ((NSString *(*)(id, SEL))g_orig_sf_country)(self, _cmd) : nil;
 }
-
-@end
 
 #pragma mark - NSTimeZone & NSLocale
 
-@implementation NSTimeZone (CDSDeviceProfile)
+static IMP g_orig_tz_local = NULL;
+static IMP g_orig_tz_system = NULL;
+static IMP g_orig_loc_pref = NULL;
+static IMP g_orig_loc_id = NULL;
+static IMP g_orig_loc_cc = NULL;
 
-+ (NSTimeZone *)cds_localTimeZone {
+static NSTimeZone *imp_tz_local(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeTimeZone && g_cds_cfg.fakeTimeZoneID[0]) {
         NSString *tzName = [NSString stringWithUTF8String:g_cds_cfg.fakeTimeZoneID];
         NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName];
         if (tz) return tz;
     }
-    return [self cds_localTimeZone];
+    return g_orig_tz_local ? ((NSTimeZone *(*)(id, SEL))g_orig_tz_local)(self, _cmd) : nil;
 }
 
-+ (NSTimeZone *)cds_systemTimeZone {
+static NSTimeZone *imp_tz_system(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeTimeZone && g_cds_cfg.fakeTimeZoneID[0]) {
         NSString *tzName = [NSString stringWithUTF8String:g_cds_cfg.fakeTimeZoneID];
         NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName];
         if (tz) return tz;
     }
-    return [self cds_systemTimeZone];
+    return g_orig_tz_system ? ((NSTimeZone *(*)(id, SEL))g_orig_tz_system)(self, _cmd) : nil;
 }
 
-@end
-
-@implementation NSLocale (CDSDeviceProfile)
-
-+ (NSArray<NSString *> *)cds_preferredLanguages {
+static NSArray<NSString *> *imp_loc_pref(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeLanguage && g_cds_cfg.fakeCarrierISO[0]) {
         NSString *iso = [[NSString stringWithUTF8String:g_cds_cfg.fakeCarrierISO] uppercaseString];
         return @[ [NSString stringWithFormat:@"en-%@", iso] ];
     }
-    return [self cds_preferredLanguages];
+    return g_orig_loc_pref ? ((NSArray *(*)(id, SEL))g_orig_loc_pref)(self, _cmd) : @[];
 }
 
-- (NSString *)cds_localeIdentifier {
+static NSString *imp_loc_id(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeLocale && g_cds_cfg.fakeCarrierISO[0]) {
         NSString *iso = [[NSString stringWithUTF8String:g_cds_cfg.fakeCarrierISO] uppercaseString];
         if ([iso isEqualToString:@"US"]) return @"en_US";
         return [NSString stringWithFormat:@"en_%@", iso];
     }
-    return [self cds_localeIdentifier];
+    return g_orig_loc_id ? ((NSString *(*)(id, SEL))g_orig_loc_id)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_countryCode {
+static NSString *imp_loc_cc(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeLocale && g_cds_cfg.fakeCarrierISO[0]) {
         return [[NSString stringWithUTF8String:g_cds_cfg.fakeCarrierISO] uppercaseString];
     }
-    return [self cds_countryCode];
+    return g_orig_loc_cc ? ((NSString *(*)(id, SEL))g_orig_loc_cc)(self, _cmd) : nil;
 }
 
-@end
+#pragma mark - NSBundle (CFNetwork/WebKit version + allFrameworks filter)
 
-#pragma mark - NSBundle (CFNetwork & WebKit CFBundleVersion fix)
+static IMP g_orig_bnd_info = NULL;
+static IMP g_orig_bnd_objkey = NULL;
+static IMP g_orig_bnd_allfw = NULL;
 
-@implementation NSBundle (CDSDeviceProfile)
-
-- (NSDictionary<NSString *, id> *)cds_infoDictionary {
-    NSDictionary<NSString *, id> *orig = [self cds_infoDictionary];
+static NSDictionary<NSString *, id> *imp_bnd_info(id self, SEL _cmd) {
+    NSDictionary<NSString *, id> *orig = g_orig_bnd_info ? ((NSDictionary *(*)(id, SEL))g_orig_bnd_info)(self, _cmd) : nil;
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || ![orig isKindOfClass:[NSDictionary class]]) {
         return orig;
     }
-
     NSString *bid = orig[@"CFBundleIdentifier"];
     if ([bid isKindOfClass:[NSString class]]) {
         if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
@@ -343,10 +375,10 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
     return orig;
 }
 
-- (id)cds_objectForInfoDictionaryKey:(NSString *)key {
+static id imp_bnd_objkey(id self, SEL _cmd, NSString *key) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion &&
         [key isKindOfClass:[NSString class]] && [key isEqualToString:@"CFBundleVersion"]) {
-        NSDictionary<NSString *, id> *orig = [self cds_infoDictionary];
+        NSDictionary<NSString *, id> *orig = g_orig_bnd_info ? ((NSDictionary *(*)(id, SEL))g_orig_bnd_info)(self, @selector(infoDictionary)) : nil;
         NSString *bid = [orig isKindOfClass:[NSDictionary class]] ? orig[@"CFBundleIdentifier"] : nil;
         if ([bid isKindOfClass:[NSString class]]) {
             if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
@@ -357,12 +389,93 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
             }
         }
     }
-    return [self cds_objectForInfoDictionaryKey:key];
+    return g_orig_bnd_objkey ? ((id (*)(id, SEL, NSString *))g_orig_bnd_objkey)(self, _cmd, key) : nil;
 }
 
-@end
+static NSArray<NSBundle *> *imp_bnd_allfw(id self, SEL _cmd) {
+    NSArray<NSBundle *> *orig = g_orig_bnd_allfw ? ((NSArray *(*)(id, SEL))g_orig_bnd_allfw)(self, _cmd) : nil;
+    if (!g_cds_cfg.enabled || ![orig isKindOfClass:[NSArray class]] || orig.count == 0) {
+        return orig;
+    }
+    NSMutableArray<NSBundle *> *filtered = nil;
+    for (NSUInteger i = 0; i < orig.count; i++) {
+        NSBundle *b = orig[i];
+        const char *bp = [b isKindOfClass:[NSBundle class]] ? [b.bundlePath UTF8String] : NULL;
+        bool hide = (bp && (cds_is_self_image_name_str(bp) || cds_is_hidden_path(bp)));
+        if (hide) {
+            if (!filtered) {
+                filtered = [NSMutableArray arrayWithCapacity:orig.count];
+                for (NSUInteger j = 0; j < i; j++) [filtered addObject:orig[j]];
+            }
+        } else if (filtered) {
+            [filtered addObject:b];
+        }
+    }
+    return filtered ?: orig;
+}
+
+#pragma mark - NSDictionary & NSData (SystemVersion.plist virtualization)
+
+static IMP g_orig_dict_file = NULL;
+static IMP g_orig_dict_url = NULL;
+static IMP g_orig_data_file = NULL;
+static IMP g_orig_data_file_opt = NULL;
+static IMP g_orig_data_url = NULL;
+static IMP g_orig_data_url_opt = NULL;
+
+static NSString *cds_redirect_sysver_ns(NSString *path) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 &&
+        cds_is_system_version_plist_path([path UTF8String])) {
+        const char *virt = cds_ensure_virtual_sysver_plist();
+        if (virt) return [NSString stringWithUTF8String:virt];
+    }
+    return path;
+}
+
+static NSURL *cds_redirect_sysver_url(NSURL *url) {
+    if ([url isKindOfClass:[NSURL class]] && url.isFileURL) {
+        NSString *p = url.path;
+        if (p.length > 0 && cds_is_system_version_plist_path([p UTF8String])) {
+            const char *virt = cds_ensure_virtual_sysver_plist();
+            if (virt) return [NSURL fileURLWithPath:[NSString stringWithUTF8String:virt]];
+        }
+    }
+    return url;
+}
+
+static id imp_dict_file(id self, SEL _cmd, NSString *path) {
+    path = cds_redirect_sysver_ns(path);
+    return g_orig_dict_file ? ((id (*)(id, SEL, NSString *))g_orig_dict_file)(self, _cmd, path) : nil;
+}
+
+static id imp_dict_url(id self, SEL _cmd, NSURL *url) {
+    url = cds_redirect_sysver_url(url);
+    return g_orig_dict_url ? ((id (*)(id, SEL, NSURL *))g_orig_dict_url)(self, _cmd, url) : nil;
+}
+
+static id imp_data_file(id self, SEL _cmd, NSString *path) {
+    path = cds_redirect_sysver_ns(path);
+    return g_orig_data_file ? ((id (*)(id, SEL, NSString *))g_orig_data_file)(self, _cmd, path) : nil;
+}
+
+static id imp_data_file_opt(id self, SEL _cmd, NSString *path, NSDataReadingOptions opt, NSError **err) {
+    path = cds_redirect_sysver_ns(path);
+    return g_orig_data_file_opt ? ((id (*)(id, SEL, NSString *, NSDataReadingOptions, NSError **))g_orig_data_file_opt)(self, _cmd, path, opt, err) : nil;
+}
+
+static id imp_data_url(id self, SEL _cmd, NSURL *url) {
+    url = cds_redirect_sysver_url(url);
+    return g_orig_data_url ? ((id (*)(id, SEL, NSURL *))g_orig_data_url)(self, _cmd, url) : nil;
+}
+
+static id imp_data_url_opt(id self, SEL _cmd, NSURL *url, NSDataReadingOptions opt, NSError **err) {
+    url = cds_redirect_sysver_url(url);
+    return g_orig_data_url_opt ? ((id (*)(id, SEL, NSURL *, NSDataReadingOptions, NSError **))g_orig_data_url_opt)(self, _cmd, url, opt, err) : nil;
+}
 
 #pragma mark - NSMutableURLRequest (CFNetwork User-Agent header consistency)
+
+static IMP g_orig_req_setval = NULL;
 
 static NSString *cds_rewrite_cfnetwork_ua(NSString *ua) {
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || ![ua isKindOfClass:[NSString class]]) return ua;
@@ -388,160 +501,270 @@ static NSString *cds_rewrite_cfnetwork_ua(NSString *ua) {
     return res;
 }
 
-@implementation NSMutableURLRequest (CDSDeviceProfile)
-
-- (void)cds_setValue:(NSString *)value forHTTPHeaderField:(NSString *)field {
+static void imp_req_setval(id self, SEL _cmd, NSString *value, NSString *field) {
     if (field && [field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame && value) {
         value = cds_rewrite_cfnetwork_ua(value);
     }
-    [self cds_setValue:value forHTTPHeaderField:field];
+    if (g_orig_req_setval) {
+        ((void (*)(id, SEL, NSString *, NSString *))g_orig_req_setval)(self, _cmd, value, field);
+    }
 }
-
-@end
 
 #pragma mark - NEHotspotNetwork & CLLocationManager & NSFileManager
 
-@implementation NEHotspotNetwork (CDSDeviceProfile)
+static IMP g_orig_hs_ssid = NULL;
+static IMP g_orig_hs_bssid = NULL;
+static IMP g_orig_loc_mgr = NULL;
 
-- (NSString *)cds_SSID {
+static NSString *imp_hs_ssid(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeSSID[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeSSID];
     }
-    return [self cds_SSID];
+    return g_orig_hs_ssid ? ((NSString *(*)(id, SEL))g_orig_hs_ssid)(self, _cmd) : nil;
 }
 
-- (NSString *)cds_BSSID {
+static NSString *imp_hs_bssid(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBSSID[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeBSSID];
     }
-    return [self cds_BSSID];
+    return g_orig_hs_bssid ? ((NSString *(*)(id, SEL))g_orig_hs_bssid)(self, _cmd) : nil;
 }
 
-@end
-
-@implementation CLLocationManager (CDSDeviceProfile)
-
-- (CLLocation *)cds_location {
+static CLLocation *imp_loc_mgr(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeLocation &&
         (g_cds_cfg.fakeLat != 0.0 || g_cds_cfg.fakeLon != 0.0)) {
         return [[CLLocation alloc] initWithLatitude:g_cds_cfg.fakeLat longitude:g_cds_cfg.fakeLon];
     }
-    return [self cds_location];
+    return g_orig_loc_mgr ? ((CLLocation *(*)(id, SEL))g_orig_loc_mgr)(self, _cmd) : nil;
 }
 
-@end
+static IMP g_orig_fm_exists = NULL;
+static IMP g_orig_fm_exists_dir = NULL;
+static IMP g_orig_fm_contents_path = NULL;
+static IMP g_orig_fm_contents_url = NULL;
+static IMP g_orig_fm_subpaths = NULL;
+static IMP g_orig_fm_subpaths_err = NULL;
 
-@implementation NSFileManager (CDSDeviceProfile)
+static BOOL cds_should_filter_ns_entry(NSString *item) {
+    if (![item isKindOfClass:[NSString class]] || item.length == 0) return NO;
+    const char *base = [item.lastPathComponent UTF8String];
+    if (base && cds_is_hidden_entry_name(base)) return YES;
+    const char *full = [item UTF8String];
+    if (full && cds_is_hidden_path(full)) return YES;
+    return NO;
+}
 
-- (BOOL)cds_fileExistsAtPath:(NSString *)path {
-    if (path.length > 0 && cds_is_path_denied([path UTF8String])) {
+static NSArray<NSString *> *cds_filter_string_entries(NSArray<NSString *> *items) {
+    if (!g_cds_cfg.enabled || ![items isKindOfClass:[NSArray class]] || items.count == 0) {
+        return items;
+    }
+    NSMutableArray<NSString *> *out = nil;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        NSString *s = items[i];
+        if (cds_should_filter_ns_entry(s)) {
+            if (!out) {
+                out = [NSMutableArray arrayWithCapacity:items.count];
+                for (NSUInteger j = 0; j < i; j++) [out addObject:items[j]];
+            }
+        } else if (out) {
+            [out addObject:s];
+        }
+    }
+    return out ?: items;
+}
+
+static BOOL imp_fm_exists(id self, SEL _cmd, NSString *path) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
         return NO;
     }
-    return [self cds_fileExistsAtPath:path];
+    return g_orig_fm_exists ? ((BOOL (*)(id, SEL, NSString *))g_orig_fm_exists)(self, _cmd, path) : NO;
 }
 
-- (BOOL)cds_fileExistsAtPath:(NSString *)path isDirectory:(BOOL *)isDirectory {
-    if (path.length > 0 && cds_is_path_denied([path UTF8String])) {
+static BOOL imp_fm_exists_dir(id self, SEL _cmd, NSString *path, BOOL *isDirectory) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
         if (isDirectory) *isDirectory = NO;
         return NO;
     }
-    return [self cds_fileExistsAtPath:path isDirectory:isDirectory];
+    return g_orig_fm_exists_dir ? ((BOOL (*)(id, SEL, NSString *, BOOL *))g_orig_fm_exists_dir)(self, _cmd, path, isDirectory) : NO;
 }
 
-- (NSArray<NSString *> *)cds_contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
-    if (path.length > 0 && cds_is_path_denied([path UTF8String])) {
+static NSArray<NSString *> *imp_fm_contents_path(id self, SEL _cmd, NSString *path, NSError **error) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
         if (error) {
             *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
         }
         return nil;
     }
-    return [self cds_contentsOfDirectoryAtPath:path error:error];
+    NSArray<NSString *> *res = g_orig_fm_contents_path
+        ? ((NSArray *(*)(id, SEL, NSString *, NSError **))g_orig_fm_contents_path)(self, _cmd, path, error)
+        : nil;
+    return cds_filter_string_entries(res);
 }
 
-@end
+static NSArray<NSURL *> *imp_fm_contents_url(id self, SEL _cmd, NSURL *url, NSArray<NSURLResourceKey> *keys, NSDirectoryEnumerationOptions mask, NSError **error) {
+    if ([url isKindOfClass:[NSURL class]] && url.isFileURL && url.path.length > 0 &&
+        cds_is_path_denied([url.path UTF8String])) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        }
+        return nil;
+    }
+    NSArray<NSURL *> *res = g_orig_fm_contents_url
+        ? ((NSArray *(*)(id, SEL, NSURL *, NSArray *, NSDirectoryEnumerationOptions, NSError **))g_orig_fm_contents_url)(self, _cmd, url, keys, mask, error)
+        : nil;
+    if (!g_cds_cfg.enabled || ![res isKindOfClass:[NSArray class]] || res.count == 0) {
+        return res;
+    }
+    NSMutableArray<NSURL *> *out = nil;
+    for (NSUInteger i = 0; i < res.count; i++) {
+        NSURL *u = res[i];
+        BOOL hide = NO;
+        if ([u isKindOfClass:[NSURL class]]) {
+            const char *base = [u.lastPathComponent UTF8String];
+            const char *full = u.isFileURL ? [u.path UTF8String] : NULL;
+            hide = (base && cds_is_hidden_entry_name(base)) || (full && cds_is_hidden_path(full));
+        }
+        if (hide) {
+            if (!out) {
+                out = [NSMutableArray arrayWithCapacity:res.count];
+                for (NSUInteger j = 0; j < i; j++) [out addObject:res[j]];
+            }
+        } else if (out) {
+            [out addObject:u];
+        }
+    }
+    return out ?: res;
+}
+
+static NSArray<NSString *> *imp_fm_subpaths(id self, SEL _cmd, NSString *path) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
+        return nil;
+    }
+    NSArray<NSString *> *res = g_orig_fm_subpaths
+        ? ((NSArray *(*)(id, SEL, NSString *))g_orig_fm_subpaths)(self, _cmd, path)
+        : nil;
+    return cds_filter_string_entries(res);
+}
+
+static NSArray<NSString *> *imp_fm_subpaths_err(id self, SEL _cmd, NSString *path, NSError **error) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        }
+        return nil;
+    }
+    NSArray<NSString *> *res = g_orig_fm_subpaths_err
+        ? ((NSArray *(*)(id, SEL, NSString *, NSError **))g_orig_fm_subpaths_err)(self, _cmd, path, error)
+        : nil;
+    return cds_filter_string_entries(res);
+}
 
 void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
     /* UIDevice */
     Class devCls = [UIDevice class];
-    cds_swizzle_instance(devCls, @selector(name), @selector(cds_name));
-    cds_swizzle_instance(devCls, @selector(systemVersion), @selector(cds_systemVersion));
-    cds_swizzle_instance(devCls, @selector(identifierForVendor), @selector(cds_identifierForVendor));
-    cds_swizzle_instance(devCls, @selector(batteryLevel), @selector(cds_batteryLevel));
-    cds_swizzle_instance(devCls, @selector(batteryState), @selector(cds_batteryState));
+    g_orig_dev_name   = cds_hook_inst(devCls, @selector(name), (IMP)imp_dev_name);
+    g_orig_dev_sysver = cds_hook_inst(devCls, @selector(systemVersion), (IMP)imp_dev_sysver);
+    g_orig_dev_idfv   = cds_hook_inst(devCls, @selector(identifierForVendor), (IMP)imp_dev_idfv);
+    g_orig_dev_batlvl = cds_hook_inst(devCls, @selector(batteryLevel), (IMP)imp_dev_batlvl);
+    g_orig_dev_batst  = cds_hook_inst(devCls, @selector(batteryState), (IMP)imp_dev_batst);
 
     /* NSProcessInfo */
     Class piCls = [NSProcessInfo class];
-    cds_swizzle_instance(piCls, @selector(operatingSystemVersion), @selector(cds_operatingSystemVersion));
-    cds_swizzle_instance(piCls, @selector(operatingSystemVersionString), @selector(cds_operatingSystemVersionString));
-    cds_swizzle_instance(piCls, @selector(processorCount), @selector(cds_processorCount));
-    cds_swizzle_instance(piCls, @selector(activeProcessorCount), @selector(cds_activeProcessorCount));
-    cds_swizzle_instance(piCls, @selector(physicalMemory), @selector(cds_physicalMemory));
-    cds_swizzle_instance(piCls, @selector(systemUptime), @selector(cds_systemUptime));
+    g_orig_pi_osver    = cds_hook_inst(piCls, @selector(operatingSystemVersion), (IMP)imp_pi_osver);
+    g_orig_pi_osverstr = cds_hook_inst(piCls, @selector(operatingSystemVersionString), (IMP)imp_pi_osverstr);
+    g_orig_pi_procs    = cds_hook_inst(piCls, @selector(processorCount), (IMP)imp_pi_procs);
+    g_orig_pi_actprocs = cds_hook_inst(piCls, @selector(activeProcessorCount), (IMP)imp_pi_actprocs);
+    g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
+    g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
 
     /* UIScreen (only when optFakeScreenSize is explicitly enabled) */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
-        cds_swizzle_instance(scrCls, @selector(bounds), @selector(cds_bounds));
-        cds_swizzle_instance(scrCls, @selector(scale), @selector(cds_scale));
-        cds_swizzle_instance(scrCls, @selector(nativeBounds), @selector(cds_nativeBounds));
-        cds_swizzle_instance(scrCls, @selector(nativeScale), @selector(cds_nativeScale));
+        g_orig_scr_bounds  = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
+        g_orig_scr_scale   = cds_hook_inst(scrCls, @selector(scale), (IMP)imp_scr_scale);
+        g_orig_scr_nbounds = cds_hook_inst(scrCls, @selector(nativeBounds), (IMP)imp_scr_nbounds);
+        g_orig_scr_nscale  = cds_hook_inst(scrCls, @selector(nativeScale), (IMP)imp_scr_nscale);
     }
 
     /* CoreTelephony */
     if (g_cds_cfg.optFakeCarrier) {
         Class carCls = [CTCarrier class];
-        cds_swizzle_instance(carCls, @selector(carrierName), @selector(cds_carrierName));
-        cds_swizzle_instance(carCls, @selector(mobileCountryCode), @selector(cds_mobileCountryCode));
-        cds_swizzle_instance(carCls, @selector(mobileNetworkCode), @selector(cds_mobileNetworkCode));
-        cds_swizzle_instance(carCls, @selector(isoCountryCode), @selector(cds_isoCountryCode));
+        g_orig_car_name = cds_hook_inst(carCls, @selector(carrierName), (IMP)imp_car_name);
+        g_orig_car_mcc  = cds_hook_inst(carCls, @selector(mobileCountryCode), (IMP)imp_car_mcc);
+        g_orig_car_mnc  = cds_hook_inst(carCls, @selector(mobileNetworkCode), (IMP)imp_car_mnc);
+        g_orig_car_iso  = cds_hook_inst(carCls, @selector(isoCountryCode), (IMP)imp_car_iso);
+        g_orig_car_voip = cds_hook_inst(carCls, @selector(allowsVOIP), (IMP)imp_car_voip);
 
         Class netCls = [CTTelephonyNetworkInfo class];
-        cds_swizzle_instance(netCls, @selector(serviceCurrentRadioAccessTechnology), @selector(cds_serviceCurrentRadioAccessTechnology));
-        cds_swizzle_instance(netCls, @selector(currentRadioAccessTechnology), @selector(cds_currentRadioAccessTechnology));
-        cds_swizzle_instance(netCls, @selector(serviceSubscriberCellularProviders), @selector(cds_serviceSubscriberCellularProviders));
-        cds_swizzle_instance(netCls, @selector(subscriberCellularProvider), @selector(cds_subscriberCellularProvider));
+        g_orig_net_svctech = cds_hook_inst(netCls, @selector(serviceCurrentRadioAccessTechnology), (IMP)imp_net_svctech);
+        g_orig_net_curtech = cds_hook_inst(netCls, @selector(currentRadioAccessTechnology), (IMP)imp_net_curtech);
+        g_orig_net_svcprov = cds_hook_inst(netCls, @selector(serviceSubscriberCellularProviders), (IMP)imp_net_svcprov);
+        g_orig_net_subprov = cds_hook_inst(netCls, @selector(subscriberCellularProvider), (IMP)imp_net_subprov);
+    }
+
+    /* StoreKit SKStorefront */
+    Class sfCls = NSClassFromString(CDS_NS(K_CLS_SKSTOREFRONT));
+    if (sfCls) {
+        g_orig_sf_country = cds_hook_inst(sfCls, @selector(countryCode), (IMP)imp_sf_country);
     }
 
     /* NSTimeZone & NSLocale */
     if (g_cds_cfg.optFakeTimeZone) {
         Class tzCls = [NSTimeZone class];
-        cds_swizzle_class(tzCls, @selector(localTimeZone), @selector(cds_localTimeZone));
-        cds_swizzle_class(tzCls, @selector(systemTimeZone), @selector(cds_systemTimeZone));
+        g_orig_tz_local  = cds_hook_cls(tzCls, @selector(localTimeZone), (IMP)imp_tz_local);
+        g_orig_tz_system = cds_hook_cls(tzCls, @selector(systemTimeZone), (IMP)imp_tz_system);
     }
     if (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage) {
         Class locCls = [NSLocale class];
-        cds_swizzle_class(locCls, @selector(preferredLanguages), @selector(cds_preferredLanguages));
-        cds_swizzle_instance(locCls, @selector(localeIdentifier), @selector(cds_localeIdentifier));
-        cds_swizzle_instance(locCls, @selector(countryCode), @selector(cds_countryCode));
+        g_orig_loc_pref = cds_hook_cls(locCls, @selector(preferredLanguages), (IMP)imp_loc_pref);
+        g_orig_loc_id   = cds_hook_inst(locCls, @selector(localeIdentifier), (IMP)imp_loc_id);
+        g_orig_loc_cc   = cds_hook_inst(locCls, @selector(countryCode), (IMP)imp_loc_cc);
     }
 
-    /* NSBundle (CFNetwork + WebKit CFBundleVersion) */
+    /* NSBundle */
     Class bndCls = [NSBundle class];
-    cds_swizzle_instance(bndCls, @selector(infoDictionary), @selector(cds_infoDictionary));
-    cds_swizzle_instance(bndCls, @selector(objectForInfoDictionaryKey:), @selector(cds_objectForInfoDictionaryKey:));
+    g_orig_bnd_info   = cds_hook_inst(bndCls, @selector(infoDictionary), (IMP)imp_bnd_info);
+    g_orig_bnd_objkey = cds_hook_inst(bndCls, @selector(objectForInfoDictionaryKey:), (IMP)imp_bnd_objkey);
+    g_orig_bnd_allfw  = cds_hook_cls(bndCls, @selector(allFrameworks), (IMP)imp_bnd_allfw);
+
+    /* NSDictionary & NSData (SystemVersion.plist) */
+    if (g_cds_cfg.optFakeVersion) {
+        Class dictCls = [NSDictionary class];
+        g_orig_dict_file = cds_hook_cls(dictCls, @selector(dictionaryWithContentsOfFile:), (IMP)imp_dict_file);
+        g_orig_dict_url  = cds_hook_cls(dictCls, @selector(dictionaryWithContentsOfURL:), (IMP)imp_dict_url);
+
+        Class dataCls = [NSData class];
+        g_orig_data_file     = cds_hook_cls(dataCls, @selector(dataWithContentsOfFile:), (IMP)imp_data_file);
+        g_orig_data_file_opt = cds_hook_cls(dataCls, @selector(dataWithContentsOfFile:options:error:), (IMP)imp_data_file_opt);
+        g_orig_data_url      = cds_hook_cls(dataCls, @selector(dataWithContentsOfURL:), (IMP)imp_data_url);
+        g_orig_data_url_opt  = cds_hook_cls(dataCls, @selector(dataWithContentsOfURL:options:error:), (IMP)imp_data_url_opt);
+    }
 
     /* NSMutableURLRequest */
     Class reqCls = [NSMutableURLRequest class];
-    cds_swizzle_instance(reqCls, @selector(setValue:forHTTPHeaderField:), @selector(cds_setValue:forHTTPHeaderField:));
+    g_orig_req_setval = cds_hook_inst(reqCls, @selector(setValue:forHTTPHeaderField:), (IMP)imp_req_setval);
 
     /* NEHotspotNetwork */
     Class hsCls = NSClassFromString(@"NEHotspotNetwork");
     if (hsCls) {
-        cds_swizzle_instance(hsCls, @selector(SSID), @selector(cds_SSID));
-        cds_swizzle_instance(hsCls, @selector(BSSID), @selector(cds_BSSID));
+        g_orig_hs_ssid  = cds_hook_inst(hsCls, @selector(SSID), (IMP)imp_hs_ssid);
+        g_orig_hs_bssid = cds_hook_inst(hsCls, @selector(BSSID), (IMP)imp_hs_bssid);
     }
 
     /* CLLocationManager */
     if (g_cds_cfg.optFakeLocation) {
         Class locMgr = [CLLocationManager class];
-        cds_swizzle_instance(locMgr, @selector(location), @selector(cds_location));
+        g_orig_loc_mgr = cds_hook_inst(locMgr, @selector(location), (IMP)imp_loc_mgr);
     }
 
     /* NSFileManager */
     Class fmCls = [NSFileManager class];
-    cds_swizzle_instance(fmCls, @selector(fileExistsAtPath:), @selector(cds_fileExistsAtPath:));
-    cds_swizzle_instance(fmCls, @selector(fileExistsAtPath:isDirectory:), @selector(cds_fileExistsAtPath:isDirectory:));
-    cds_swizzle_instance(fmCls, @selector(contentsOfDirectoryAtPath:error:), @selector(cds_contentsOfDirectoryAtPath:error:));
+    g_orig_fm_exists        = cds_hook_inst(fmCls, @selector(fileExistsAtPath:), (IMP)imp_fm_exists);
+    g_orig_fm_exists_dir    = cds_hook_inst(fmCls, @selector(fileExistsAtPath:isDirectory:), (IMP)imp_fm_exists_dir);
+    g_orig_fm_contents_path = cds_hook_inst(fmCls, @selector(contentsOfDirectoryAtPath:error:), (IMP)imp_fm_contents_path);
+    g_orig_fm_contents_url  = cds_hook_inst(fmCls, @selector(contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:), (IMP)imp_fm_contents_url);
+    g_orig_fm_subpaths      = cds_hook_inst(fmCls, @selector(subpathsAtPath:), (IMP)imp_fm_subpaths);
+    g_orig_fm_subpaths_err  = cds_hook_inst(fmCls, @selector(subpathsOfDirectoryAtPath:error:), (IMP)imp_fm_subpaths_err);
 }

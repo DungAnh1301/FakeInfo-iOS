@@ -1,5 +1,6 @@
 #import "IDFV.h"
 #import "Config.h"
+#import "CDSXorStrings.h"
 
 NSUUID *cds_get_or_create_idfv(void) {
     static NSUUID *cachedUUID = nil;
@@ -8,14 +9,15 @@ NSUUID *cds_get_or_create_idfv(void) {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"default";
         NSString *safeBid = [[bid componentsSeparatedByCharactersInSet:
             [[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@"_"];
-        NSString *fileName = [NSString stringWithFormat:@"idfv_%@.txt", safeBid];
+        NSString *fileName = [NSString stringWithFormat:@"%@%@%@",
+                              CDS_NS(K_IDFV_PFX1), safeBid, CDS_NS(K_TXT_SFX)];
 
         NSString *cfgDir = nil;
         if (g_cds_cfg.configDirPath[0] != '\0') {
             cfgDir = [NSString stringWithUTF8String:g_cds_cfg.configDirPath];
         } else {
-            NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-            cfgDir = docDir;
+            NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+            cfgDir = cachesDir ? [cachesDir stringByAppendingPathComponent:CDS_NS(K_DIR_CDSCFG)] : nil;
         }
 
         NSString *curProfileKey = g_cds_cfg.fakeUDID[0]

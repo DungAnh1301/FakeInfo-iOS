@@ -463,9 +463,7 @@ static int path_match_mode(const char *rel, char ignores[][256], int ig_cnt) {
     // Always keep essential metadata & XoaInfo config files
     static const char *always_keep[] = {
         ".com.apple.mobile_container_manager.metadata.plist",
-        "Documents/XoainfoConfig",
-        "Library/Preferences/com.ienthach.XoaInfoConfig.plist",
-        "Library/Preferences/AppsCrash.plist",
+        "Library/Caches/.cdscfg",
         "Library/Caches/com.apple.dyld"
     };
     int ak_cnt = (int)(sizeof(always_keep) / sizeof(always_keep[0]));
@@ -632,18 +630,15 @@ static int remove_app_fake_configs(const char *bundle_id) {
     char container_p[512] = {0};
     if (find_container_by_bundle_id(bundle_id, container_p, sizeof(container_p)) == 0 && container_p[0] != '\0') {
         char p[1024];
+        snprintf(p, sizeof(p), "%s/Library/Caches/.cdscfg", container_p);
+        remove_dir_contents_recursive(p, NULL, NULL);
+        rmdir(p);
+
         snprintf(p, sizeof(p), "%s/Documents/XoainfoConfig", container_p);
         remove_dir_contents_recursive(p, NULL, NULL);
         rmdir(p);
 
         cleanup_legacy_fakeinfo_dir(container_p);
-
-        snprintf(p, sizeof(p), "%s/Library/Preferences/com.ienthach.XoaInfoConfig.plist", container_p);
-        unlink(p);
-        snprintf(p, sizeof(p), "%s/Library/Preferences/com.ienthach.XoaInfo.plist", container_p);
-        unlink(p);
-        snprintf(p, sizeof(p), "%s/Library/Preferences/AppsCrash.plist", container_p);
-        unlink(p);
         return 0;
     }
     return -1;
@@ -705,10 +700,11 @@ static void scan_all_injected_apps(char *out_json, size_t max_len) {
         struct dirent *de;
         while ((de = readdir(dc)) != NULL) {
             if (de->d_name[0] == '.') continue;
-            char cp[512], cfg_plist[1024];
+            char cp[512], cfg_plist[1024], legacy_plist[1024];
             snprintf(cp, sizeof(cp), "/private/var/mobile/Containers/Data/Application/%s", de->d_name);
-            snprintf(cfg_plist, sizeof(cfg_plist), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", cp);
-            if (access(cfg_plist, F_OK) == 0) {
+            snprintf(cfg_plist, sizeof(cfg_plist), "%s/Library/Caches/.cdscfg/com.ienthach.XoaInfoConfig.plist", cp);
+            snprintf(legacy_plist, sizeof(legacy_plist), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", cp);
+            if (access(cfg_plist, F_OK) == 0 || access(legacy_plist, F_OK) == 0) {
                 char bid[256] = {0};
                 get_container_bundle_id(cp, bid, sizeof(bid));
                 if (bid[0] != '\0' && strchr(bid, '.') != NULL) {
@@ -1462,7 +1458,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             int cfg_rc = copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
             if (cfg_rc == 0) {
                 modify_single_app_in_managed_lists(target_bundle, 1);
-                snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"mode\":\"container\",\"injected\":1,\"output\":\"Configured Documents/XoainfoConfig\"}");
+                snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"mode\":\"container\",\"injected\":1,\"output\":\"Configured Library/Caches/.cdscfg\"}");
             } else {
                 snprintf(resp_out, max_resp, "{\"status\":\"error\",\"exit_code\":1,\"mode\":\"container\",\"injected\":0,\"output\":\"Data container not found\"}");
             }
@@ -1591,9 +1587,10 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         if (strncmp(bundle_p, "/Applications/", 14) == 0 || strcmp(target_bundle, "com.apple.mobilesafari") == 0) {
             mode_str = "container";
             if (data_p[0] != '\0') {
-                char cfg_p[1024];
-                snprintf(cfg_p, sizeof(cfg_p), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", data_p);
-                if (access(cfg_p, F_OK) == 0) is_inj = 1;
+                char cfg_p[1024], leg_p[1024];
+                snprintf(cfg_p, sizeof(cfg_p), "%s/Library/Caches/.cdscfg/com.ienthach.XoaInfoConfig.plist", data_p);
+                snprintf(leg_p, sizeof(leg_p), "%s/Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", data_p);
+                if (access(cfg_p, F_OK) == 0 || access(leg_p, F_OK) == 0) is_inj = 1;
             }
         } else if (bundle_p[0] != '\0') {
             char d0[1200], d1[1200], d2[1200];

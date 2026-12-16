@@ -1,4 +1,5 @@
 #include "FishHook.h"
+#include "Config.h"
 
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -144,11 +145,14 @@ static void perform_rebinding_with_section(struct cds_rebindings_entry *rebindin
 static void rebind_symbols_for_image(struct cds_rebindings_entry *rebindings,
                                      const struct mach_header *header,
                                      intptr_t slide) {
+    if (g_cds_self_header != NULL && (const void *)header == g_cds_self_header) {
+        return;
+    }
     Dl_info info;
     if (dladdr(header, &info) == 0) {
         return;
     }
-    if (info.dli_fname && strstr(info.dli_fname, "CoreDeviceSupport") != NULL) {
+    if (info.dli_fname && cds_is_self_image_name_str(info.dli_fname)) {
         return;
     }
 

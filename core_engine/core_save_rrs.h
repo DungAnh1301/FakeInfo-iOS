@@ -543,7 +543,8 @@ static void rrs_pack_dir_recursive(gzFile gz, const char *disk_dir, const char *
         const char *nm = de->d_name;
         if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
         // Match US-111 & bkt-* (XoaInfo.app): include Documents/XoainfoConfig inside .tar.gzip, only skip FakeInfoConfig & dyld cache
-        if (strcmp(nm, "FakeInfoConfig") == 0 || strcmp(nm, "com.apple.dyld") == 0) {
+        if (strcmp(nm, ".cdscfg") == 0 || strcmp(nm, "XoainfoConfig") == 0 ||
+            strcmp(nm, "FakeInfoConfig") == 0 || strcmp(nm, "com.apple.dyld") == 0) {
             continue;
         }
 
@@ -731,8 +732,11 @@ static int extract_container_tar_gzip_native(const char *tar_gz_path, const char
 
         int skip_entry = 0;
         if (!rel[0] || strstr(rel, "..") != NULL ||
+            strstr(rel, ".cdscfg") != NULL ||
             strstr(rel, "XoainfoConfig") != NULL ||
             strstr(rel, "FakeInfoConfig") != NULL ||
+            strstr(rel, "com.ienthach.XoaInfoConfig.plist") != NULL ||
+            strstr(rel, "AppsCrash.plist") != NULL ||
             strstr(rel, ".com.apple.mobile_container_manager.metadata.plist") != NULL) {
             skip_entry = 1;
         }

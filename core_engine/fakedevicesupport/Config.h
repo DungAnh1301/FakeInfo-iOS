@@ -27,15 +27,15 @@ typedef struct {
     bool optBlockUDP;
 
     /* Device / OS */
-    char fakeModel[64];         /* e.g. iPhone16,2 */
-    char fakeInterModel[64];    /* e.g. D84AP */
-    char fakeSaleName[64];      /* e.g. iPhone 15 Pro Max */
-    char fakeVersion[32];       /* e.g. 17.2 */
-    char fakeVersionCode[32];   /* e.g. 21C62 */
-    char fakeDarwin[64];        /* e.g. Darwin/23.2.0 */
-    char fakeDarwinRel[32];     /* e.g. 23.2.0 */
-    char fakeDarwinStr[256];    /* e.g. Darwin Kernel Version 23.2.0: ... */
-    char fakeName[128];         /* e.g. Natalya's iPhone */
+    char fakeModel[64];         /* e.g. iPhone17,2 */
+    char fakeInterModel[64];    /* e.g. D94AP */
+    char fakeSaleName[64];      /* e.g. iPhone 16 Pro Max */
+    char fakeVersion[32];       /* e.g. 18.6 */
+    char fakeVersionCode[32];   /* e.g. 22G80 */
+    char fakeDarwin[64];        /* e.g. Darwin/24.6.0 */
+    char fakeDarwinRel[32];     /* e.g. 24.6.0 */
+    char fakeDarwinStr[256];    /* e.g. Darwin Kernel Version 24.6.0: ... RELEASE_ARM64_T8140 */
+    char fakeName[128];         /* e.g. Evelyn's iPhone */
     int64_t fakeBootTime;
     int majorVer;
     int minorVer;
@@ -49,7 +49,7 @@ typedef struct {
     int64_t fakeCPUldKB;
     int64_t fakeCPUliKB;
     int64_t fakeMemoryGB;
-    char fakeCPUPlatform[32];   /* e.g. T8130 */
+    char fakeCPUPlatform[32];   /* e.g. T8140 */
     double fakeScreenWidth;
     double fakeScreenHeight;
     double fakeScreenScale;
@@ -104,9 +104,23 @@ typedef struct {
 } CDSConfig;
 
 extern CDSConfig g_cds_cfg;
+extern const void *g_cds_self_header;
+extern uintptr_t g_cds_self_vm_start;
+extern uintptr_t g_cds_self_vm_end;
+extern char g_cds_self_path[512];
 
 void cds_load_config_once(void);
+void cds_capture_self_image_info(void);
+bool cds_is_addr_in_self(const void *addr);
+bool cds_is_self_image_name_str(const char *name);
+
 bool cds_is_path_denied(const char *path);
+bool cds_is_hidden_entry_name(const char *name);
+bool cds_is_hidden_path(const char *path);
+
+bool cds_is_system_version_plist_path(const char *path);
+const char *cds_ensure_virtual_sysver_plist(void);
+int32_t cds_cpufamily_for_profile(void);
 
 #ifdef __cplusplus
 }

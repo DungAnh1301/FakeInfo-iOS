@@ -845,14 +845,23 @@ static void fg_remove_dir_recursive(const char *path) {
 
 static void cleanup_legacy_fakeinfo_dir(const char *container_p) {
     if (!container_p || !container_p[0]) return;
-    char legacy_dir[1024];
-    snprintf(legacy_dir, sizeof(legacy_dir), "%s/Documents/FakeInfoConfig", container_p);
-    fg_remove_dir_recursive(legacy_dir);
-    char pf1[1024], pf2[1024];
-    snprintf(pf1, sizeof(pf1), "%s/Library/Preferences/com.fakeinfo.FakeInfoConfig.plist", container_p);
-    snprintf(pf2, sizeof(pf2), "%s/Library/Preferences/com.fakeinfo.FakeInfo.plist", container_p);
-    unlink(pf1);
-    unlink(pf2);
+    char legacy_dir1[1024], legacy_dir2[1024];
+    snprintf(legacy_dir1, sizeof(legacy_dir1), "%s/Documents/FakeInfoConfig", container_p);
+    snprintf(legacy_dir2, sizeof(legacy_dir2), "%s/Documents/XoainfoConfig", container_p);
+    fg_remove_dir_recursive(legacy_dir1);
+    fg_remove_dir_recursive(legacy_dir2);
+    const char *stale_prefs[] = {
+        "com.fakeinfo.FakeInfoConfig.plist",
+        "com.fakeinfo.FakeInfo.plist",
+        "com.ienthach.XoaInfoConfig.plist",
+        "com.ienthach.XoaInfo.plist",
+        "AppsCrash.plist"
+    };
+    for (size_t i = 0; i < sizeof(stale_prefs) / sizeof(stale_prefs[0]); i++) {
+        char pf[1024];
+        snprintf(pf, sizeof(pf), "%s/Library/Preferences/%s", container_p, stale_prefs[i]);
+        unlink(pf);
+    }
 }
 
 static int deploy_xoainfo_4files_to_container(const char *container_p, const char *app_bundle_dir) {
@@ -861,11 +870,9 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
 
     cleanup_legacy_fakeinfo_dir(container_p);
 
-    char cfg_dir[1024], pref_dir[1024];
-    snprintf(cfg_dir, sizeof(cfg_dir), "%s/Documents/XoainfoConfig", container_p);
-    snprintf(pref_dir, sizeof(pref_dir), "%s/Library/Preferences", container_p);
+    char cfg_dir[1024];
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/Library/Caches/.cdscfg", container_p);
     ensure_dir_exists(cfg_dir);
-    ensure_dir_exists(pref_dir);
 
     const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     char tpl_plist[1024] = {0}, tpl_deny[1024] = {0}, tpl_crash[1024] = {0}, tpl_remote[1024] = {0};
@@ -880,15 +887,12 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
     }
 
     char dst_plist[1024], dst_deny[1024], dst_crash[1024], dst_remote[1024];
-    char pref_plist[1024], pref_crash[1024];
     snprintf(dst_plist, sizeof(dst_plist), "%s/com.ienthach.XoaInfoConfig.plist", cfg_dir);
     snprintf(dst_deny, sizeof(dst_deny), "%s/paths-deny", cfg_dir);
     snprintf(dst_crash, sizeof(dst_crash), "%s/AppsCrash.plist", cfg_dir);
     snprintf(dst_remote, sizeof(dst_remote), "%s/RemoteClasses.plist", cfg_dir);
-    snprintf(pref_plist, sizeof(pref_plist), "%s/com.ienthach.XoaInfoConfig.plist", pref_dir);
-    snprintf(pref_crash, sizeof(pref_crash), "%s/AppsCrash.plist", pref_dir);
 
-    // 1. com.ienthach.XoaInfoConfig.plist
+    // 1. com.ienthach.XoaInfoConfig.plist (stored only in Library/Caches/.cdscfg, never Library/Preferences)
     const char *src_plist = NULL;
     if (access(master_plist, R_OK) == 0) {
         src_plist = master_plist;
@@ -897,7 +901,6 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
     }
     if (!src_plist) return -1;
     if (copy_binary_file_501(src_plist, dst_plist, 0666) != 0) return -1;
-    if (copy_binary_file_501(src_plist, pref_plist, 0666) != 0) return -1;
 
     // 2. paths-deny
     if (tpl_deny[0] && access(tpl_deny, R_OK) == 0) {
@@ -906,7 +909,6 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
     // 3. AppsCrash.plist
     if (tpl_crash[0] && access(tpl_crash, R_OK) == 0) {
         if (copy_binary_file_501(tpl_crash, dst_crash, 0666) != 0) return -1;
-        if (copy_binary_file_501(tpl_crash, pref_crash, 0666) != 0) return -1;
     }
     // 4. RemoteClasses.plist
     if (tpl_remote[0] && access(tpl_remote, R_OK) == 0) {
@@ -1611,7 +1613,9 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
         APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
         APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
-        APPLY_DICT_OPT("opt_screen",       "optionFakeScreenSize", opt_screen);
+        if (access("/private/var/mobile/Media/DelInfo/user_screen_override.flag", F_OK) == 0) {
+            APPLY_DICT_OPT("opt_screen",   "optionFakeScreenSize", opt_screen);
+        }
         APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
         APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);
         APPLY_DICT_OPT("opt_check_ip",     "optionCheckIP",        opt_check_ip);
@@ -1945,10 +1949,18 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     } else if (strncmp(d_num, "21.", 3) == 0) {
         xnu_tail = "Thu Jul 21 16:30:00 PDT 2022; root:xnu-8020.141.5~2/RELEASE_ARM64_";
     }
-    snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s", d_num, xnu_tail);
+    const char *chip_sfx = (selected_model->chip && selected_model->chip[0]) ? selected_model->chip : "T8110";
+    snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s%s", d_num, xnu_tail, chip_sfx);
 
     time_t now_t = time(NULL);
-    long long boot_time = (long long)now_t - (long long)(50000 + hw_rand_u32(250000));
+    struct timespec ts_mono = {0, 0};
+    long long mono_sec = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts_mono) == 0 && ts_mono.tv_sec > 60) {
+        mono_sec = (long long)ts_mono.tv_sec;
+    }
+    long long boot_time = (mono_sec > 60)
+        ? ((long long)now_t - mono_sec)
+        : ((long long)now_t - (long long)(3600 + hw_rand_u32(7200)));
     double battery_lvl = (double)(15 + hw_rand_u32(81)) / 100.0;
 
     // 9. MERGE ALL KEYS INTO EXISTING NSMUTABLEDICTIONARY (PRESERVING ALL ~135 BASE XOAINFO KEYS!)
@@ -2204,7 +2216,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             get_container_bundle_id(container_p, bid, sizeof(bid));
 
             char cfg_dir1[512];
-            snprintf(cfg_dir1, sizeof(cfg_dir1), "%s/Documents/XoainfoConfig", container_p);
+            snprintf(cfg_dir1, sizeof(cfg_dir1), "%s/Library/Caches/.cdscfg", container_p);
 
             int should_write = 0;
             if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid))) {
@@ -2229,9 +2241,6 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
                 if (access(cfg_dir1, F_OK) == 0) {
                     fg_remove_dir_recursive(cfg_dir1);
                 }
-                char pref_p1[1024];
-                snprintf(pref_p1, sizeof(pref_p1), "%s/Library/Preferences/com.ienthach.XoaInfoConfig.plist", container_p);
-                unlink(pref_p1);
                 cleanup_legacy_fakeinfo_dir(container_p);
             }
         }

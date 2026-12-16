@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -84,13 +85,43 @@ int fi_resign_macho(const char *target_path, const char *team_id, const char *tm
 
 static int is_ignored_framework_entry(const char *name) {
     return strcasecmp(name, "CydiaSubstrate.framework") == 0 ||
+           strcasecmp(name, "CoreDeviceSupport.framework") == 0 ||
            strcasecmp(name, "ellekit.framework") == 0 ||
            strcasecmp(name, "libsubstrate.dylib") == 0 ||
            strcasecmp(name, "libsubstitute.dylib") == 0 ||
            strcasecmp(name, "libellekit.dylib") == 0;
 }
 
+static int framework_candidate_priority(const char *name, off_t file_size) {
+    /* Exclude giant monolithic core frameworks (> 32 MB, e.g. TikTokCore.framework) */
+    if (strcasecmp(name, "TikTokCore.framework") == 0 || file_size > 32 * 1024 * 1024) {
+        return -1;
+    }
+    /* Preferred third-party utility SDK frameworks */
+    static const char * const k_preferred[] = {
+        "SpotifyLogin.framework",
+        "OMSDK_Bytedance1.framework",
+        "ffmpeg_dashdec.framework",
+        "SCSDKCoreKit.framework",
+        "SCSDKCreativeKit.framework"
+    };
+    for (int i = 0; i < (int)(sizeof(k_preferred) / sizeof(k_preferred[0])); i++) {
+        if (strcasecmp(name, k_preferred[i]) == 0) {
+            return i; /* 0..4 */
+        }
+    }
+    /* Deprioritize early-boot image/launch observer frameworks (AAAA* / AAWE*) */
+    if (strncasecmp(name, "AAAA", 4) == 0 ||
+        strncasecmp(name, "AAWE", 4) == 0 ||
+        strcasecmp(name, "TTPOrbuService.framework") == 0) {
+        return 900;
+    }
+    /* Standard bundled frameworks */
+    return 100;
+}
+
 typedef struct {
+    int priority;
     char sort_name[256];
     char full_path[1024];
 } MachOCand;
@@ -98,6 +129,9 @@ typedef struct {
 static int cmp_cand(const void *a, const void *b) {
     const MachOCand *ca = (const MachOCand *)a;
     const MachOCand *cb = (const MachOCand *)b;
+    if (ca->priority != cb->priority) {
+        return (ca->priority < cb->priority) ? -1 : 1;
+    }
     return strcmp(ca->sort_name, cb->sort_name);
 }
 
@@ -168,9 +202,14 @@ static int select_target_macho(const AppBundleInfo *app,
         }
 
         if (have_bin && macho_is_arm64(bin_path) && macho_cryptid(bin_path) == 0) {
+            struct stat st_bin;
+            off_t bin_sz = (stat(bin_path, &st_bin) == 0) ? st_bin.st_size : 0;
+            int prio = framework_candidate_priority(de->d_name, bin_sz);
+            if (prio < 0) continue;
             MachOCand *nc = realloc(cands, (size_t)(count + 1) * sizeof(MachOCand));
             if (!nc) break;
             cands = nc;
+            cands[count].priority = prio;
             snprintf(cands[count].sort_name, sizeof(cands[count].sort_name), "%s", de->d_name);
             snprintf(cands[count].full_path, sizeof(cands[count].full_path), "%s", bin_path);
             count++;

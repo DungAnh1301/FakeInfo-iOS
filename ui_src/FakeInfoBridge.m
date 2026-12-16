@@ -174,12 +174,11 @@ extern char **environ;
             return;
         }
 
-        // Prepare isolated HOME sandbox with the 4 XoainfoConfig files so XoaInfo.dylib activates hooks
+        // Prepare isolated HOME sandbox with .cdscfg files so CoreDeviceSupport activates hooks cleanly
         NSString *probeHome = [NSTemporaryDirectory() stringByAppendingPathComponent:@"fakeprobe_home"];
-        NSString *cfgDir = [probeHome stringByAppendingPathComponent:@"Documents/XoainfoConfig"];
-        NSString *prefDir = [probeHome stringByAppendingPathComponent:@"Library/Preferences"];
+        [fm removeItemAtPath:[probeHome stringByAppendingPathComponent:@"Documents/XoainfoConfig"] error:nil];
+        NSString *cfgDir = [probeHome stringByAppendingPathComponent:@"Library/Caches/.cdscfg"];
         [fm createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
-        [fm createDirectoryAtPath:prefDir withIntermediateDirectories:YES attributes:nil error:nil];
 
         NSDictionary *masterCfg = [self readMasterConfigPlist];
         if ([masterCfg isKindOfClass:[NSDictionary class]] && masterCfg.count > 0) {
@@ -193,7 +192,6 @@ extern char **environ;
             NSData *binPlist = [NSPropertyListSerialization dataWithPropertyList:tmpCfg format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
             if (binPlist) {
                 [binPlist writeToFile:[cfgDir stringByAppendingPathComponent:@"com.ienthach.XoaInfoConfig.plist"] atomically:YES];
-                [binPlist writeToFile:[prefDir stringByAppendingPathComponent:@"com.ienthach.XoaInfoConfig.plist"] atomically:YES];
             }
         }
         NSString *tplDir = [bundleDir stringByAppendingPathComponent:@"XoainfoConfig"];
@@ -203,11 +201,6 @@ extern char **environ;
                 NSString *dst = [cfgDir stringByAppendingPathComponent:fn];
                 [fm removeItemAtPath:dst error:nil];
                 [fm copyItemAtPath:src toPath:dst error:nil];
-                if ([fn isEqualToString:@"AppsCrash.plist"]) {
-                    NSString *pDst = [prefDir stringByAppendingPathComponent:fn];
-                    [fm removeItemAtPath:pDst error:nil];
-                    [fm copyItemAtPath:src toPath:pDst error:nil];
-                }
             }
         }
 
