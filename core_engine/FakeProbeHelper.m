@@ -168,6 +168,18 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
+        // 2. Load expected Plist BEFORE dlopen(CoreDeviceSupport) activates file-filter hooks
+        NSString *homePlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/.cdscfg/com.ienthach.XoaInfoConfig.plist"];
+        NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:homePlist];
+        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
+            NSString *legacyPlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist"];
+            cfg = [NSDictionary dictionaryWithContentsOfFile:legacyPlist];
+        }
+        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
+            cfg = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"];
+        }
+        if (![cfg isKindOfClass:[NSDictionary class]]) cfg = @{};
+
         BOOL dylibLoaded = NO;
         NSString *dylibErr = @"";
         if (dylibPath) {
@@ -181,18 +193,6 @@ int main(int argc, char *argv[]) {
         } else {
             dylibErr = @"XoaInfo.dylib not found";
         }
-
-        // 2. Load expected Plist (prefer sandbox HOME .cdscfg copy if present, else legacy/master)
-        NSString *homePlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/.cdscfg/com.ienthach.XoaInfoConfig.plist"];
-        NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:homePlist];
-        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
-            NSString *legacyPlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist"];
-            cfg = [NSDictionary dictionaryWithContentsOfFile:legacyPlist];
-        }
-        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
-            cfg = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"];
-        }
-        if (![cfg isKindOfClass:[NSDictionary class]]) cfg = @{};
 
         NSString *(^E)(NSString *) = ^NSString *(NSString *k) {
             id v = cfg[k];

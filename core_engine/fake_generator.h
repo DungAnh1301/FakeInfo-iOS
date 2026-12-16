@@ -1732,15 +1732,42 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     }
     if (idx_from > idx_to) { idx_from = 0; idx_to = g_models_count - 1; }
 
+    const DeviceModel *real_spec = NULL;
+    for (int i = 0; i < g_models_count; i++) {
+        if (strcmp(g_models[i].model, eff_real_model) == 0) { real_spec = &g_models[i]; break; }
+    }
+
     const DeviceModel *selected_model = NULL;
     if (opt_model) {
-        int span = (idx_to - idx_from) + 1;
-        selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
-    } else {
-        for (int i = 0; i < g_models_count; i++) {
-            if (strcmp(g_models[i].model, eff_real_model) == 0) { selected_model = &g_models[i]; break; }
+        if (!opt_screen && real_spec) {
+            int compat_idx[64];
+            int compat_cnt = 0;
+            for (int i = idx_from; i <= idx_to && compat_cnt < 64; i++) {
+                if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
+                    strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
+                    strcmp(g_models[i].scale, real_spec->scale) == 0) {
+                    compat_idx[compat_cnt++] = i;
+                }
+            }
+            if (compat_cnt == 0) {
+                for (int i = 0; i < g_models_count && compat_cnt < 64; i++) {
+                    if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
+                        strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
+                        strcmp(g_models[i].scale, real_spec->scale) == 0) {
+                        compat_idx[compat_cnt++] = i;
+                    }
+                }
+            }
+            if (compat_cnt > 0) {
+                selected_model = &g_models[compat_idx[hw_rand_u32((uint32_t)compat_cnt)]];
+            }
         }
-        if (!selected_model) selected_model = &g_models[0];
+        if (!selected_model) {
+            int span = (idx_to - idx_from) + 1;
+            selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
+        }
+    } else {
+        selected_model = real_spec ? real_spec : &g_models[0];
     }
 
     // 4. Randomize iOS Version within [from_ver..to_ver] & compatible with selected_model->min_ios_code
