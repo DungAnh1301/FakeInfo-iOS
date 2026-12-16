@@ -872,6 +872,8 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
 
     char cfg_dir[1024];
     snprintf(cfg_dir, sizeof(cfg_dir), "%s/Library/Caches/.cdscfg", container_p);
+    // Wipe old Library/Caches/.cdscfg (including stale idfv_*.txt / .sv_cache.plist) before writing fresh config
+    fg_remove_dir_recursive(cfg_dir);
     ensure_dir_exists(cfg_dir);
 
     const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";

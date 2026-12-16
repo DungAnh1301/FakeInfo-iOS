@@ -867,8 +867,26 @@ static int wipe_matching_shared_app_groups(const char *apps_csv) {
     return wiped;
 }
 
-static void clean_devicecheck_and_fix_itunesstored_root(void) {
-    // 1. Stop devicecheckd and remove /var/mobile/Library/Caches/com.apple.DeviceCheckInternal recursively (including directory itself)
+static void fakeinfo_trace_log(const char *msg) {
+    if (!msg || !msg[0]) return;
+    void (*p_syslog)(int, const char *, ...) = (void (*)(int, const char *, ...))dlsym(RTLD_DEFAULT, "syslog");
+    if (p_syslog) {
+        p_syslog(5 /* LOG_NOTICE */, "%s", msg);
+    }
+    mkdir("/private/var/mobile/Media/DelInfo", 0755);
+    chown("/private/var/mobile/Media/DelInfo", 501, 501);
+    const char *log_p = "/private/var/mobile/Media/DelInfo/fakeinfo_reset.log";
+    FILE *fl = fopen(log_p, "a");
+    if (fl) {
+        time_t now_t = time(NULL);
+        fprintf(fl, "[%lld] %s\n", (long long)now_t, msg);
+        fclose(fl);
+        chmod(log_p, 0644);
+        chown(log_p, 501, 501);
+    }
+}
+
+static void clean_devicecheck_cache_root(void) {
     kill_process_by_name("devicecheckd");
     usleep(30000);
     const char *dc_cache_dirs[2] = {
@@ -882,9 +900,13 @@ static void clean_devicecheck_and_fix_itunesstored_root(void) {
             unlink(dc_cache_dirs[i]);
         }
     }
+    fakeinfo_trace_log("[FakeInfo] Cleaned DeviceCheckInternal + AppAttest keys");
+}
 
-    // 2. Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist:
-    //    ActiveStorefrontIdentifier (including AccountsNotificationPlugin.ActiveStorefrontIdentifier) 143471-2,29 -> 143441-1,29
+static void patch_itunesstored_region_usa_root(void) {
+    // Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist:
+    // ActiveStorefrontIdentifier / AccountsNotificationPlugin.ActiveStorefrontIdentifier / StorefrontIdentifier (143471-2,29 -> 143441-1,29)
+    // and StorefrontCountryCode (VNM/VN -> USA/US)
     kill_process_by_name("itunesstored");
     kill_process_by_name("appstored");
     kill_process_by_name("storekitd");
@@ -892,11 +914,13 @@ static void clean_devicecheck_and_fix_itunesstored_root(void) {
     usleep(50000);
 
     const char *itunes_plist = "/private/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
+    if (access(itunes_plist, F_OK) != 0 && access("/var/mobile/Library/Preferences/com.apple.itunesstored.plist", F_OK) == 0) {
+        itunes_plist = "/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
+    }
     if (init_foundation_objc()) {
         void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
         fg_id dict = load_or_create_mutable_plist(itunes_plist, NULL);
         if (dict) {
-            int updated_any = 0;
             fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
             fg_id keysArr = selAllKeys ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(dict, selAllKeys) : NULL;
             unsigned long kcnt = keysArr ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keysArr, g_fg_objc.selCount) : 0;
@@ -904,19 +928,18 @@ static void clean_devicecheck_and_fix_itunesstored_root(void) {
                 fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keysArr, g_fg_objc.selObjAtIdx, i);
                 if (!kobj || !((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(kobj, g_fg_objc.selIsKind, g_fg_objc.clsStr)) continue;
                 const char *ks = fg_cstr(kobj);
-                if (ks && strstr(ks, "ActiveStorefrontIdentifier") != NULL) {
-                    char cur_v[128] = {0};
-                    nsdict_get_cstr(dict, ks, cur_v, sizeof(cur_v));
-                    if (strcmp(cur_v, "143471-2,29") == 0 || strcmp(cur_v, "143441-1,29") != 0) {
-                        nsdict_set_str(dict, ks, "143441-1,29");
-                    }
-                    updated_any = 1;
+                if (!ks) continue;
+                if (strcasestr(ks, "StorefrontIdentifier") != NULL) {
+                    nsdict_set_str(dict, ks, "143441-1,29");
+                } else if (strcasestr(ks, "StorefrontCountryCode") != NULL) {
+                    char cur_cc[32] = {0};
+                    nsdict_get_cstr(dict, ks, cur_cc, sizeof(cur_cc));
+                    nsdict_set_str(dict, ks, (strlen(cur_cc) == 2) ? "US" : "USA");
                 }
             }
-            if (!updated_any) {
-                nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", "143441-1,29");
-                nsdict_set_str(dict, "ActiveStorefrontIdentifier", "143441-1,29");
-            }
+            // Ensure both native AccountsNotificationPlugin.ActiveStorefrontIdentifier and ActiveStorefrontIdentifier are set to 143441-1,29
+            nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", "143441-1,29");
+            nsdict_set_str(dict, "ActiveStorefrontIdentifier", "143441-1,29");
             save_nsdict_as_plist_format(dict, itunes_plist, 200UL, 0644);
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
@@ -934,6 +957,12 @@ static void clean_devicecheck_and_fix_itunesstored_root(void) {
     kill_process_by_name("itunesstored");
     kill_process_by_name("appstored");
     kill_process_by_name("storekitd");
+    fakeinfo_trace_log("[FakeInfo] Patched itunesstored.plist region → USA");
+}
+
+static void clean_devicecheck_and_fix_itunesstored_root(void) {
+    clean_devicecheck_cache_root();
+    patch_itunesstored_region_usa_root();
 }
 
 static void wipe_system_traces_root(const char *apps_csv) {
@@ -2092,8 +2121,6 @@ int main(int argc, char *argv[]) {
         if (cf && init_foundation_objc()) {
             void (*p_CFPrefSet)(fg_id, fg_id, fg_id, fg_id, fg_id) =
                 (void (*)(fg_id, fg_id, fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSetValue");
-            fg_id (*p_CFPrefCopy)(fg_id, fg_id, fg_id, fg_id) =
-                (fg_id (*)(fg_id, fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesCopyValue");
             unsigned char (*p_CFPrefSync)(fg_id, fg_id, fg_id) =
                 (unsigned char (*)(fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSynchronize");
             fg_id *p_curUsr = (fg_id *)dlsym(cf, "kCFPreferencesCurrentUser");
@@ -2107,11 +2134,8 @@ int main(int argc, char *argv[]) {
                 if (appId && vSf && kAccSf) {
                     p_CFPrefSet(kAccSf, vSf, appId, *p_curUsr, *p_anyHost);
                 }
-                if (appId && vSf && kRawSf && p_CFPrefCopy) {
-                    fg_id oldRaw = p_CFPrefCopy(kRawSf, appId, *p_curUsr, *p_anyHost);
-                    if (oldRaw) {
-                        p_CFPrefSet(kRawSf, vSf, appId, *p_curUsr, *p_anyHost);
-                    }
+                if (appId && vSf && kRawSf) {
+                    p_CFPrefSet(kRawSf, vSf, appId, *p_curUsr, *p_anyHost);
                 }
                 if (appId) {
                     p_CFPrefSync(appId, *p_curUsr, *p_anyHost);

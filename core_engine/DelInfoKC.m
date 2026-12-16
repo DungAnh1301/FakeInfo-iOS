@@ -2,7 +2,31 @@
 #import <Security/Security.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <syslog.h>
 #include <unistd.h>
+
+static void logResetTrace(const char *msg) {
+    if (!msg || !msg[0]) return;
+    syslog(LOG_NOTICE, "%s", msg);
+    FILE *fl = fopen("/private/var/mobile/Media/DelInfo/fakeinfo_reset.log", "a");
+    if (fl) {
+        fprintf(fl, "%s\n", msg);
+        fclose(fl);
+    }
+}
+
+static void cleanDeviceCheckInternalCacheDir(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *dirs = @[
+        @"/private/var/mobile/Library/Caches/com.apple.DeviceCheckInternal",
+        @"/var/mobile/Library/Caches/com.apple.DeviceCheckInternal"
+    ];
+    for (NSString *d in dirs) {
+        if ([fm fileExistsAtPath:d]) {
+            [fm removeItemAtPath:d error:nil];
+        }
+    }
+}
 
 typedef CFDataRef (*SecACCopyDataFn)(SecAccessControlRef);
 typedef SecAccessControlRef (*SecACCreateFromDataFn)(CFAllocatorRef, CFDataRef, CFErrorRef *);
@@ -223,6 +247,9 @@ static int cmdClean(NSString *appsCsv) {
             }
         }
     }
+
+    cleanDeviceCheckInternalCacheDir();
+    logResetTrace("[FakeInfo] Cleaned DeviceCheckInternal + AppAttest keys");
 
     printf("{\"status\":\"success\",\"uid\":%d,\"euid\":%d,\"sec_deleted\":%d,\"matched\":%d,\"copy_err\":%d,\"genp_st\":%d,\"empty_del_st\":%d,\"sql_deleted\":0}\n",
            (int)getuid(), (int)geteuid(), secDeleted, matched, (int)lastErr, (int)genpSt, (int)emptyDelSt);
