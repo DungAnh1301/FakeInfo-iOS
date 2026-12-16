@@ -400,10 +400,21 @@ static int cds_wrap_connect(int fd, const struct sockaddr *addr, socklen_t addrl
 }
 
 /* 2.7 CFBundleGetValueForInfoDictionaryKey + CFBundleGetInfoDictionary */
+static CFStringRef cds_raw_bundle_id(CFBundleRef bundle) {
+    if (!bundle || !cds_orig_cfbundle_dict) return NULL;
+    CFDictionaryRef orig = cds_orig_cfbundle_dict(bundle);
+    if (!orig) return NULL;
+    CFTypeRef val = CFDictionaryGetValue(orig, CFSTR("CFBundleIdentifier"));
+    if (val && CFGetTypeID(val) == CFStringGetTypeID()) {
+        return (CFStringRef)val;
+    }
+    return NULL;
+}
+
 static CFTypeRef cds_wrap_cfbundle_get(CFBundleRef bundle, CFStringRef key) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && bundle && key) {
         if (CFStringCompare(key, CFSTR("CFBundleVersion"), 0) == kCFCompareEqualTo) {
-            CFStringRef bid = CFBundleGetIdentifier(bundle);
+            CFStringRef bid = cds_raw_bundle_id(bundle);
             if (bid) {
                 if (CFStringCompare(bid, CFSTR("com.apple.CFNetwork"), 0) == kCFCompareEqualTo &&
                     g_cds_cfg.fakeCFNetwork[0]) {
@@ -438,8 +449,9 @@ static CFDictionaryRef cds_wrap_cfbundle_dict(CFBundleRef bundle) {
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || !bundle || !orig) {
         return orig;
     }
-    CFStringRef bid = CFBundleGetIdentifier(bundle);
-    if (!bid) return orig;
+    CFTypeRef rawBid = CFDictionaryGetValue(orig, CFSTR("CFBundleIdentifier"));
+    if (!rawBid || CFGetTypeID(rawBid) != CFStringGetTypeID()) return orig;
+    CFStringRef bid = (CFStringRef)rawBid;
 
     if (CFStringCompare(bid, CFSTR("com.apple.CFNetwork"), 0) == kCFCompareEqualTo &&
         g_cds_cfg.fakeCFNetwork[0]) {

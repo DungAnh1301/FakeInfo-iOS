@@ -323,30 +323,38 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
 
 - (NSDictionary<NSString *, id> *)cds_infoDictionary {
     NSDictionary<NSString *, id> *orig = [self cds_infoDictionary];
-    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || !orig) return orig;
-
-    NSString *bid = [self bundleIdentifier];
-    if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
-        NSMutableDictionary *mut = [orig mutableCopy];
-        mut[@"CFBundleVersion"] = [NSString stringWithUTF8String:g_cds_cfg.fakeCFNetwork];
-        return mut;
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || ![orig isKindOfClass:[NSDictionary class]]) {
+        return orig;
     }
-    if ([bid isEqualToString:@"com.apple.WebKit"] && g_cds_cfg.fakeAppleWebKit[0]) {
-        NSMutableDictionary *mut = [orig mutableCopy];
-        mut[@"CFBundleVersion"] = [NSString stringWithUTF8String:g_cds_cfg.fakeAppleWebKit];
-        return mut;
+
+    NSString *bid = orig[@"CFBundleIdentifier"];
+    if ([bid isKindOfClass:[NSString class]]) {
+        if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
+            NSMutableDictionary *mut = [orig mutableCopy];
+            mut[@"CFBundleVersion"] = [NSString stringWithUTF8String:g_cds_cfg.fakeCFNetwork];
+            return mut;
+        }
+        if ([bid isEqualToString:@"com.apple.WebKit"] && g_cds_cfg.fakeAppleWebKit[0]) {
+            NSMutableDictionary *mut = [orig mutableCopy];
+            mut[@"CFBundleVersion"] = [NSString stringWithUTF8String:g_cds_cfg.fakeAppleWebKit];
+            return mut;
+        }
     }
     return orig;
 }
 
 - (id)cds_objectForInfoDictionaryKey:(NSString *)key {
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && [key isEqualToString:@"CFBundleVersion"]) {
-        NSString *bid = [self bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
-            return [NSString stringWithUTF8String:g_cds_cfg.fakeCFNetwork];
-        }
-        if ([bid isEqualToString:@"com.apple.WebKit"] && g_cds_cfg.fakeAppleWebKit[0]) {
-            return [NSString stringWithUTF8String:g_cds_cfg.fakeAppleWebKit];
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion &&
+        [key isKindOfClass:[NSString class]] && [key isEqualToString:@"CFBundleVersion"]) {
+        NSDictionary<NSString *, id> *orig = [self cds_infoDictionary];
+        NSString *bid = [orig isKindOfClass:[NSDictionary class]] ? orig[@"CFBundleIdentifier"] : nil;
+        if ([bid isKindOfClass:[NSString class]]) {
+            if ([bid isEqualToString:@"com.apple.CFNetwork"] && g_cds_cfg.fakeCFNetwork[0]) {
+                return [NSString stringWithUTF8String:g_cds_cfg.fakeCFNetwork];
+            }
+            if ([bid isEqualToString:@"com.apple.WebKit"] && g_cds_cfg.fakeAppleWebKit[0]) {
+                return [NSString stringWithUTF8String:g_cds_cfg.fakeAppleWebKit];
+            }
         }
     }
     return [self cds_objectForInfoDictionaryKey:key];
