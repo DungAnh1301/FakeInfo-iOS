@@ -1244,10 +1244,11 @@ static void check_fake_health_json(char *out_json, size_t out_sz) {
                     if (resolve_ios_app_paths(tk, bp, sizeof(bp), dp, sizeof(dp), NULL, 0, NULL) == 0 &&
                         (bp[0] != '\0' || dp[0] != '\0')) {
                         if (bp[0] != '\0' && strncmp(bp, "/Applications/", 14) != 0 && strcmp(tk, "com.apple.mobilesafari") != 0) {
-                            char d1[640], d2[640];
+                            char d0[640], d1[640], d2[640];
+                            snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bp);
                             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bp);
                             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bp);
-                            if (access(d1, F_OK) != 0 && access(d2, F_OK) != 0) {
+                            if (access(d0, F_OK) != 0 && access(d1, F_OK) != 0 && access(d2, F_OK) != 0) {
                                 if (not_inj_csv[0]) strncat(not_inj_csv, ",", sizeof(not_inj_csv) - strlen(not_inj_csv) - 1);
                                 strncat(not_inj_csv, tk, sizeof(not_inj_csv) - strlen(not_inj_csv) - 1);
                             }
@@ -2212,10 +2213,11 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             if (!should_write && bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0 && strncmp(bid, "com.fakeinfo.", 13) != 0) {
                 char bp_chk[512] = {0};
                 if (resolve_ios_app_paths(bid, bp_chk, sizeof(bp_chk), NULL, 0, NULL, 0, NULL) == 0 && bp_chk[0]) {
-                    char dy1[600], dy2[600];
+                    char dy0[600], dy1[600], dy2[600];
+                    snprintf(dy0, sizeof(dy0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bp_chk);
                     snprintf(dy1, sizeof(dy1), "%s/Frameworks/XoaInfo.dylib", bp_chk);
                     snprintf(dy2, sizeof(dy2), "%s/Frameworks/FakeInfo.dylib", bp_chk);
-                    if (access(dy1, F_OK) == 0 || access(dy2, F_OK) == 0) {
+                    if (access(dy0, F_OK) == 0 || access(dy1, F_OK) == 0 || access(dy2, F_OK) == 0) {
                         should_write = 1;
                     }
                 }

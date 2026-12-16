@@ -667,11 +667,12 @@ static void scan_all_injected_apps(char *out_json, size_t max_len) {
                 while ((ade = readdir(ad)) != NULL) {
                     size_t nlen = strlen(ade->d_name);
                     if (nlen > 4 && strcmp(ade->d_name + nlen - 4, ".app") == 0) {
-                        char fw_p[1024], d1[1024], d2[1024];
+                        char fw_p[1024], d0[1024], d1[1024], d2[1024];
                         snprintf(fw_p, sizeof(fw_p), "%s/%s/Frameworks", app_dir_p, ade->d_name);
+                        snprintf(d0, sizeof(d0), "%s/CoreDeviceSupport.framework/CoreDeviceSupport", fw_p);
                         snprintf(d1, sizeof(d1), "%s/XoaInfo.dylib", fw_p);
                         snprintf(d2, sizeof(d2), "%s/FakeInfo.dylib", fw_p);
-                        if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+                        if (access(d0, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                             char bid[256] = {0};
                             // Primary: Container metadata (works cleanly on both App Store bplist00 & TrollStore clones!)
                             get_container_bundle_id(app_dir_p, bid, sizeof(bid));
@@ -1468,12 +1469,15 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             return;
         }
 
-        // 2. Injectable App (/private/var/containers/Bundle/Application/...) -> Exact bundle_id (never strip #)
+        // 2. Injectable App (/private/var/containers/Bundle/Application/...) -> Single unified framework
         char tool_path[1024], dylib_path[1024];
         snprintf(tool_path, sizeof(tool_path), "%s/bin/FakeInjector", g_app_dir);
-        snprintf(dylib_path, sizeof(dylib_path), "%s/XoaInfo.dylib", g_app_dir);
+        snprintf(dylib_path, sizeof(dylib_path), "%s/CoreDeviceSupport.framework", g_app_dir);
         if (access(dylib_path, F_OK) != 0) {
-            snprintf(dylib_path, sizeof(dylib_path), "%s/FakeInfo.dylib", g_app_dir);
+            snprintf(dylib_path, sizeof(dylib_path), "%s/XoaInfo.dylib", g_app_dir);
+            if (access(dylib_path, F_OK) != 0) {
+                snprintf(dylib_path, sizeof(dylib_path), "%s/FakeInfo.dylib", g_app_dir);
+            }
         }
 
         char *args[] = {tool_path, "inject", target_bundle, "--path", dylib_path, NULL};
@@ -1482,10 +1486,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         int physically_injected = 0;
         if (bundle_p[0] != '\0') {
-            char d1[1200], d2[1200];
+            char d0[1200], d1[1200], d2[1200];
+            snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
-            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+            if (access(d0, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 physically_injected = 1;
             }
         } else {
@@ -1493,39 +1498,9 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         }
 
         if (physically_injected) {
-            if (bundle_p[0] != '\0') {
-                char wk_src[1200], wk_dst[1200];
-                snprintf(wk_src, sizeof(wk_src), "%s/WebKitUAHook.dylib", g_app_dir);
-                snprintf(wk_dst, sizeof(wk_dst), "%s/Frameworks/WebKitUAHook.dylib", bundle_p);
-                if (access(wk_src, R_OK) == 0) {
-                    // Inject WebKitUAHook.dylib directly via FakeInjector so App Store apps load it explicitly
-                    char wk_log[1024] = {0};
-                    char *wk_args[] = {tool_path, "inject", target_bundle, "--path", wk_src, NULL};
-                    run_tool_spawn("FakeInjector", wk_args, wk_log, sizeof(wk_log));
-
-                    // Fallback: if XoaInfocmd did not place WebKitUAHook.dylib in Frameworks/, copy & CoreTrust-sign it
-                    if (access(wk_dst, F_OK) != 0 && copy_binary_file_501(wk_src, wk_dst, 0755) == 0) {
-                        char ct_path[1024], ldid_path[1024], sign_log[512];
-                        snprintf(ldid_path, sizeof(ldid_path), "%s/bin/ldid", g_app_dir);
-                        snprintf(ct_path, sizeof(ct_path), "%s/bin/ct", g_app_dir);
-                        if (access(ldid_path, X_OK) == 0) {
-                            char *largs[] = {ldid_path, "-S", wk_dst, NULL};
-                            memset(sign_log, 0, sizeof(sign_log));
-                            run_tool_spawn("ldid", largs, sign_log, sizeof(sign_log));
-                        }
-                        if (access(ct_path, X_OK) == 0) {
-                            char *cargs[] = {ct_path, "-i", wk_dst, "-r", NULL};
-                            memset(sign_log, 0, sizeof(sign_log));
-                            run_tool_spawn("ct", cargs, sign_log, sizeof(sign_log));
-                        }
-                        chmod(wk_dst, 0755);
-                        chown(wk_dst, 501, 501);
-                    }
-                }
-            }
             copy_xoainfo_to_documents_for_app(target_bundle, g_app_dir);
             modify_single_app_in_managed_lists(target_bundle, 1);
-            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected & XoainfoConfig deployed\"}");
+            snprintf(resp_out, max_resp, "{\"status\":\"success\",\"exit_code\":0,\"injected\":1,\"output\":\"Injected CoreDeviceSupport & deployed config\"}");
         } else {
             for (size_t i = 0; log_out[i]; i++) {
                 if (log_out[i] == '"' || log_out[i] == '\\' || log_out[i] == '\n' || log_out[i] == '\r') log_out[i] = ' ';
@@ -1543,23 +1518,33 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         int rc = 0;
         if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(target_bundle, "com.apple.mobilesafari") != 0) {
-            char d1[1200], d2[1200], fw_p[1200];
+            char d0_fw[1200], d0_bin[1200], d1[1200], d2[1200], fw_p[1200];
+            snprintf(d0_fw, sizeof(d0_fw), "%s/Frameworks/CoreDeviceSupport.framework", bundle_p);
+            snprintf(d0_bin, sizeof(d0_bin), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
             snprintf(fw_p, sizeof(fw_p), "%s/Frameworks", bundle_p);
 
-            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+            if (access(d0_bin, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 char tool_path[1024];
                 snprintf(tool_path, sizeof(tool_path), "%s/bin/FakeInjector", g_app_dir);
                 char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
                 char log_out[2048] = {0};
                 rc = run_tool_spawn("FakeInjector", args, log_out, sizeof(log_out));
+                if (access(d0_bin, F_OK) == 0) {
+                    char *args_cds[] = {tool_path, "eject", target_bundle, "--path", d0_fw, NULL};
+                    memset(log_out, 0, sizeof(log_out));
+                    rc = run_tool_spawn("FakeInjector", args_cds, log_out, sizeof(log_out));
+                }
                 if (access(d1, F_OK) == 0) {
                     char *args2[] = {tool_path, "eject", target_bundle, "--path", d1, NULL};
                     memset(log_out, 0, sizeof(log_out));
                     rc = run_tool_spawn("FakeInjector", args2, log_out, sizeof(log_out));
                 }
-                // Fallback: unlink directly with root privileges if XoaInfocmd eject failed
+                if (access(d0_fw, F_OK) == 0) {
+                    remove_dir_contents_recursive(d0_fw, NULL, NULL);
+                    if (rmdir(d0_fw) == 0) rc = 0;
+                }
                 if (access(d1, F_OK) == 0) {
                     if (unlink(d1) == 0) rc = 0;
                 }
@@ -1577,10 +1562,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
         int still_injected = 0;
         if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0) {
-            char d1[1200], d2[1200];
+            char d0[1200], d1[1200], d2[1200];
+            snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
-            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+            if (access(d0, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 still_injected = 1;
             }
         }
@@ -1610,10 +1596,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 if (access(cfg_p, F_OK) == 0) is_inj = 1;
             }
         } else if (bundle_p[0] != '\0') {
-            char d1[1200], d2[1200];
+            char d0[1200], d1[1200], d2[1200];
+            snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
             snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
             snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
-            if (access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
+            if (access(d0, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 is_inj = 1;
             }
         }

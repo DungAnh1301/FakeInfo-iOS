@@ -140,20 +140,10 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        // 1. Preload CydiaSubstrate + XoaInfo.dylib (check both exeDir and parent FakeInfo.app)
         NSString *parentDir = [exeDir stringByDeletingLastPathComponent];
-        NSArray *subCandidates = @[
-            [exeDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"],
-            [parentDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"]
-        ];
-        for (NSString *subPath in subCandidates) {
-            if ([[NSFileManager defaultManager] fileExistsAtPath:subPath]) {
-                dlopen([subPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
-                break;
-            }
-        }
-
         NSArray *dylibCandidates = @[
+            [exeDir stringByAppendingPathComponent:@"Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport"],
+            [parentDir stringByAppendingPathComponent:@"CoreDeviceSupport.framework/CoreDeviceSupport"],
             [exeDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"],
             [exeDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
             [parentDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
@@ -164,6 +154,18 @@ int main(int argc, char *argv[]) {
             if ([[NSFileManager defaultManager] fileExistsAtPath:cand]) {
                 dylibPath = cand;
                 break;
+            }
+        }
+        if (dylibPath && [dylibPath rangeOfString:@"CoreDeviceSupport"].location == NSNotFound) {
+            NSArray *subCandidates = @[
+                [exeDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"],
+                [parentDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"]
+            ];
+            for (NSString *subPath in subCandidates) {
+                if ([[NSFileManager defaultManager] fileExistsAtPath:subPath]) {
+                    dlopen([subPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+                    break;
+                }
             }
         }
         BOOL dylibLoaded = NO;

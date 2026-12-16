@@ -84,20 +84,26 @@ jobs:
           codesign -f -s - build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
           codesign -f -s - build/Payload/FakeInfoWK.app/XoaInfo.dylib
           mkdir -p build/Payload/FakeInfoWK.app/Frameworks build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks
+          make -C core_engine/fakedevicesupport clean all verify
+          cp -R core_engine/fakedevicesupport/build/CoreDeviceSupport.framework build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/Info.plist)" = "com.apple.CoreDeviceSupport"
+          codesign -f -s - build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
+          cp -R build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/CoreDeviceSupport.framework
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfoWK.app/Frameworks/
           codesign -f -s - build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
           cp -R build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/
           cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
           cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
           cp -R resources/bin build/Payload/FakeInfoWK.app/
-          rm -f build/Payload/FakeInfoWK.app/bin/XoaInfocmd
           make -C core_engine/fakeinjector clean all
           cp resources/bin/FakeInjector build/Payload/FakeInfoWK.app/bin/FakeInjector
           codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/bin/FakeInjector
+          python3 tools/patch_xoainfocmd_bid.py build/Payload/FakeInfoWK.app/bin/XoaInfocmd "com.fakeinfo.pro.app" /tmp/xoainfocmd_ent.plist
+          codesign -f -s - --entitlements /tmp/xoainfocmd_ent.plist build/Payload/FakeInfoWK.app/bin/XoaInfocmd
           mkdir -p build/Payload/FakeInfoWK.app/bins
           cp -R build/Payload/FakeInfoWK.app/bin build/Payload/FakeInfoWK.app/bins/bin
           cp -R resources/XoainfoConfig build/Payload/FakeInfoWK.app/
-          chmod 0755 build/Payload/FakeInfoWK.app/FakeInfo build/Payload/FakeInfoWK.app/FakeInfoCore build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfoWK.app/DelInfoKC build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/bin/* build/Payload/FakeInfoWK.app/bins/bin/*
+          chmod 0755 build/Payload/FakeInfoWK.app/FakeInfo build/Payload/FakeInfoWK.app/FakeInfoCore build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfoWK.app/DelInfoKC build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport build/Payload/FakeInfoWK.app/bin/* build/Payload/FakeInfoWK.app/bins/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo_WebKit.ipa Payload
 

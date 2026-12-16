@@ -739,9 +739,10 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
             if (![bid isKindOfClass:[NSString class]] || ![targetBids containsObject:bid]) continue;
             found++;
             NSString *fwDir = [appDir stringByAppendingPathComponent:@"Frameworks"];
+            BOOL hasCDS = [fm fileExistsAtPath:[fwDir stringByAppendingPathComponent:@"CoreDeviceSupport.framework/CoreDeviceSupport"]];
             BOOL hasDylib = [fm fileExistsAtPath:[fwDir stringByAppendingPathComponent:@"XoaInfo.dylib"]];
             BOOL hasSub = [fm fileExistsAtPath:[fwDir stringByAppendingPathComponent:@"CydiaSubstrate.framework"]];
-            if (hasDylib && hasSub) {
+            if (hasCDS || (hasDylib && hasSub)) {
                 hooked++;
             }
         }
