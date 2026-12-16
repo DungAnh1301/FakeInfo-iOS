@@ -18,12 +18,17 @@ NSUUID *cds_get_or_create_idfv(void) {
             cfgDir = docDir;
         }
 
+        NSString *curProfileKey = g_cds_cfg.fakeUDID[0]
+            ? [NSString stringWithUTF8String:g_cds_cfg.fakeUDID]
+            : (g_cds_cfg.fakeSession[0] ? [NSString stringWithUTF8String:g_cds_cfg.fakeSession] : @"default");
+
         NSString *filePath = cfgDir ? [cfgDir stringByAppendingPathComponent:fileName] : nil;
         if (filePath.length > 0) {
             NSString *stored = [NSString stringWithContentsOfFile:filePath encoding:NSUTF8StringEncoding error:nil];
             stored = [stored stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (stored.length >= 32) {
-                NSUUID *parsed = [[NSUUID alloc] initWithUUIDString:stored];
+            NSArray<NSString *> *parts = [stored componentsSeparatedByString:@"|"];
+            if (parts.count == 2 && [parts[0] isEqualToString:curProfileKey] && parts[1].length >= 32) {
+                NSUUID *parsed = [[NSUUID alloc] initWithUUIDString:parts[1]];
                 if (parsed) {
                     cachedUUID = parsed;
                     return;
@@ -37,7 +42,8 @@ NSUUID *cds_get_or_create_idfv(void) {
             if (cfgDir.length > 0 && ![fm fileExistsAtPath:cfgDir]) {
                 [fm createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
             }
-            [cachedUUID.UUIDString writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSString *payload = [NSString stringWithFormat:@"%@|%@", curProfileKey, cachedUUID.UUIDString];
+            [payload writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
     });
     return cachedUUID ?: [NSUUID UUID];
