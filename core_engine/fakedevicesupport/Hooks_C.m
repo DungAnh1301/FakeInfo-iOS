@@ -540,7 +540,23 @@ static CFDictionaryRef cds_wrap_cn_copy(CFStringRef interfaceName) {
     return (__bridge_retained CFDictionaryRef)dict;
 }
 
-/* 2.5 File path filters, SystemVersion.plist virtualization, and readdir filter */
+/* 2.5 File path filters, SystemVersion.plist virtualization, container birthtime rotation, and readdir filter */
+static void cds_adjust_stat_timestamps(const char *path, struct stat *buf) {
+    if (!buf || !cds_is_app_container_or_bundle_path(path)) return;
+    if (buf->st_birthtimespec.tv_sec > 0 && buf->st_birthtimespec.tv_sec < g_cds_cfg.fakeInstallTime) {
+        buf->st_birthtimespec.tv_sec = (time_t)g_cds_cfg.fakeInstallTime;
+        buf->st_birthtimespec.tv_nsec = (long)g_cds_cfg.fakeInstallNsec;
+    }
+    if (buf->st_mtimespec.tv_sec > 0 && buf->st_mtimespec.tv_sec < g_cds_cfg.fakeInstallTime) {
+        buf->st_mtimespec.tv_sec = (time_t)g_cds_cfg.fakeInstallTime;
+        buf->st_mtimespec.tv_nsec = (long)g_cds_cfg.fakeInstallNsec;
+    }
+    if (buf->st_ctimespec.tv_sec > 0 && buf->st_ctimespec.tv_sec < g_cds_cfg.fakeInstallTime) {
+        buf->st_ctimespec.tv_sec = (time_t)g_cds_cfg.fakeInstallTime;
+        buf->st_ctimespec.tv_nsec = (long)g_cds_cfg.fakeInstallNsec;
+    }
+}
+
 static int cds_wrap_lstat(const char *path, struct stat *buf) {
     if (cds_is_system_version_plist_path(path)) {
         const char *virt = cds_ensure_virtual_sysver_plist();
@@ -552,7 +568,9 @@ static int cds_wrap_lstat(const char *path, struct stat *buf) {
         errno = ENOENT;
         return -1;
     }
-    return cds_orig_lstat ? cds_orig_lstat(path, buf) : -1;
+    int rc = cds_orig_lstat ? cds_orig_lstat(path, buf) : -1;
+    if (rc == 0) cds_adjust_stat_timestamps(path, buf);
+    return rc;
 }
 
 static int cds_wrap_stat(const char *path, struct stat *buf) {
@@ -566,7 +584,9 @@ static int cds_wrap_stat(const char *path, struct stat *buf) {
         errno = ENOENT;
         return -1;
     }
-    return cds_orig_stat ? cds_orig_stat(path, buf) : -1;
+    int rc = cds_orig_stat ? cds_orig_stat(path, buf) : -1;
+    if (rc == 0) cds_adjust_stat_timestamps(path, buf);
+    return rc;
 }
 
 static int cds_wrap_access(const char *path, int mode) {

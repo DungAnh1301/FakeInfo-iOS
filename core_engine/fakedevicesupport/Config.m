@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 CDSConfig g_cds_cfg;
@@ -255,6 +256,14 @@ bool cds_is_system_version_plist_path(const char *path) {
     return false;
 }
 
+bool cds_is_app_container_or_bundle_path(const char *path) {
+    if (!path || !path[0] || !g_cds_cfg.enabled || g_cds_cfg.fakeInstallTime <= 0) return false;
+    return (strncmp(path, "/var/mobile/Containers/", 23) == 0 ||
+            strncmp(path, "/private/var/mobile/Containers/", 31) == 0 ||
+            strncmp(path, "/var/containers/Bundle/Application/", 35) == 0 ||
+            strncmp(path, "/private/var/containers/Bundle/Application/", 43) == 0);
+}
+
 const char *cds_ensure_virtual_sysver_plist(void) {
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || !g_cds_cfg.fakeVersion[0]) {
         return NULL;
@@ -495,11 +504,13 @@ void cds_load_config_once(void) {
         ];
 
         NSDictionary *cfg = nil;
+        NSString *loadedPath = nil;
         for (NSString *p in plistPaths) {
             if (p.length == 0) continue;
             NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
             if ([d isKindOfClass:[NSDictionary class]] && d.count > 0) {
                 cfg = d;
+                loadedPath = p;
                 break;
             }
         }
@@ -508,6 +519,13 @@ void cds_load_config_once(void) {
         g_cds_cfg.loaded = true;
         g_cds_cfg.enabled = CDS_FLAG(cfg, K_OPT_TROLL, true);
         if (!g_cds_cfg.enabled) return;
+
+        if (loadedPath.length > 0) {
+            struct stat st_cfg;
+            if (stat([loadedPath fileSystemRepresentation], &st_cfg) == 0 && st_cfg.st_mtime > 0) {
+                g_cds_cfg.fakeInstallTime = (int64_t)st_cfg.st_mtime;
+            }
+        }
 
         g_cds_cfg.optFakeVersion    = CDS_FLAG(cfg, K_OPT_VER, true);
         g_cds_cfg.optFakeModel      = CDS_FLAG(cfg, K_OPT_MODEL, true);
@@ -585,6 +603,17 @@ void cds_load_config_once(void) {
 
         CDS_STR(g_cds_cfg.fakeSerial,       cfg, K_CFG_SERIAL);
         CDS_STR(g_cds_cfg.fakeUDID,         cfg, K_CFG_UDID);
+        if (g_cds_cfg.fakeUDID[0]) {
+            uint32_t h = 2166136261u;
+            for (const char *c = g_cds_cfg.fakeUDID; *c; c++) {
+                h ^= (uint8_t)(*c);
+                h *= 16777619u;
+            }
+            g_cds_cfg.fakeInstallNsec = (int32_t)(10000000 + (h % 980000000u));
+            if (g_cds_cfg.fakeInstallTime > 60) {
+                g_cds_cfg.fakeInstallTime -= (int64_t)(5 + (h % 45u));
+            }
+        }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);
         CDS_STR(g_cds_cfg.fakeMEID,         cfg, K_CFG_MEID);

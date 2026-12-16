@@ -1533,7 +1533,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
     int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
     int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
-    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Default NO per XoaInfo 2.16-2 to avoid OTP viewport mismatch
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 1); // Caller-aware virtual screen enabled by default
     int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
     int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
     int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
@@ -1621,10 +1621,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
         APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
         APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
-        if (access("/private/var/mobile/Media/DelInfo/user_screen_enabled.flag", F_OK) == 0) {
-            opt_screen = 1;
-        } else if (!strstr(cmd, "opt_screen=")) {
+        if (access("/private/var/mobile/Media/DelInfo/user_screen_disabled.flag", F_OK) == 0) {
             opt_screen = 0;
+        } else if (!strstr(cmd, "opt_screen=")) {
+            opt_screen = opt_model ? 1 : 0;
         }
         APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
         APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);
@@ -1965,14 +1965,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s%s", d_num, xnu_tail, chip_sfx);
 
     time_t now_t = time(NULL);
-    struct timespec ts_mono = {0, 0};
-    long long mono_sec = 0;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts_mono) == 0 && ts_mono.tv_sec > 60) {
-        mono_sec = (long long)ts_mono.tv_sec;
-    }
-    long long boot_time = (mono_sec > 60)
-        ? ((long long)now_t - mono_sec)
-        : ((long long)now_t - (long long)(3600 + hw_rand_u32(7200)));
+    long long boot_time = (long long)now_t - (long long)(7200 + hw_rand_u32(172800));
     double battery_lvl = (double)(15 + hw_rand_u32(81)) / 100.0;
 
     // 9. MERGE ALL KEYS INTO EXISTING NSMUTABLEDICTIONARY (PRESERVING ALL ~135 BASE XOAINFO KEYS!)

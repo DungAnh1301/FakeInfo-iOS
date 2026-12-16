@@ -37,6 +37,8 @@ typedef struct {
     char fakeDarwinStr[256];    /* e.g. Darwin Kernel Version 24.6.0: ... RELEASE_ARM64_T8140 */
     char fakeName[128];         /* e.g. Evelyn's iPhone */
     int64_t fakeBootTime;
+    int64_t fakeInstallTime;
+    int32_t fakeInstallNsec;
     int majorVer;
     int minorVer;
     int patchVer;
@@ -121,6 +123,7 @@ bool cds_is_hidden_path(const char *path);
 
 bool cds_is_system_version_plist_path(const char *path);
 const char *cds_ensure_virtual_sysver_plist(void);
+bool cds_is_app_container_or_bundle_path(const char *path);
 int32_t cds_cpufamily_for_profile(void);
 
 #ifdef __cplusplus

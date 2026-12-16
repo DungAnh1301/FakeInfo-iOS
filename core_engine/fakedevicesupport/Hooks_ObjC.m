@@ -717,6 +717,40 @@ static NSArray<NSString *> *imp_fm_subpaths_err(id self, SEL _cmd, NSString *pat
     return cds_filter_string_entries(res);
 }
 
+static IMP g_orig_fm_attrs = NULL;
+
+static NSDictionary<NSFileAttributeKey, id> *imp_fm_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        }
+        return nil;
+    }
+    NSDictionary<NSFileAttributeKey, id> *res = g_orig_fm_attrs
+        ? ((NSDictionary *(*)(id, SEL, NSString *, NSError **))g_orig_fm_attrs)(self, _cmd, path, error)
+        : nil;
+    if (res && [path isKindOfClass:[NSString class]] && path.length > 0 &&
+        cds_is_app_container_or_bundle_path([path UTF8String])) {
+        NSTimeInterval instTs = (NSTimeInterval)g_cds_cfg.fakeInstallTime + ((NSTimeInterval)g_cds_cfg.fakeInstallNsec / 1000000000.0);
+        NSDate *instDate = [NSDate dateWithTimeIntervalSince1970:instTs];
+        NSDate *cDate = res[NSFileCreationDate];
+        NSDate *mDate = res[NSFileModificationDate];
+        BOOL needPatch = ([cDate isKindOfClass:[NSDate class]] && [cDate timeIntervalSince1970] < instTs) ||
+                         ([mDate isKindOfClass:[NSDate class]] && [mDate timeIntervalSince1970] < instTs);
+        if (needPatch) {
+            NSMutableDictionary *mut = [res mutableCopy];
+            if ([cDate isKindOfClass:[NSDate class]] && [cDate timeIntervalSince1970] < instTs) {
+                mut[NSFileCreationDate] = instDate;
+            }
+            if ([mDate isKindOfClass:[NSDate class]] && [mDate timeIntervalSince1970] < instTs) {
+                mut[NSFileModificationDate] = instDate;
+            }
+            return mut;
+        }
+    }
+    return res;
+}
+
 void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
@@ -850,4 +884,5 @@ void cds_install_objc_hooks(void) {
     g_orig_fm_contents_url  = cds_hook_inst(fmCls, @selector(contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:), (IMP)imp_fm_contents_url);
     g_orig_fm_subpaths      = cds_hook_inst(fmCls, @selector(subpathsAtPath:), (IMP)imp_fm_subpaths);
     g_orig_fm_subpaths_err  = cds_hook_inst(fmCls, @selector(subpathsOfDirectoryAtPath:error:), (IMP)imp_fm_subpaths_err);
+    g_orig_fm_attrs         = cds_hook_inst(fmCls, @selector(attributesOfItemAtPath:error:), (IMP)imp_fm_attrs);
 }
