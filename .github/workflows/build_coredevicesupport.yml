@@ -1,0 +1,47 @@
+name: Build CoreDeviceSupport Framework (ARM64 iOS)
+
+on:
+  push:
+    branches: [webkit-fix, cds-dev]
+    paths:
+      - 'core_engine/fakedevicesupport/**'
+      - '.github/workflows/build_coredevicesupport.yml'
+  workflow_dispatch:
+
+jobs:
+  build-cds:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax check & Hooks_C.o static inspection
+        run: |
+          cd core_engine/fakedevicesupport
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          FLAGS="-arch arm64 -miphoneos-version-min=14.0 -isysroot $SDK -O2 -fobjc-arc -fvisibility=hidden -Wall -Wextra -Wno-deprecated-declarations"
+          echo "=== 1. -fsyntax-only per file ==="
+          for f in FishHook.c Config.m IDFV.m WebKitUA.m Hooks_C.m Hooks_ObjC.m CoreDeviceSupport.m; do
+            echo "Checking $f ..."
+            xcrun --sdk iphoneos clang $FLAGS -fsyntax-only "$f"
+          done
+          echo "=== 2. Compile Hooks_C.o & inspect nm / strings ==="
+          xcrun --sdk iphoneos clang $FLAGS -c Hooks_C.m -o /tmp/Hooks_C.o
+          echo "--- nm /tmp/Hooks_C.o (cds_wrap_* / cds_patch_*) ---"
+          nm /tmp/Hooks_C.o | grep -E "cds_(wrap|patch|orig)_"
+          echo "--- strings /tmp/Hooks_C.o (property & symbol keys) ---"
+          strings -a /tmp/Hooks_C.o | grep -E "MGCopyAnswer|CFBundleVersion|CoreDeviceSupport|ProductType|UniqueChipID"
+
+      - name: Full framework build & static security verification
+        run: |
+          cd core_engine/fakedevicesupport
+          make clean && make all && make verify
+          file build/CoreDeviceSupport.framework/CoreDeviceSupport
+          codesign -dvv build/CoreDeviceSupport.framework/CoreDeviceSupport || true
+          shasum -a 256 build/CoreDeviceSupport.framework/CoreDeviceSupport
+          ls -la build/CoreDeviceSupport.framework
+
+      - name: Upload CoreDeviceSupport.framework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CoreDeviceSupport-framework
+          path: core_engine/fakedevicesupport/build/CoreDeviceSupport.framework
