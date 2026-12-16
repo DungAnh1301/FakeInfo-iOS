@@ -219,7 +219,7 @@
 	<key>optionFakeName</key>
 	<string>YES</string>
 	<key>optionFakeScreenSize</key>
-	<string>YES</string>
+	<string>NO</string>
 	<key>optionFakeTimeZone</key>
 	<string>YES</string>
 	<key>optionFakeVersion</key>

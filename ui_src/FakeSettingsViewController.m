@@ -93,10 +93,10 @@
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
-    } else {
+    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"YES";
+    } else {
+        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
     }
     [self.tableView reloadData];
 }
@@ -227,15 +227,15 @@
 
 - (void)onToggle:(UISwitch *)sw {
     NSString *key = self.toggleItems[sw.tag][@"key"];
-    NSString *offFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag";
+    NSString *onFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag";
     if ([key isEqualToString:@"optionFakeScreenSize"]) {
-        if (!sw.isOn) {
+        if (sw.isOn) {
             [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
-            [@"1" writeToFile:offFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            self.workingCfg[key] = @"NO";
-        } else {
-            [[NSFileManager defaultManager] removeItemAtPath:offFlagPath error:nil];
+            [@"1" writeToFile:onFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             self.workingCfg[key] = @"YES";
+        } else {
+            [[NSFileManager defaultManager] removeItemAtPath:onFlagPath error:nil];
+            self.workingCfg[key] = @"NO";
         }
         [self saveConfigSilently:YES];
         return;

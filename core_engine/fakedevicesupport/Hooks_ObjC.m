@@ -10,6 +10,7 @@
 #import "CDSXorStrings.h"
 #import "IDFV.h"
 #import "Hooks_ObjC.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <string.h>
 #include <strings.h>
@@ -145,6 +146,8 @@ static IMP g_orig_scr_bounds = NULL;
 static IMP g_orig_scr_scale = NULL;
 static IMP g_orig_scr_nbounds = NULL;
 static IMP g_orig_scr_nscale = NULL;
+static IMP g_orig_scr_appframe = NULL;
+static IMP g_orig_scrmode_size = NULL;
 static IMP g_orig_view_safe_area = NULL;
 
 static CGRect imp_scr_bounds(id self, SEL _cmd) {
@@ -181,6 +184,25 @@ static CGFloat imp_scr_nscale(id self, SEL _cmd) {
         return (CGFloat)g_cds_cfg.fakeScreenScale;
     }
     return g_orig_scr_nscale ? ((CGFloat (*)(id, SEL))g_orig_scr_nscale)(self, _cmd) : 2.0;
+}
+
+static CGRect imp_scr_appframe(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
+    }
+    return g_orig_scr_appframe ? ((CGRect (*)(id, SEL))g_orig_scr_appframe)(self, _cmd) : CGRectMake(0, 0, 0, 0);
+}
+
+static CGSize imp_scrmode_size(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGSizeMake(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale,
+                          g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+    }
+    return g_orig_scrmode_size ? ((CGSize (*)(id, SEL))g_orig_scrmode_size)(self, _cmd) : CGSizeMake(0, 0);
 }
 
 static UIEdgeInsets imp_view_safe_area(id self, SEL _cmd) {
@@ -319,91 +341,19 @@ static NSString *imp_sf_country(id self, SEL _cmd) {
     return g_orig_sf_country ? ((NSString *(*)(id, SEL))g_orig_sf_country)(self, _cmd) : nil;
 }
 
-#pragma mark - DeviceCheck (Hardware attestation capability alignment under virtualized model/OS)
+#pragma mark - PushKit (Per-profile VoIP credential token derivation)
 
-static IMP g_orig_dca_supp = NULL;
-static IMP g_orig_dca_genkey = NULL;
-static IMP g_orig_dca_attest = NULL;
-static IMP g_orig_dca_assert = NULL;
-static IMP g_orig_dcd_supp = NULL;
-static IMP g_orig_dcd_gentok = NULL;
+static IMP g_orig_pk_token = NULL;
 
-static BOOL cds_virtual_hw_active(void) {
-    return g_cds_cfg.enabled;
-}
-
-static BOOL imp_dca_supp(id self, SEL _cmd) {
-    if (cds_virtual_hw_active()) {
-        return NO;
+static NSData *imp_pk_token(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.fakeUDID[0] != '\0') {
+        char seed[128] = {0};
+        snprintf(seed, sizeof(seed), "pk:%s:%s", g_cds_cfg.fakeUDID, g_cds_cfg.fakeSerial);
+        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(seed, (CC_LONG)strlen(seed), digest);
+        return [NSData dataWithBytes:digest length:CC_SHA256_DIGEST_LENGTH];
     }
-    return g_orig_dca_supp ? ((BOOL (*)(id, SEL))g_orig_dca_supp)(self, _cmd) : NO;
-}
-
-static void imp_dca_genkey(id self, SEL _cmd, void (^completionHandler)(NSString *, NSError *)) {
-    if (cds_virtual_hw_active()) {
-        if (completionHandler) {
-            NSError *err = [NSError errorWithDomain:CDS_NS(K_DOM_DCERROR) code:1 userInfo:nil];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_genkey) {
-        ((void (*)(id, SEL, void (^)(NSString *, NSError *)))g_orig_dca_genkey)(self, _cmd, completionHandler);
-    }
-}
-
-static void imp_dca_attest(id self, SEL _cmd, NSString *keyId, NSData *hash, void (^completionHandler)(NSData *, NSError *)) {
-    if (cds_virtual_hw_active()) {
-        if (completionHandler) {
-            NSError *err = [NSError errorWithDomain:CDS_NS(K_DOM_DCERROR) code:1 userInfo:nil];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_attest) {
-        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_attest)(self, _cmd, keyId, hash, completionHandler);
-    }
-}
-
-static void imp_dca_assert(id self, SEL _cmd, NSString *keyId, NSData *hash, void (^completionHandler)(NSData *, NSError *)) {
-    if (cds_virtual_hw_active()) {
-        if (completionHandler) {
-            NSError *err = [NSError errorWithDomain:CDS_NS(K_DOM_DCERROR) code:1 userInfo:nil];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_assert) {
-        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_assert)(self, _cmd, keyId, hash, completionHandler);
-    }
-}
-
-static BOOL imp_dcd_supp(id self, SEL _cmd) {
-    if (cds_virtual_hw_active()) {
-        return NO;
-    }
-    return g_orig_dcd_supp ? ((BOOL (*)(id, SEL))g_orig_dcd_supp)(self, _cmd) : NO;
-}
-
-static void imp_dcd_gentok(id self, SEL _cmd, void (^completionHandler)(NSData *, NSError *)) {
-    if (cds_virtual_hw_active()) {
-        if (completionHandler) {
-            NSError *err = [NSError errorWithDomain:CDS_NS(K_DOM_DCERROR) code:1 userInfo:nil];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dcd_gentok) {
-        ((void (*)(id, SEL, void (^)(NSData *, NSError *)))g_orig_dcd_gentok)(self, _cmd, completionHandler);
-    }
+    return g_orig_pk_token ? ((NSData *(*)(id, SEL))g_orig_pk_token)(self, _cmd) : nil;
 }
 
 #pragma mark - NSTimeZone & NSLocale
@@ -790,10 +740,16 @@ void cds_install_objc_hooks(void) {
     /* UIScreen & UIWindow safeAreaInsets (caller-aware: system layout gets native SE 2 geometry, app code gets virtual geometry) */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
-        g_orig_scr_bounds  = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
-        g_orig_scr_scale   = cds_hook_inst(scrCls, @selector(scale), (IMP)imp_scr_scale);
-        g_orig_scr_nbounds = cds_hook_inst(scrCls, @selector(nativeBounds), (IMP)imp_scr_nbounds);
-        g_orig_scr_nscale  = cds_hook_inst(scrCls, @selector(nativeScale), (IMP)imp_scr_nscale);
+        g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
+        g_orig_scr_scale    = cds_hook_inst(scrCls, @selector(scale), (IMP)imp_scr_scale);
+        g_orig_scr_nbounds  = cds_hook_inst(scrCls, @selector(nativeBounds), (IMP)imp_scr_nbounds);
+        g_orig_scr_nscale   = cds_hook_inst(scrCls, @selector(nativeScale), (IMP)imp_scr_nscale);
+        g_orig_scr_appframe = cds_hook_inst(scrCls, @selector(applicationFrame), (IMP)imp_scr_appframe);
+
+        Class modeCls = [UIScreenMode class];
+        if (modeCls) {
+            g_orig_scrmode_size = cds_hook_inst(modeCls, @selector(size), (IMP)imp_scrmode_size);
+        }
 
         if (@available(iOS 11.0, *)) {
             Class viewCls = [UIView class];
@@ -828,23 +784,12 @@ void cds_install_objc_hooks(void) {
         }
     }
 
-    /* DeviceCheck capability alignment when virtualization is active */
+    /* PushKit PKPushCredentials token rotation per profile */
     if (g_cds_cfg.enabled) {
-        char dc_p[96] = {0};
-        CDS_DEC_BUF(dc_p, K_PATH_DEVICECHECK);
-        dlopen(dc_p, RTLD_LAZY);
-        SEL selSupp = NSSelectorFromString(CDS_NS(K_SEL_ISSUPPORTED));
-        Class dcaCls = NSClassFromString(CDS_NS(K_CLS_DCAPPATTEST));
-        if (dcaCls) {
-            g_orig_dca_supp   = cds_hook_inst(dcaCls, selSupp, (IMP)imp_dca_supp);
-            g_orig_dca_genkey = cds_hook_inst(dcaCls, NSSelectorFromString(CDS_NS(K_SEL_DC_GENKEY)), (IMP)imp_dca_genkey);
-            g_orig_dca_attest = cds_hook_inst(dcaCls, NSSelectorFromString(CDS_NS(K_SEL_DC_ATTEST)), (IMP)imp_dca_attest);
-            g_orig_dca_assert = cds_hook_inst(dcaCls, NSSelectorFromString(CDS_NS(K_SEL_DC_ASSERT)), (IMP)imp_dca_assert);
-        }
-        Class dcdCls = NSClassFromString(CDS_NS(K_CLS_DCDEVICE));
-        if (dcdCls) {
-            g_orig_dcd_supp   = cds_hook_inst(dcdCls, selSupp, (IMP)imp_dcd_supp);
-            g_orig_dcd_gentok = cds_hook_inst(dcdCls, NSSelectorFromString(CDS_NS(K_SEL_DC_GENTOK)), (IMP)imp_dcd_gentok);
+        dlopen("/System/Library/Frameworks/PushKit.framework/PushKit", RTLD_LAZY);
+        Class pkCls = NSClassFromString(@"PKPushCredentials");
+        if (pkCls) {
+            g_orig_pk_token = cds_hook_inst(pkCls, @selector(token), (IMP)imp_pk_token);
         }
     }
 

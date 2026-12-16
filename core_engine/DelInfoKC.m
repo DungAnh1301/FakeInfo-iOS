@@ -64,6 +64,44 @@ static int cmdClean(NSString *appsCsv) {
     OSStatus genpSt = -999;
     OSStatus emptyDelSt = SecItemDelete((__bridge CFDictionaryRef)@{});
 
+    BOOL wantTikTok = (appsCsv.length == 0 ||
+                       [appsCsv rangeOfString:@"musically" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [appsCsv rangeOfString:@"tiktok" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [appsCsv rangeOfString:@"ss.iphone.ugc" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    if (wantTikTok) {
+        NSArray<NSString *> *ttGroups = @[
+            @"MJ797D8U6F.com.ss.iphone.ugc.Ame",
+            @"MJ797D8U6F.com.chainlogin",
+            @"MJ797D8U6F.com.zhiliaoapp.shared",
+            @"MJ797D8U6F.com.chainassociate",
+            @"858FPG75R9.com.ss.iphone.ugc.Ame",
+            @"858FPG75R9.com.zhiliaoapp.musically",
+            @"TQ62GSZBBR.com.zhiliaoapp.musically",
+            @"com.ss.iphone.ugc.Ame",
+            @"com.zhiliaoapp.musically",
+            @"group.com.ss.iphone.ugc.Ame.TikTok.Bytemod"
+        ];
+        for (id secClass in classes) {
+            for (NSString *grp in ttGroups) {
+                NSDictionary *dq1 = @{
+                    (__bridge id)kSecClass: secClass,
+                    (__bridge id)kSecAttrAccessGroup: grp,
+                    (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny
+                };
+                if (SecItemDelete((__bridge CFDictionaryRef)dq1) == errSecSuccess) {
+                    secDeleted++;
+                }
+                NSDictionary *dq2 = @{
+                    (__bridge id)kSecClass: secClass,
+                    (__bridge id)kSecAttrAccessGroup: grp
+                };
+                if (SecItemDelete((__bridge CFDictionaryRef)dq2) == errSecSuccess) {
+                    secDeleted++;
+                }
+            }
+        }
+    }
+
     for (id secClass in classes) {
         NSDictionary *q = @{
             (__bridge id)kSecClass: secClass,

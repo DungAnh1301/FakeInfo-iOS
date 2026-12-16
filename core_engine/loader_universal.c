@@ -755,7 +755,8 @@ static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundl
             }
         }
     }
-    if (strstr(bundle_id, "musically") != NULL || strstr(bundle_id, "tiktok") != NULL) {
+    if (strstr(bundle_id, "musically") != NULL || strstr(bundle_id, "tiktok") != NULL ||
+        strstr(bundle_id, "ss.iphone.ugc") != NULL || strstr(bundle_id, "Ame") != NULL) {
         kill_process_by_name("TikTok");
         kill_process_by_name("Aweme");
     }
@@ -938,11 +939,13 @@ static int execute_full_reset_data(const char *cmd, char *resp_out, size_t max_r
         strcpy(apps, "com.zhiliaoapp.musically#001,com.zhiliaoapp.musically#002,com.zhiliaoapp.musically#003,com.zhiliaoapp.musically#004,com.zhiliaoapp.musically#005");
     }
 
+    char wipe_buf[1024] = {0};
+    wipe_containers_cmd(apps, wipe_buf, sizeof(wipe_buf));
+    usleep(120000);
+
     char kc_buf[1024] = {0};
     clean_apps_keychain(apps, kc_buf, sizeof(kc_buf));
 
-    char wipe_buf[1024] = {0};
-    wipe_containers_cmd(apps, wipe_buf, sizeof(wipe_buf));
     wipe_system_traces_root(apps);
     return execute_generate_and_apply_fake(cmd, resp_out, max_resp);
 }

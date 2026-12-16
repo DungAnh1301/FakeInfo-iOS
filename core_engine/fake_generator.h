@@ -1533,7 +1533,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
     int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
     int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
-    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 1); // Caller-aware virtual screen enabled by default
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Default NO per XoaInfo 2.16-2 to avoid OTP viewport mismatch
     int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
     int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
     int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
@@ -1621,10 +1621,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
         APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
         APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
-        if (access("/private/var/mobile/Media/DelInfo/user_screen_disabled.flag", F_OK) == 0) {
-            opt_screen = 0;
+        if (access("/private/var/mobile/Media/DelInfo/user_screen_enabled.flag", F_OK) == 0) {
+            opt_screen = 1;
         } else if (!strstr(cmd, "opt_screen=")) {
-            opt_screen = opt_model ? 1 : 0;
+            opt_screen = 0;
         }
         APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
         APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);
@@ -1741,33 +1741,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     const DeviceModel *selected_model = NULL;
     if (opt_model) {
-        if (!opt_screen && real_spec) {
-            int compat_idx[64];
-            int compat_cnt = 0;
-            for (int i = idx_from; i <= idx_to && compat_cnt < 64; i++) {
-                if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
-                    strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
-                    strcmp(g_models[i].scale, real_spec->scale) == 0) {
-                    compat_idx[compat_cnt++] = i;
-                }
-            }
-            if (compat_cnt == 0) {
-                for (int i = 0; i < g_models_count && compat_cnt < 64; i++) {
-                    if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
-                        strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
-                        strcmp(g_models[i].scale, real_spec->scale) == 0) {
-                        compat_idx[compat_cnt++] = i;
-                    }
-                }
-            }
-            if (compat_cnt > 0) {
-                selected_model = &g_models[compat_idx[hw_rand_u32((uint32_t)compat_cnt)]];
-            }
-        }
-        if (!selected_model) {
-            int span = (idx_to - idx_from) + 1;
-            selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
-        }
+        int span = (idx_to - idx_from) + 1;
+        selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
     } else {
         selected_model = real_spec ? real_spec : &g_models[0];
     }
