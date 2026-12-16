@@ -532,7 +532,7 @@ static bool cds_is_active_downscaled_window(__unsafe_unretained id win, CGFloat 
         g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0) {
         return false;
     }
-    CGAffineTransform tx = cds_raw_view_transform((__unsafe_unretained UIView *)win);
+    CGAffineTransform tx = cds_raw_view_transform((UIView *)win);
     if (cds_xform_is_identity(tx)) return false;
     CGFloat realW = 375.0, realH = 667.0;
     cds_get_real_screen_size(&realW, &realH);
@@ -702,8 +702,8 @@ static void imp_win_layout_sub(id self, SEL _cmd) {
 static inline void *cds_downscaled_owner_window_ptr(__unsafe_unretained id viewOrWin) {
     if (!viewOrWin || !g_win_cls) return NULL;
     __unsafe_unretained UIWindow *w = cds_obj_is_kind_of(viewOrWin, g_win_cls)
-        ? (__unsafe_unretained UIWindow *)viewOrWin
-        : ((__unsafe_unretained UIView *)viewOrWin).window;
+        ? (UIWindow *)viewOrWin
+        : ((UIView *)viewOrWin).window;
     if (w && cds_is_active_downscaled_window(w, NULL, NULL)) {
         return (__bridge void *)w;
     }
@@ -1110,7 +1110,7 @@ static CGPoint cds_map_touch_point_for_caller(__unsafe_unretained UITouch *touch
             return pt;
         }
         __unsafe_unretained UIWindow *vw = (g_win_cls && cds_obj_is_kind_of(view, g_win_cls))
-            ? (__unsafe_unretained UIWindow *)view
+            ? (UIWindow *)view
             : view.window;
         if (vw != nil && !cds_xform_is_identity(cds_raw_view_transform(vw))) {
             g_in_geom_hook = false;
@@ -1127,28 +1127,28 @@ static CGPoint imp_touch_loc(__unsafe_unretained id self, SEL _cmd, __unsafe_unr
     CGPoint pt = g_orig_touch_loc
         ? ((CGPoint (*)(__unsafe_unretained id, SEL, __unsafe_unretained UIView *))g_orig_touch_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller((__unsafe_unretained UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 static CGPoint imp_touch_prev_loc(__unsafe_unretained id self, SEL _cmd, __unsafe_unretained UIView *view) {
     CGPoint pt = g_orig_touch_prev_loc
         ? ((CGPoint (*)(__unsafe_unretained id, SEL, __unsafe_unretained UIView *))g_orig_touch_prev_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller((__unsafe_unretained UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 static CGPoint imp_touch_prec_loc(__unsafe_unretained id self, SEL _cmd, __unsafe_unretained UIView *view) {
     CGPoint pt = g_orig_touch_prec_loc
         ? ((CGPoint (*)(__unsafe_unretained id, SEL, __unsafe_unretained UIView *))g_orig_touch_prec_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller((__unsafe_unretained UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 static CGPoint imp_touch_prec_prev_loc(__unsafe_unretained id self, SEL _cmd, __unsafe_unretained UIView *view) {
     CGPoint pt = g_orig_touch_prec_prev_loc
         ? ((CGPoint (*)(__unsafe_unretained id, SEL, __unsafe_unretained UIView *))g_orig_touch_prec_prev_loc)(self, _cmd, view)
         : CGPointMake(0.0, 0.0);
-    return cds_map_touch_point_for_caller((__unsafe_unretained UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+    return cds_map_touch_point_for_caller((UITouch *)self, pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 #pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices)
