@@ -176,14 +176,25 @@ static IMP g_orig_win_layout_sub = NULL;
 static IMP g_orig_view_transform = NULL;
 static IMP g_orig_view_center = NULL;
 static IMP g_orig_view_cscale = NULL;
+static IMP g_orig_view_setframe = NULL;
 static IMP g_orig_view_conv_pt_to = NULL;
 static IMP g_orig_view_conv_pt_from = NULL;
 static IMP g_orig_view_conv_rc_to = NULL;
 static IMP g_orig_view_conv_rc_from = NULL;
+static IMP g_orig_view_conv_pt_to_cs = NULL;
+static IMP g_orig_view_conv_pt_from_cs = NULL;
+static IMP g_orig_view_conv_rc_to_cs = NULL;
+static IMP g_orig_view_conv_rc_from_cs = NULL;
 static IMP g_orig_win_conv_pt_to = NULL;
 static IMP g_orig_win_conv_pt_from = NULL;
 static IMP g_orig_win_conv_rc_to = NULL;
 static IMP g_orig_win_conv_rc_from = NULL;
+static IMP g_orig_win_conv_pt_to_win = NULL;
+static IMP g_orig_win_conv_pt_from_win = NULL;
+static IMP g_orig_win_conv_rc_to_win = NULL;
+static IMP g_orig_win_conv_rc_from_win = NULL;
+static IMP g_orig_note_userinfo = NULL;
+static IMP g_orig_note_name = NULL;
 static IMP g_orig_layer_delegate = NULL;
 static IMP g_orig_layer_frame = NULL;
 static IMP g_orig_layer_position = NULL;
@@ -202,6 +213,8 @@ static int g_cs_slot_cnt = 0;
 static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
 
 static Class g_win_cls = Nil;
+static Class g_view_cls = Nil;
+static Class g_vc_cls = Nil;
 static Class g_cls_win_layer = Nil;
 static Class g_cls_text_effects_win = Nil;
 static Class g_cls_remote_kb_win = Nil;
@@ -866,6 +879,300 @@ static CGRect imp_win_conv_rc_from(__unsafe_unretained id self, SEL _cmd, CGRect
         : rect;
 }
 
+static CGPoint imp_win_conv_pt_to_win(__unsafe_unretained id self, SEL _cmd, CGPoint pt, __unsafe_unretained UIWindow *win) {
+    if (win == nil && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        bool active = cds_is_active_downscaled_window(self, NULL, NULL);
+        g_in_geom_hook = false;
+        if (active) return pt;
+    }
+    return g_orig_win_conv_pt_to_win
+        ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained UIWindow *))g_orig_win_conv_pt_to_win)(self, _cmd, pt, win)
+        : pt;
+}
+
+static CGPoint imp_win_conv_pt_from_win(__unsafe_unretained id self, SEL _cmd, CGPoint pt, __unsafe_unretained UIWindow *win) {
+    if (win == nil && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        bool active = cds_is_active_downscaled_window(self, NULL, NULL);
+        g_in_geom_hook = false;
+        if (active) return pt;
+    }
+    return g_orig_win_conv_pt_from_win
+        ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained UIWindow *))g_orig_win_conv_pt_from_win)(self, _cmd, pt, win)
+        : pt;
+}
+
+static CGRect imp_win_conv_rc_to_win(__unsafe_unretained id self, SEL _cmd, CGRect rect, __unsafe_unretained UIWindow *win) {
+    if (win == nil && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        bool active = cds_is_active_downscaled_window(self, NULL, NULL);
+        g_in_geom_hook = false;
+        if (active) return rect;
+    }
+    return g_orig_win_conv_rc_to_win
+        ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained UIWindow *))g_orig_win_conv_rc_to_win)(self, _cmd, rect, win)
+        : rect;
+}
+
+static CGRect imp_win_conv_rc_from_win(__unsafe_unretained id self, SEL _cmd, CGRect rect, __unsafe_unretained UIWindow *win) {
+    if (win == nil && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        bool active = cds_is_active_downscaled_window(self, NULL, NULL);
+        g_in_geom_hook = false;
+        if (active) return rect;
+    }
+    return g_orig_win_conv_rc_from_win
+        ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained UIWindow *))g_orig_win_conv_rc_from_win)(self, _cmd, rect, win)
+        : rect;
+}
+
+static inline bool cds_is_nonview_coord_space(__unsafe_unretained id cs) {
+    if (!cs) return false;
+    if (g_view_cls && cds_obj_is_kind_of(cs, g_view_cls)) return false;
+    return true;
+}
+
+static CGPoint imp_view_conv_pt_to_cs(__unsafe_unretained id self, SEL _cmd, CGPoint pt, __unsafe_unretained id<UICoordinateSpace> cs) {
+    if (cds_is_nonview_coord_space(cs) && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        void *w_ptr = cds_downscaled_owner_window_ptr(self);
+        if (w_ptr) {
+            __unsafe_unretained UIWindow *w = (__bridge UIWindow *)w_ptr;
+            if (self == w) {
+                g_in_geom_hook = false;
+                return pt;
+            }
+            CGPoint res = g_orig_view_conv_pt_to_cs
+                ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained id))g_orig_view_conv_pt_to_cs)(self, _cmd, pt, w)
+                : pt;
+            g_in_geom_hook = false;
+            return res;
+        }
+        g_in_geom_hook = false;
+    }
+    return g_orig_view_conv_pt_to_cs
+        ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained id))g_orig_view_conv_pt_to_cs)(self, _cmd, pt, cs)
+        : pt;
+}
+
+static CGPoint imp_view_conv_pt_from_cs(__unsafe_unretained id self, SEL _cmd, CGPoint pt, __unsafe_unretained id<UICoordinateSpace> cs) {
+    if (cds_is_nonview_coord_space(cs) && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        void *w_ptr = cds_downscaled_owner_window_ptr(self);
+        if (w_ptr) {
+            __unsafe_unretained UIWindow *w = (__bridge UIWindow *)w_ptr;
+            if (self == w) {
+                g_in_geom_hook = false;
+                return pt;
+            }
+            CGPoint res = g_orig_view_conv_pt_from_cs
+                ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained id))g_orig_view_conv_pt_from_cs)(self, _cmd, pt, w)
+                : pt;
+            g_in_geom_hook = false;
+            return res;
+        }
+        g_in_geom_hook = false;
+    }
+    return g_orig_view_conv_pt_from_cs
+        ? ((CGPoint (*)(__unsafe_unretained id, SEL, CGPoint, __unsafe_unretained id))g_orig_view_conv_pt_from_cs)(self, _cmd, pt, cs)
+        : pt;
+}
+
+static CGRect imp_view_conv_rc_to_cs(__unsafe_unretained id self, SEL _cmd, CGRect rect, __unsafe_unretained id<UICoordinateSpace> cs) {
+    if (cds_is_nonview_coord_space(cs) && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        void *w_ptr = cds_downscaled_owner_window_ptr(self);
+        if (w_ptr) {
+            __unsafe_unretained UIWindow *w = (__bridge UIWindow *)w_ptr;
+            if (self == w) {
+                g_in_geom_hook = false;
+                return rect;
+            }
+            CGRect res = g_orig_view_conv_rc_to_cs
+                ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained id))g_orig_view_conv_rc_to_cs)(self, _cmd, rect, w)
+                : rect;
+            g_in_geom_hook = false;
+            return res;
+        }
+        g_in_geom_hook = false;
+    }
+    return g_orig_view_conv_rc_to_cs
+        ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained id))g_orig_view_conv_rc_to_cs)(self, _cmd, rect, cs)
+        : rect;
+}
+
+static CGRect imp_view_conv_rc_from_cs(__unsafe_unretained id self, SEL _cmd, CGRect rect, __unsafe_unretained id<UICoordinateSpace> cs) {
+    if (cds_is_nonview_coord_space(cs) && !g_in_win_xform && !g_in_geom_hook &&
+        g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        g_in_geom_hook = true;
+        void *w_ptr = cds_downscaled_owner_window_ptr(self);
+        if (w_ptr) {
+            __unsafe_unretained UIWindow *w = (__bridge UIWindow *)w_ptr;
+            if (self == w) {
+                g_in_geom_hook = false;
+                return rect;
+            }
+            CGRect res = g_orig_view_conv_rc_from_cs
+                ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained id))g_orig_view_conv_rc_from_cs)(self, _cmd, rect, w)
+                : rect;
+            g_in_geom_hook = false;
+            return res;
+        }
+        g_in_geom_hook = false;
+    }
+    return g_orig_view_conv_rc_from_cs
+        ? ((CGRect (*)(__unsafe_unretained id, SEL, CGRect, __unsafe_unretained id))g_orig_view_conv_rc_from_cs)(self, _cmd, rect, cs)
+        : rect;
+}
+
+static void imp_view_setframe(__unsafe_unretained id self, SEL _cmd, CGRect frame) {
+    if (!g_in_win_xform && !g_in_geom_hook && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0.0 && g_cds_cfg.fakeScreenHeight > 0.0 &&
+        (!g_win_cls || !cds_obj_is_kind_of(self, g_win_cls))) {
+        CGFloat rw = g_cached_real_w > 0.0 ? g_cached_real_w : 375.0;
+        CGFloat rh = g_cached_real_h > 0.0 ? g_cached_real_h : 667.0;
+        CGFloat fw = (CGFloat)g_cds_cfg.fakeScreenWidth;
+        CGFloat fh = (CGFloat)g_cds_cfg.fakeScreenHeight;
+        if ((fabs(fw - rw) >= 1.0 || fabs(fh - rh) >= 1.0) &&
+            fabs(frame.origin.x) < 0.5 && fabs(frame.origin.y) < 0.5 &&
+            fabs(frame.size.width - rw) < 1.0 && fabs(frame.size.height - rh) < 1.0 &&
+            [NSThread isMainThread] && g_vc_cls) {
+            g_in_geom_hook = true;
+            __unsafe_unretained UIResponder *nr = [((UIResponder *)self) nextResponder];
+            if (nr && cds_obj_is_kind_of(nr, g_vc_cls)) {
+                __unsafe_unretained UIViewController *vc = (UIViewController *)nr;
+                if ([vc isViewLoaded] && vc.view == self) {
+                    __unsafe_unretained UIWindow *ow = ((UIView *)self).window;
+                    if (ow == nil || cds_is_active_downscaled_window(ow, NULL, NULL)) {
+                        frame = CGRectMake(0.0, 0.0, fw, fh);
+                    }
+                }
+            }
+            g_in_geom_hook = false;
+        }
+    }
+    if (g_orig_view_setframe) {
+        ((void (*)(__unsafe_unretained id, SEL, CGRect))g_orig_view_setframe)(self, _cmd, frame);
+    }
+}
+
+/* Keyboard notification frame scaling (ObjC + Swift Notification._unconditionallyBridgeFromObjectiveC) */
+static bool cds_is_keyboard_frame_notification(__unsafe_unretained NSString *name) {
+    if (!name || ![name hasPrefix:@"UIKeyboard"]) return false;
+    return ([name isEqualToString:UIKeyboardWillShowNotification] ||
+            [name isEqualToString:UIKeyboardDidShowNotification] ||
+            [name isEqualToString:UIKeyboardWillChangeFrameNotification] ||
+            [name isEqualToString:UIKeyboardDidChangeFrameNotification] ||
+            [name isEqualToString:UIKeyboardWillHideNotification] ||
+            [name isEqualToString:UIKeyboardDidHideNotification]);
+}
+
+static bool cds_is_kb_note_app_caller(const void *ret_addr) {
+    if (!ret_addr) return false;
+    if (cds_is_app_caller(ret_addr)) return true;
+    Dl_info dli;
+    memset(&dli, 0, sizeof(dli));
+    if (dladdr(ret_addr, &dli) != 0) {
+        if (dli.dli_fname != NULL) {
+            if (strstr(dli.dli_fname, "UIKit") != NULL ||
+                strstr(dli.dli_fname, "WebKit") != NULL ||
+                strstr(dli.dli_fname, "TextInput") != NULL) {
+                return false;
+            }
+            if (strstr(dli.dli_fname, "libswift") != NULL) {
+                return true;
+            }
+        }
+        if (dli.dli_sname != NULL &&
+            strstr(dli.dli_sname, "BridgeFromObjectiveC") != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline CGRect cds_scale_kb_rect_to_fake(CGRect r, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
+    if (fabs(r.size.width - fakeW) < 0.5 && fabs(fakeW - realW) >= 2.0) {
+        return r;
+    }
+    CGFloat sx = fakeW / realW;
+    CGFloat sy = fakeH / realH;
+    CGRect sr;
+    sr.origin.x    = (fabs(r.origin.x) < 0.5) ? 0.0 : (r.origin.x * sx);
+    sr.origin.y    = fakeH - (realH - r.origin.y) * sy;
+    sr.size.width  = (fabs(r.size.width - realW) < 1.0) ? fakeW : (r.size.width * sx);
+    sr.size.height = r.size.height * sy;
+    return sr;
+}
+
+static NSDictionary *imp_note_userinfo(__unsafe_unretained id self, SEL _cmd) {
+    NSDictionary *orig = g_orig_note_userinfo
+        ? ((NSDictionary *(*)(__unsafe_unretained id, SEL))g_orig_note_userinfo)(self, _cmd)
+        : nil;
+    if (!orig || g_in_win_xform || g_in_geom_hook ||
+        !g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
+        g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0) {
+        return orig;
+    }
+    NSString *name = g_orig_note_name
+        ? ((NSString *(*)(__unsafe_unretained id, SEL))g_orig_note_name)(self, @selector(name))
+        : [((NSNotification *)self) name];
+    if (!cds_is_keyboard_frame_notification(name)) {
+        return orig;
+    }
+    if (!cds_is_kb_note_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return orig;
+    }
+    CGFloat realW = 375.0, realH = 667.0;
+    cds_get_real_screen_size(&realW, &realH);
+    CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
+    CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
+    if (realW <= 0.0 || realH <= 0.0 || (fabs(fakeW - realW) < 0.5 && fabs(fakeH - realH) < 0.5)) {
+        return orig;
+    }
+
+    NSMutableDictionary *mut = nil;
+    NSValue *vEnd = orig[UIKeyboardFrameEndUserInfoKey];
+    if (vEnd && [vEnd isKindOfClass:[NSValue class]]) {
+        CGRect r = [vEnd CGRectValue];
+        CGRect sr = cds_scale_kb_rect_to_fake(r, realW, realH, fakeW, fakeH);
+        if (!mut) mut = [orig mutableCopy];
+        mut[UIKeyboardFrameEndUserInfoKey] = [NSValue valueWithCGRect:sr];
+    }
+    NSValue *vBeg = orig[UIKeyboardFrameBeginUserInfoKey];
+    if (vBeg && [vBeg isKindOfClass:[NSValue class]]) {
+        CGRect r = [vBeg CGRectValue];
+        CGRect sr = cds_scale_kb_rect_to_fake(r, realW, realH, fakeW, fakeH);
+        if (!mut) mut = [orig mutableCopy];
+        mut[UIKeyboardFrameBeginUserInfoKey] = [NSValue valueWithCGRect:sr];
+    }
+    NSValue *vBnd = orig[@"UIKeyboardBoundsUserInfoKey"];
+    if (vBnd && [vBnd isKindOfClass:[NSValue class]]) {
+        CGRect br = [vBnd CGRectValue];
+        if (fabs(br.size.width - realW) < 1.0) {
+            if (!mut) mut = [orig mutableCopy];
+            mut[@"UIKeyboardBoundsUserInfoKey"] = [NSValue valueWithCGRect:CGRectMake(0.0, 0.0, fakeW, br.size.height * (fakeH / realH))];
+        }
+    }
+    return mut ? [mut copy] : orig;
+}
+
 /* Layer 2 & 4: UIView.transform / center / contentScaleFactor & CALayer.frame / position / affineTransform / transform / contentsScale */
 static CGAffineTransform imp_view_transform(__unsafe_unretained id self, SEL _cmd) {
     if (!g_in_win_xform && !g_in_geom_hook && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
@@ -1115,6 +1422,13 @@ static CGPoint cds_map_touch_point_for_caller(__unsafe_unretained UITouch *touch
         if (vw != nil && !cds_xform_is_identity(cds_raw_view_transform(vw))) {
             g_in_geom_hook = false;
             return pt;
+        }
+        if (g_win_cls && !cds_obj_is_kind_of(view, g_win_cls)) {
+            CGRect vb = view.bounds;
+            if (vb.size.width > 0.0 && vb.size.width < realW - 4.0 && vb.size.height < 120.0) {
+                g_in_geom_hook = false;
+                return pt;
+            }
         }
     }
     g_in_geom_hook = false;
@@ -2202,24 +2516,12 @@ void cds_install_objc_hooks(void) {
         g_cls_sb_win           = NSClassFromString(@"UIStatusBarWindow");
         g_cls_priv_sb_win      = NSClassFromString(@"_UIStatusBarWindow");
         Class winCls = [UIWindow class];
-        g_win_cls = winCls;
+        Class viewCls = [UIView class];
+        g_win_cls  = winCls;
+        g_view_cls = viewCls;
+        g_vc_cls   = [UIViewController class];
         if (winCls) {
             g_cls_win_layer = [winCls layerClass];
-        }
-        Class viewCls = [UIView class];
-        if (viewCls) {
-            g_orig_view_transform    = cds_hook_inst(viewCls, @selector(transform), (IMP)imp_view_transform);
-            g_orig_view_center       = cds_hook_inst(viewCls, @selector(center), (IMP)imp_view_center);
-            g_orig_view_cscale       = cds_hook_inst(viewCls, @selector(contentScaleFactor), (IMP)imp_view_cscale);
-            g_orig_view_conv_pt_to   = cds_hook_inst(viewCls, @selector(convertPoint:toView:), (IMP)imp_view_conv_pt_to);
-            g_orig_view_conv_pt_from = cds_hook_inst(viewCls, @selector(convertPoint:fromView:), (IMP)imp_view_conv_pt_from);
-            g_orig_view_conv_rc_to   = cds_hook_inst(viewCls, @selector(convertRect:toView:), (IMP)imp_view_conv_rc_to);
-            g_orig_view_conv_rc_from = cds_hook_inst(viewCls, @selector(convertRect:fromView:), (IMP)imp_view_conv_rc_from);
-            if (@available(iOS 11.0, *)) {
-                g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
-            }
-        }
-        if (winCls) {
             g_orig_win_frame        = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
             g_orig_win_bounds       = cds_hook_inst(winCls, @selector(bounds), (IMP)imp_win_bounds);
             g_orig_win_setframe     = cds_hook_inst(winCls, @selector(setFrame:), (IMP)imp_win_setframe);
@@ -2229,6 +2531,29 @@ void cds_install_objc_hooks(void) {
             if (@available(iOS 13.0, *)) {
                 g_orig_win_set_wscene = cds_hook_inst(winCls, @selector(setWindowScene:), (IMP)imp_win_set_wscene);
             }
+            g_orig_win_conv_pt_to_win   = cds_hook_inst(winCls, @selector(convertPoint:toWindow:), (IMP)imp_win_conv_pt_to_win);
+            g_orig_win_conv_pt_from_win = cds_hook_inst(winCls, @selector(convertPoint:fromWindow:), (IMP)imp_win_conv_pt_from_win);
+            g_orig_win_conv_rc_to_win   = cds_hook_inst(winCls, @selector(convertRect:toWindow:), (IMP)imp_win_conv_rc_to_win);
+            g_orig_win_conv_rc_from_win = cds_hook_inst(winCls, @selector(convertRect:fromWindow:), (IMP)imp_win_conv_rc_from_win);
+        }
+        if (viewCls) {
+            g_orig_view_setframe        = cds_hook_inst(viewCls, @selector(setFrame:), (IMP)imp_view_setframe);
+            g_orig_view_transform       = cds_hook_inst(viewCls, @selector(transform), (IMP)imp_view_transform);
+            g_orig_view_center          = cds_hook_inst(viewCls, @selector(center), (IMP)imp_view_center);
+            g_orig_view_cscale          = cds_hook_inst(viewCls, @selector(contentScaleFactor), (IMP)imp_view_cscale);
+            g_orig_view_conv_pt_to      = cds_hook_inst(viewCls, @selector(convertPoint:toView:), (IMP)imp_view_conv_pt_to);
+            g_orig_view_conv_pt_from    = cds_hook_inst(viewCls, @selector(convertPoint:fromView:), (IMP)imp_view_conv_pt_from);
+            g_orig_view_conv_rc_to      = cds_hook_inst(viewCls, @selector(convertRect:toView:), (IMP)imp_view_conv_rc_to);
+            g_orig_view_conv_rc_from    = cds_hook_inst(viewCls, @selector(convertRect:fromView:), (IMP)imp_view_conv_rc_from);
+            g_orig_view_conv_pt_to_cs   = cds_hook_inst(viewCls, @selector(convertPoint:toCoordinateSpace:), (IMP)imp_view_conv_pt_to_cs);
+            g_orig_view_conv_pt_from_cs = cds_hook_inst(viewCls, @selector(convertPoint:fromCoordinateSpace:), (IMP)imp_view_conv_pt_from_cs);
+            g_orig_view_conv_rc_to_cs   = cds_hook_inst(viewCls, @selector(convertRect:toCoordinateSpace:), (IMP)imp_view_conv_rc_to_cs);
+            g_orig_view_conv_rc_from_cs = cds_hook_inst(viewCls, @selector(convertRect:fromCoordinateSpace:), (IMP)imp_view_conv_rc_from_cs);
+            if (@available(iOS 11.0, *)) {
+                g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
+            }
+        }
+        if (winCls) {
             Method m;
             m = class_getInstanceMethod(winCls, @selector(convertPoint:toView:));
             if (m && method_getImplementation(m) != (IMP)imp_view_conv_pt_to) {
@@ -2245,6 +2570,18 @@ void cds_install_objc_hooks(void) {
             m = class_getInstanceMethod(winCls, @selector(convertRect:fromView:));
             if (m && method_getImplementation(m) != (IMP)imp_view_conv_rc_from) {
                 g_orig_win_conv_rc_from = cds_hook_inst(winCls, @selector(convertRect:fromView:), (IMP)imp_win_conv_rc_from);
+            }
+        }
+
+        {
+            NSNotification *probeNote = [NSNotification notificationWithName:@"_k" object:nil userInfo:@{}];
+            Class noteCls = probeNote ? object_getClass(probeNote) : NSClassFromString(@"NSConcreteNotification");
+            if (noteCls) {
+                Method mName = class_getInstanceMethod(noteCls, @selector(name));
+                if (mName) {
+                    g_orig_note_name = method_getImplementation(mName);
+                }
+                g_orig_note_userinfo = cds_hook_inst(noteCls, @selector(userInfo), (IMP)imp_note_userinfo);
             }
         }
 
