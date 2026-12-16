@@ -112,6 +112,7 @@ extern char g_cds_self_path[512];
 void cds_load_config_once(void);
 void cds_capture_self_image_info(void);
 bool cds_is_addr_in_self(const void *addr);
+bool cds_is_app_caller(const void *ret_addr);
 bool cds_is_self_image_name_str(const char *name);
 
 bool cds_is_path_denied(const char *path);

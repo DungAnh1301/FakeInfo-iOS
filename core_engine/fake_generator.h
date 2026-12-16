@@ -1533,7 +1533,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_troll       = get_kv_flag(cmd, "opt_troll", 1);
     int opt_model       = opt_troll && get_kv_flag(cmd, "opt_model", 1);
     int opt_ver         = opt_troll && get_kv_flag(cmd, "opt_ver", 1);
-    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 0); // Keep real screen size by default (avoid SE2/SE3 viewport mismatch)
+    int opt_screen      = opt_troll && get_kv_flag(cmd, "opt_screen", 1); // Caller-aware virtual screen enabled by default
     int opt_fullscreen  = opt_troll && get_kv_flag(cmd, "opt_fullscreen", 0);
     int opt_name        = opt_troll && get_kv_flag(cmd, "opt_name", 1);
     int opt_check_ip    = opt_troll && get_kv_flag(cmd, "opt_check_ip", 1);
@@ -1621,8 +1621,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
         APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
         APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
-        if (access("/private/var/mobile/Media/DelInfo/user_screen_override.flag", F_OK) == 0) {
-            APPLY_DICT_OPT("opt_screen",   "optionFakeScreenSize", opt_screen);
+        if (access("/private/var/mobile/Media/DelInfo/user_screen_disabled.flag", F_OK) == 0) {
+            opt_screen = 0;
+        } else if (!strstr(cmd, "opt_screen=")) {
+            opt_screen = opt_model ? 1 : 0;
         }
         APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
         APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);

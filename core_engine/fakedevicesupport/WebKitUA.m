@@ -21,6 +21,68 @@ static BOOL cds_wk_active(void) {
     return (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.fakeVerUnderscored[0] != '\0');
 }
 
+static BOOL cds_wk_screen_active(void) {
+    return (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+            g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0);
+}
+
+static const char g_wk_ucc_scr_tag = 0;
+
+static NSString *cds_wk_screen_js(void) {
+    if (!cds_wk_screen_active()) return nil;
+    static NSString *s_js = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        int w = (int)(g_cds_cfg.fakeScreenWidth + 0.5);
+        int h = (int)(g_cds_cfg.fakeScreenHeight + 0.5);
+        int sc = (int)(g_cds_cfg.fakeScreenScale + 0.5);
+        if (w > 0 && h > 0 && sc > 0) {
+            s_js = [NSString stringWithFormat:
+                @"(function(){try{"
+                @"var w=%d,h=%d,s=%d,d=Object.defineProperty;"
+                @"if(window.screen){var sp=(window.Screen&&Screen.prototype)||window.screen;"
+                @"d(sp,'width',{get:function(){return w;},configurable:true});"
+                @"d(sp,'height',{get:function(){return h;},configurable:true});"
+                @"d(sp,'availWidth',{get:function(){return w;},configurable:true});"
+                @"d(sp,'availHeight',{get:function(){return h;},configurable:true});}"
+                @"d(window,'devicePixelRatio',{get:function(){return s;},configurable:true});"
+                @"d(window,'outerWidth',{get:function(){return w;},configurable:true});"
+                @"d(window,'outerHeight',{get:function(){return h;},configurable:true});"
+                @"if(window.matchMedia){var om=window.matchMedia.bind(window);"
+                @"window.matchMedia=function(q){var r=om(q);"
+                @"if(typeof q==='string'&&/device-(width|height)|device-pixel-ratio|resolution/i.test(q)){"
+                @"var m=r.matches,mt;"
+                @"if((mt=/device-width\\s*:\\s*(\\d+)px/i.exec(q)))m=(parseInt(mt[1],10)===w);"
+                @"else if((mt=/device-height\\s*:\\s*(\\d+)px/i.exec(q)))m=(parseInt(mt[1],10)===h);"
+                @"else if((mt=/device-pixel-ratio\\s*:\\s*(\\d+(?:\\.\\d+)?)/i.exec(q)))m=(parseFloat(mt[1])===s);"
+                @"else if((mt=/resolution\\s*:\\s*(\\d+(?:\\.\\d+)?)dppx/i.exec(q)))m=(parseFloat(mt[1])===s);"
+                @"if(m!==r.matches){var p=Object.create(r);d(p,'matches',{get:function(){return m;}});d(p,'media',{get:function(){return r.media;}});return p;}}"
+                @"return r;};}"
+                @"}catch(e){}})();",
+                w, h, sc];
+        }
+    });
+    return s_js;
+}
+
+static void cds_attach_screen_script(WKWebViewConfiguration *cfg) {
+    if (!cfg || !cds_wk_screen_active()) return;
+    WKUserContentController *ucc = cfg.userContentController;
+    if (!ucc) {
+        ucc = [[WKUserContentController alloc] init];
+        cfg.userContentController = ucc;
+    }
+    if (objc_getAssociatedObject(ucc, &g_wk_ucc_scr_tag) != nil) return;
+    NSString *js = cds_wk_screen_js();
+    if (js.length > 0) {
+        WKUserScript *us = [[WKUserScript alloc] initWithSource:js
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                               forMainFrameOnly:NO];
+        [ucc addUserScript:us];
+        objc_setAssociatedObject(ucc, &g_wk_ucc_scr_tag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static NSString *cds_standard_wk_ua(void) {
     if (g_cds_cfg.fakeWebViewUA[0] == '\0') return nil;
     return [NSString stringWithUTF8String:g_cds_cfg.fakeWebViewUA];
@@ -81,6 +143,12 @@ static IMP g_orig_wk_eval2      = NULL;
 static IMP g_orig_wk_async      = NULL;
 
 static id imp_wk_init_frame(__attribute__((ns_consumed)) id self, SEL _cmd, CGRect frame, WKWebViewConfiguration *configuration) __attribute__((ns_returns_retained)) {
+    if (cds_wk_screen_active()) {
+        if (!configuration) {
+            configuration = [[WKWebViewConfiguration alloc] init];
+        }
+        cds_attach_screen_script(configuration);
+    }
     WKWebView *wv = ((wk_init_frame_fn)g_orig_wk_init_frame)(self, _cmd, frame, configuration);
     if (wv && cds_wk_active() && g_orig_wk_get_ua && g_orig_wk_set_ua) {
         NSString *stdUA = cds_standard_wk_ua();
@@ -99,6 +167,9 @@ static id imp_wk_init_frame(__attribute__((ns_consumed)) id self, SEL _cmd, CGRe
 
 static id imp_wk_init_coder(__attribute__((ns_consumed)) id self, SEL _cmd, NSCoder *coder) __attribute__((ns_returns_retained)) {
     WKWebView *wv = ((wk_init_coder_fn)g_orig_wk_init_coder)(self, _cmd, coder);
+    if (wv && cds_wk_screen_active()) {
+        cds_attach_screen_script(wv.configuration);
+    }
     if (wv && cds_wk_active() && g_orig_wk_get_ua && g_orig_wk_set_ua) {
         NSString *stdUA = cds_standard_wk_ua();
         NSString *cur = ((wk_get_str_fn)g_orig_wk_get_ua)(wv, @selector(customUserAgent));
@@ -226,7 +297,7 @@ static NSString *imp_ud_str_key(id self, SEL _cmd, NSString *defaultName) {
 }
 
 void cds_install_webkit_ua_hooks(void) {
-    if (!cds_wk_active()) return;
+    if (!cds_wk_active() && !cds_wk_screen_active()) return;
 
     g_ns_awe_ua_key = CDS_NS(K_WK_AWEUA);
     g_ns_def_ua_key = CDS_NS(K_WK_DEFUA);

@@ -71,7 +71,7 @@
         @{@"key": @"optionFakeLocation", @"title": @"Fake GPS Location"},
         @{@"key": @"optionFakeLanguage", @"title": @"Đổi Ngôn ngữ máy (theo VPN)"},
         @{@"key": @"optionFakeLocale", @"title": @"Đổi Region máy (theo VPN)"},
-        @{@"key": @"optionFakeScreenSize", @"title": @"Fake Screen Size (Khuyên tắt khác tỷ lệ màn)"},
+        @{@"key": @"optionFakeScreenSize", @"title": @"Fake Screen Size (Ảo hóa App/JS, giữ UI máy thật)"},
         @{@"key": @"optionFakeFullScreen", @"title": @"Fake Full Screen"},
         @{@"key": @"optionFakeMotion", @"title": @"Fake Motion Sensors"},
         @{@"key": @"optionFakeECID", @"title": @"Fake ECID"},
@@ -93,10 +93,10 @@
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_override.flag"]) {
+    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"NO";
-    } else if (!self.workingCfg[@"optionFakeScreenSize"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
+    } else {
+        self.workingCfg[@"optionFakeScreenSize"] = @"YES";
     }
     [self.tableView reloadData];
 }
@@ -153,7 +153,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2) {
-        return @"Lưu ý: Không nên bật Fake Screen Size trên máy không cùng tỷ lệ màn hình (WebKit XPC vẫn báo kích thước màn hình thật, dễ gây mismatch khi đăng ký TikTok).";
+        return @"Fake Screen Size sử dụng chế độ Caller-Aware + WKUserScript: giữ nguyên khung hiển thị thật cho UIKit trên máy, đồng thời báo độ phân giải model fake đồng bộ cho App, MobileGestalt và WebKit JS.";
     }
     return nil;
 }
@@ -227,30 +227,17 @@
 
 - (void)onToggle:(UISwitch *)sw {
     NSString *key = self.toggleItems[sw.tag][@"key"];
-    NSString *flagPath = @"/private/var/mobile/Media/DelInfo/user_screen_override.flag";
+    NSString *offFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag";
     if ([key isEqualToString:@"optionFakeScreenSize"]) {
         if (!sw.isOn) {
-            [[NSFileManager defaultManager] removeItemAtPath:flagPath error:nil];
-            self.workingCfg[key] = @"NO";
-            [self saveConfigSilently:YES];
-            return;
-        }
-        UIAlertController *warn = [UIAlertController alertControllerWithTitle:@"Cảnh báo Fake Screen Size"
-            message:@"Không nên bật trên máy không cùng tỷ lệ màn hình (ví dụ SE 2 fake lên màn tai thỏ) vì tiến trình WebKit XPC vẫn giữ kích thước màn hình thật."
-            preferredStyle:UIAlertControllerStyleAlert];
-        [warn addAction:[UIAlertAction actionWithTitle:@"Tắt lại (Khuyên dùng)" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-            [sw setOn:NO animated:YES];
-            [[NSFileManager defaultManager] removeItemAtPath:flagPath error:nil];
-            self.workingCfg[key] = @"NO";
-            [self saveConfigSilently:YES];
-        }]];
-        [warn addAction:[UIAlertAction actionWithTitle:@"Vẫn bật" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
-            [@"1" writeToFile:flagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [@"1" writeToFile:offFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            self.workingCfg[key] = @"NO";
+        } else {
+            [[NSFileManager defaultManager] removeItemAtPath:offFlagPath error:nil];
             self.workingCfg[key] = @"YES";
-            [self saveConfigSilently:YES];
-        }]];
-        [self presentViewController:warn animated:YES completion:nil];
+        }
+        [self saveConfigSilently:YES];
         return;
     }
     self.workingCfg[key] = sw.isOn ? @"YES" : @"NO";

@@ -790,7 +790,7 @@ static CFDictionaryRef cds_wrap_cfbundle_dict(CFBundleRef bundle) {
 }
 
 /* 2.8 Device property resolver wrappers */
-static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched) {
+static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched, bool app_caller) {
     *matched = false;
     if (!key || !g_cds_cfg.enabled) return NULL;
 
@@ -816,7 +816,7 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched) {
         }
     }
 
-    if (!strVal && g_cds_cfg.optFakeScreenSize &&
+    if (!strVal && app_caller && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
         if (strcmp(kbuf, g_mg_scrw) == 0) {
             int32_t pxW = (int32_t)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
@@ -867,7 +867,8 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched) {
 
 static CFTypeRef cds_wrap_mg_get(CFStringRef key) {
     bool matched = false;
-    CFTypeRef val = cds_resolve_property_key(key, &matched);
+    bool app_caller = cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)));
+    CFTypeRef val = cds_resolve_property_key(key, &matched, app_caller);
     if (matched) {
         return val;
     }
@@ -876,7 +877,8 @@ static CFTypeRef cds_wrap_mg_get(CFStringRef key) {
 
 static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
     bool matched = false;
-    CFTypeRef val = cds_resolve_property_key(key, &matched);
+    bool app_caller = cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)));
+    CFTypeRef val = cds_resolve_property_key(key, &matched, app_caller);
     if (matched) {
         if (err) *err = 0;
         return val;

@@ -17,6 +17,9 @@ uintptr_t g_cds_self_vm_start = 0;
 uintptr_t g_cds_self_vm_end = 0;
 char g_cds_self_path[512] = {0};
 
+static uintptr_t g_cds_sc_vm_start = 0;
+static uintptr_t g_cds_sc_vm_end = 0;
+
 static char g_self_tok[32] = {0};
 static char g_sysver_full[64] = {0};
 static char g_sysver_name[32] = {0};
@@ -110,6 +113,18 @@ void cds_capture_self_image_info(void) {
                 }
             }
         }
+        char sc_sym[48] = {0};
+        CDS_DEC_BUF(sc_sym, K_SYM_DYLD_SC_RANGE);
+        typedef const void *(*dyld_sc_range_fn)(size_t *);
+        dyld_sc_range_fn fn_sc = (dyld_sc_range_fn)dlsym(RTLD_DEFAULT, sc_sym);
+        if (fn_sc) {
+            size_t sc_len = 0;
+            const void *sc_base = fn_sc(&sc_len);
+            if (sc_base && sc_len > 0) {
+                g_cds_sc_vm_start = (uintptr_t)sc_base;
+                g_cds_sc_vm_end = (uintptr_t)sc_base + (uintptr_t)sc_len;
+            }
+        }
     });
 }
 
@@ -121,6 +136,31 @@ bool cds_is_addr_in_self(const void *addr) {
     uintptr_t s_lo = g_cds_self_vm_start & 0x0000007fffffffffULL;
     uintptr_t s_hi = g_cds_self_vm_end & 0x0000007fffffffffULL;
     return (stripped >= s_lo && stripped < s_hi);
+}
+
+bool cds_is_app_caller(const void *ret_addr) {
+    if (!ret_addr) return false;
+    if (cds_is_addr_in_self(ret_addr)) return false;
+    if (g_cds_sc_vm_start != 0 && g_cds_sc_vm_end > g_cds_sc_vm_start) {
+        uintptr_t raw = (uintptr_t)ret_addr;
+        if (raw >= g_cds_sc_vm_start && raw < g_cds_sc_vm_end) return false;
+        uintptr_t stripped = raw & 0x0000007fffffffffULL;
+        uintptr_t s_lo = g_cds_sc_vm_start & 0x0000007fffffffffULL;
+        uintptr_t s_hi = g_cds_sc_vm_end & 0x0000007fffffffffULL;
+        if (stripped >= s_lo && stripped < s_hi) return false;
+        return true;
+    }
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdr(ret_addr, &info) != 0 && info.dli_fname != NULL) {
+        if (strncmp(info.dli_fname, "/System/", 8) == 0 ||
+            strncmp(info.dli_fname, "/usr/", 5) == 0 ||
+            strncmp(info.dli_fname, "/Library/Apple/", 15) == 0) {
+            return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 bool cds_is_self_image_name_str(const char *name) {
