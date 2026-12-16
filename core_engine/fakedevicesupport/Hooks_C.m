@@ -77,6 +77,11 @@ static char g_mg_serial[24], g_mg_ioserial[32], g_mg_udid[24];
 static char g_mg_imei[48], g_mg_imei2[48], g_mg_meid[32];
 static char g_mg_wifi[24], g_mg_bt[24], g_mg_iouuid[24], g_mg_platuuid[24], g_mg_ecid[24];
 static char g_mg_scrw[24], g_mg_scrh[24], g_mg_scrs[24];
+static char g_mg_scrpitch[24], g_mg_scrdims[24], g_mg_cornerrad[24];
+
+static const uint8_t k_mg_scrpitch_enc[] = { 0x37, 0x3b, 0x33, 0x34, 0x77, 0x29, 0x39, 0x28, 0x3f, 0x3f, 0x34, 0x77, 0x2a, 0x33, 0x2e, 0x39, 0x32 };
+static const uint8_t k_mg_scrdims_enc[]  = { 0x09, 0x39, 0x28, 0x3f, 0x3f, 0x34, 0x1e, 0x33, 0x37, 0x3f, 0x34, 0x29, 0x33, 0x35, 0x34, 0x29 };
+static const uint8_t k_mg_cornerrad_enc[]= { 0x1e, 0x3f, 0x2c, 0x33, 0x39, 0x3f, 0x19, 0x35, 0x28, 0x34, 0x3f, 0x28, 0x08, 0x3b, 0x3e, 0x33, 0x2f, 0x29 };
 
 static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_sym_mg1,       K_SYM_MG1);
@@ -104,6 +109,26 @@ static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_mg_scrw,      K_MG_SCRW);
     CDS_DEC_BUF(g_mg_scrh,      K_MG_SCRH);
     CDS_DEC_BUF(g_mg_scrs,      K_MG_SCRS);
+    CDS_DEC_BUF(g_mg_scrpitch,  k_mg_scrpitch_enc);
+    CDS_DEC_BUF(g_mg_scrdims,   k_mg_scrdims_enc);
+    CDS_DEC_BUF(g_mg_cornerrad, k_mg_cornerrad_enc);
+}
+
+static float cds_corner_radius_for_profile(void) {
+    const char *m = g_cds_cfg.fakeModel;
+    if (strcmp(m, "iPhone12,8") == 0 || strcmp(m, "iPhone14,6") == 0 ||
+        g_cds_cfg.fakeScreenHeight <= 736.0) {
+        return 0.0f;
+    }
+    int h = (int)(g_cds_cfg.fakeScreenHeight + 0.5);
+    if (strncmp(m, "iPhone15,", 9) == 0 ||
+        strncmp(m, "iPhone16,", 9) == 0 ||
+        strncmp(m, "iPhone17,", 9) == 0 ||
+        strncmp(m, "iPhone18,", 9) == 0 ||
+        h == 852 || h == 874 || h == 932 || h == 956) {
+        return 55.0f;
+    }
+    return 47.33f;
 }
 
 /* 2.1 uname wrapper */
@@ -850,6 +875,45 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched, bool a
             float sc = (float)g_cds_cfg.fakeScreenScale;
             *matched = true;
             return CFNumberCreate(kCFAllocatorDefault, kCFNumberFloat32Type, &sc);
+        } else if (g_mg_scrpitch[0] && strcmp(kbuf, g_mg_scrpitch) == 0) {
+            int32_t pitch = (g_cds_cfg.fakeScreenScale >= 2.5) ? 460 : 326;
+            *matched = true;
+            return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pitch);
+        } else if (g_mg_cornerrad[0] && strcmp(kbuf, g_mg_cornerrad) == 0) {
+            float rad = cds_corner_radius_for_profile();
+            *matched = true;
+            return CFNumberCreate(kCFAllocatorDefault, kCFNumberFloat32Type, &rad);
+        } else if (g_mg_scrdims[0] && strcmp(kbuf, g_mg_scrdims) == 0) {
+            CFMutableDictionaryRef dims = CFDictionaryCreateMutable(
+                kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            if (dims) {
+                int32_t pxW = (int32_t)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
+                int32_t pxH = (int32_t)(g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+                float sc = (float)g_cds_cfg.fakeScreenScale;
+                int32_t pitch = (g_cds_cfg.fakeScreenScale >= 2.5) ? 460 : 326;
+                CFStringRef kW = CFStringCreateWithCString(kCFAllocatorDefault, g_mg_scrw, kCFStringEncodingUTF8);
+                CFStringRef kH = CFStringCreateWithCString(kCFAllocatorDefault, g_mg_scrh, kCFStringEncodingUTF8);
+                CFStringRef kS = CFStringCreateWithCString(kCFAllocatorDefault, g_mg_scrs, kCFStringEncodingUTF8);
+                CFStringRef kP = CFStringCreateWithCString(kCFAllocatorDefault, g_mg_scrpitch, kCFStringEncodingUTF8);
+                CFNumberRef vW = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pxW);
+                CFNumberRef vH = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pxH);
+                CFNumberRef vS = CFNumberCreate(kCFAllocatorDefault, kCFNumberFloat32Type, &sc);
+                CFNumberRef vP = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pitch);
+                if (kW && vW) CFDictionarySetValue(dims, kW, vW);
+                if (kH && vH) CFDictionarySetValue(dims, kH, vH);
+                if (kS && vS) CFDictionarySetValue(dims, kS, vS);
+                if (kP && vP) CFDictionarySetValue(dims, kP, vP);
+                if (kW) CFRelease(kW);
+                if (kH) CFRelease(kH);
+                if (kS) CFRelease(kS);
+                if (kP) CFRelease(kP);
+                if (vW) CFRelease(vW);
+                if (vH) CFRelease(vH);
+                if (vS) CFRelease(vS);
+                if (vP) CFRelease(vP);
+                *matched = true;
+                return dims;
+            }
         }
     }
 
@@ -906,6 +970,8 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
     return cds_orig_mg_get_err ? cds_orig_mg_get_err(key, err) : NULL;
 }
 
+extern void *cds_mtl_dlsym_intercept(const char *symbol);
+
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
     if (symbol && g_cds_cfg.enabled) {
@@ -914,6 +980,10 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (g_sym_mg2[0] && strcmp(symbol, g_sym_mg2) == 0) {
             return (void *)&cds_wrap_mg_get_err;
+        }
+        void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
+        if (mtl_fn != NULL) {
+            return mtl_fn;
         }
     }
     return cds_orig_lookup_symbol ? cds_orig_lookup_symbol(handle, symbol) : NULL;

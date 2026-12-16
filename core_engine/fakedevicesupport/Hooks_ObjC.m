@@ -9,10 +9,12 @@
 #import <objc/runtime.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
+#import "FishHook.h"
 #import "IDFV.h"
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <os/lock.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -150,6 +152,43 @@ static IMP g_orig_scr_nscale = NULL;
 static IMP g_orig_scr_appframe = NULL;
 static IMP g_orig_scrmode_size = NULL;
 static IMP g_orig_view_safe_area = NULL;
+static IMP g_orig_tc_dispscale = NULL;
+static IMP g_orig_scr_maxfps = NULL;
+static IMP g_orig_fcs_bounds = NULL;
+static IMP g_orig_alt_cs_bounds = NULL;
+static IMP g_orig_scr_coord = NULL;
+static IMP g_orig_scr_fcoord = NULL;
+static Class g_hooked_fcs_cls = Nil;
+static Class g_hooked_alt_cs_cls = Nil;
+static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
+
+static bool cds_has_dynamic_island(void) {
+    const char *m = g_cds_cfg.fakeModel;
+    if (strncmp(m, "iPhone15,", 9) == 0 ||
+        strncmp(m, "iPhone16,", 9) == 0 ||
+        strncmp(m, "iPhone17,", 9) == 0 ||
+        strncmp(m, "iPhone18,", 9) == 0) {
+        return true;
+    }
+    int h = (int)(g_cds_cfg.fakeScreenHeight + 0.5);
+    return (h == 852 || h == 874 || h == 932 || h == 956);
+}
+
+static bool cds_is_promotion_model(void) {
+    const char *m = g_cds_cfg.fakeModel;
+    static const char * const k_promo[] = {
+        "iPhone13,3", "iPhone13,4",
+        "iPhone14,2", "iPhone14,3",
+        "iPhone15,2", "iPhone15,3",
+        "iPhone16,1", "iPhone16,2",
+        "iPhone17,1", "iPhone17,2",
+        "iPhone18,1", "iPhone18,2"
+    };
+    for (size_t i = 0; i < sizeof(k_promo) / sizeof(k_promo[0]); i++) {
+        if (strcmp(m, k_promo[i]) == 0) return true;
+    }
+    return false;
+}
 
 static CGRect imp_scr_bounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
@@ -210,7 +249,7 @@ static UIEdgeInsets imp_view_safe_area(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenHeight > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0))) &&
         [self isKindOfClass:[UIWindow class]]) {
-        if (g_cds_cfg.fakeScreenHeight >= 852.0) {
+        if (cds_has_dynamic_island()) {
             return UIEdgeInsetsMake(59.0, 0.0, 34.0, 0.0);
         } else if (g_cds_cfg.fakeScreenHeight >= 780.0) {
             return UIEdgeInsetsMake(47.0, 0.0, 34.0, 0.0);
@@ -219,6 +258,274 @@ static UIEdgeInsets imp_view_safe_area(id self, SEL _cmd) {
     return g_orig_view_safe_area
         ? ((UIEdgeInsets (*)(id, SEL))g_orig_view_safe_area)(self, _cmd)
         : UIEdgeInsetsMake(0.0, 0.0, 0.0, 0.0);
+}
+
+static CGFloat imp_tc_dispscale(id self, SEL _cmd) {
+    CGFloat orig = g_orig_tc_dispscale ? ((CGFloat (*)(id, SEL))g_orig_tc_dispscale)(self, _cmd) : 0.0;
+    if (orig > 0.0 && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenScale > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (CGFloat)g_cds_cfg.fakeScreenScale;
+    }
+    return orig;
+}
+
+static NSInteger imp_scr_maxfps(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_is_promotion_model() ? 120 : 60;
+    }
+    return g_orig_scr_maxfps ? ((NSInteger (*)(id, SEL))g_orig_scr_maxfps)(self, _cmd) : 60;
+}
+
+static CGRect imp_fcs_bounds(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
+    }
+    return g_orig_fcs_bounds ? ((CGRect (*)(id, SEL))g_orig_fcs_bounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
+}
+
+static CGRect imp_alt_cs_bounds(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
+    }
+    return g_orig_alt_cs_bounds ? ((CGRect (*)(id, SEL))g_orig_alt_cs_bounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
+}
+
+static void cds_maybe_hook_coord_space_obj(id cs) {
+    if (!cs) return;
+    Class cls = object_getClass(cs);
+    if (!cls || cls == [UIScreen class] || [cls isSubclassOfClass:[UIView class]]) return;
+    os_unfair_lock_lock(&g_cs_lock);
+    if (cls != g_hooked_fcs_cls && cls != g_hooked_alt_cs_cls) {
+        if (!g_hooked_fcs_cls) {
+            g_hooked_fcs_cls = cls;
+            g_orig_fcs_bounds = cds_hook_inst(cls, @selector(bounds), (IMP)imp_fcs_bounds);
+        } else if (!g_hooked_alt_cs_cls) {
+            g_hooked_alt_cs_cls = cls;
+            g_orig_alt_cs_bounds = cds_hook_inst(cls, @selector(bounds), (IMP)imp_alt_cs_bounds);
+        }
+    }
+    os_unfair_lock_unlock(&g_cs_lock);
+}
+
+static id imp_scr_coord(id self, SEL _cmd) {
+    id cs = g_orig_scr_coord ? ((id (*)(id, SEL))g_orig_scr_coord)(self, _cmd) : nil;
+    if (cs && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        cds_maybe_hook_coord_space_obj(cs);
+    }
+    return cs;
+}
+
+static id imp_scr_fcoord(id self, SEL _cmd) {
+    id cs = g_orig_scr_fcoord ? ((id (*)(id, SEL))g_orig_scr_fcoord)(self, _cmd) : nil;
+    if (cs && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        cds_maybe_hook_coord_space_obj(cs);
+    }
+    return cs;
+}
+
+#pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices)
+
+typedef void *(*mtl_create_def_fn)(void);
+typedef CFArrayRef (*mtl_copy_all_fn)(void);
+
+typedef struct {
+    Class cls;
+    IMP orig_name;
+    IMP orig_supp_fam;
+    IMP orig_workset;
+} CDSMtlClassSlot;
+
+static mtl_create_def_fn g_orig_mtl_default = NULL;
+static mtl_copy_all_fn   g_orig_mtl_all     = NULL;
+static CDSMtlClassSlot   g_mtl_slots[2];
+static int               g_mtl_slot_cnt     = 0;
+static os_unfair_lock    g_mtl_lock         = OS_UNFAIR_LOCK_INIT;
+
+static const CDSMtlClassSlot *cds_find_mtl_slot(id self) {
+    if (!self) return NULL;
+    Class c = object_getClass(self);
+    for (int i = 0; i < g_mtl_slot_cnt; i++) {
+        if (g_mtl_slots[i].cls == c || [c isSubclassOfClass:g_mtl_slots[i].cls]) {
+            return &g_mtl_slots[i];
+        }
+    }
+    return (g_mtl_slot_cnt > 0) ? &g_mtl_slots[0] : NULL;
+}
+
+static NSString *cds_fake_mtl_gpu_name(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && strncmp(chip, "T8140", 5) == 0) ||
+        strncmp(model, "iPhone17,1", 10) == 0 ||
+        strncmp(model, "iPhone17,2", 10) == 0) {
+        return @"Apple A18 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8142", 5) == 0) ||
+        strncmp(model, "iPhone17,", 9) == 0) {
+        return @"Apple A18 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) ||
+        strncmp(model, "iPhone16,", 9) == 0) {
+        return @"Apple A17 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) ||
+        strncmp(model, "iPhone15,", 9) == 0) {
+        return @"Apple A16 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) ||
+        strncmp(model, "iPhone14,", 9) == 0) {
+        return @"Apple A15 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) ||
+        strncmp(model, "iPhone13,", 9) == 0) {
+        return @"Apple A14 GPU";
+    }
+    return nil;
+}
+
+static NSInteger cds_fake_mtl_max_apple_family(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 ||
+                     strncmp(chip, "T8142", 5) == 0 ||
+                     strncmp(chip, "T8130", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0 ||
+        strncmp(model, "iPhone16,", 9) == 0) {
+        return 1009; /* MTLGPUFamilyApple9 */
+    }
+    if ((chip[0] && (strncmp(chip, "T8120", 5) == 0 ||
+                     strncmp(chip, "T8110", 5) == 0)) ||
+        strncmp(model, "iPhone15,", 9) == 0 ||
+        strncmp(model, "iPhone14,", 9) == 0) {
+        return 1008; /* MTLGPUFamilyApple8 */
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) ||
+        strncmp(model, "iPhone13,", 9) == 0) {
+        return 1007; /* MTLGPUFamilyApple7 */
+    }
+    return 1006; /* MTLGPUFamilyApple6 */
+}
+
+static bool cds_is_ml_shader_caller(const void *ret_addr) {
+    if (!ret_addr) return false;
+    Dl_info dli;
+    memset(&dli, 0, sizeof(dli));
+    if (dladdr(ret_addr, &dli) != 0 && dli.dli_sname != NULL) {
+        if (strstr(dli.dli_sname, "BuildDecoderLayer") != NULL ||
+            strstr(dli.dli_sname, "MNNMetal") != NULL ||
+            strstr(dli.dli_sname, "ByteNN") != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static NSString *imp_mtl_name(id self, SEL _cmd) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSString *gpu = cds_fake_mtl_gpu_name();
+        if (gpu) return gpu;
+    }
+    return (slot && slot->orig_name) ? ((NSString *(*)(id, SEL))slot->orig_name)(self, _cmd) : nil;
+}
+
+static BOOL imp_mtl_supp_family(id self, SEL _cmd, NSInteger family) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    BOOL orig = (slot && slot->orig_supp_fam)
+        ? ((BOOL (*)(id, SEL, NSInteger))slot->orig_supp_fam)(self, _cmd, family)
+        : NO;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.optFakeModel) {
+        const void *ret = __builtin_extract_return_addr(__builtin_return_address(0));
+        if (cds_is_app_caller(ret) && !cds_is_ml_shader_caller(ret)) {
+            NSInteger maxFam = cds_fake_mtl_max_apple_family();
+            if (family >= 1001 && family <= maxFam) {
+                return YES;
+            }
+            if (family == 5001 && maxFam >= 1007 &&
+                (g_cds_cfg.majorVer == 0 || g_cds_cfg.majorVer >= 16)) {
+                return YES; /* MTLGPUFamilyMetal3 */
+            }
+        }
+    }
+    return orig;
+}
+
+static uint64_t imp_mtl_workingset(id self, SEL _cmd) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    uint64_t orig = (slot && slot->orig_workset)
+        ? ((uint64_t (*)(id, SEL))slot->orig_workset)(self, _cmd)
+        : 0ULL;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.optFakeModel &&
+        g_cds_cfg.fakeMemoryGB > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if (orig > 0ULL) {
+            double scaled = (double)orig * ((double)g_cds_cfg.fakeMemoryGB / 3.0);
+            if (scaled > 134217728.0) {
+                return ((uint64_t)scaled) & ~0x3FFFULL;
+            }
+        }
+        return (((uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL * 2ULL) / 3ULL) & ~0x3FFFULL;
+    }
+    return orig;
+}
+
+static void cds_hook_mtl_device_cls_once(Class cls) {
+    if (!cls) return;
+    os_unfair_lock_lock(&g_mtl_lock);
+    for (int i = 0; i < g_mtl_slot_cnt; i++) {
+        if (g_mtl_slots[i].cls == cls) {
+            os_unfair_lock_unlock(&g_mtl_lock);
+            return;
+        }
+    }
+    if (g_mtl_slot_cnt < 2) {
+        int idx = g_mtl_slot_cnt;
+        g_mtl_slots[idx].cls           = cls;
+        g_mtl_slots[idx].orig_name     = cds_hook_inst(cls, @selector(name), (IMP)imp_mtl_name);
+        g_mtl_slots[idx].orig_supp_fam = cds_hook_inst(cls, @selector(supportsFamily:), (IMP)imp_mtl_supp_family);
+        g_mtl_slots[idx].orig_workset  = cds_hook_inst(cls, @selector(recommendedMaxWorkingSetSize), (IMP)imp_mtl_workingset);
+        g_mtl_slot_cnt++;
+    }
+    os_unfair_lock_unlock(&g_mtl_lock);
+}
+
+static void *cds_wrap_mtl_default(void) {
+    void *raw = g_orig_mtl_default ? g_orig_mtl_default() : NULL;
+    if (raw && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        cds_hook_mtl_device_cls_once(object_getClass((__bridge id)raw));
+    }
+    return raw;
+}
+
+static CFArrayRef cds_wrap_mtl_all(void) {
+    CFArrayRef raw = g_orig_mtl_all ? g_orig_mtl_all() : NULL;
+    if (raw && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        CFIndex cnt = CFArrayGetCount(raw);
+        for (CFIndex i = 0; i < cnt; i++) {
+            const void *item = CFArrayGetValueAtIndex(raw, i);
+            if (item) {
+                cds_hook_mtl_device_cls_once(object_getClass((__bridge id)item));
+            }
+        }
+    }
+    return raw;
+}
+
+void *cds_mtl_dlsym_intercept(const char *symbol) {
+    if (!symbol || !g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize) return NULL;
+    if (g_orig_mtl_default && strcmp(symbol, "MTLCreateSystemDefaultDevice") == 0) {
+        return (void *)&cds_wrap_mtl_default;
+    }
+    if (g_orig_mtl_all && strcmp(symbol, "MTLCopyAllDevices") == 0) {
+        return (void *)&cds_wrap_mtl_all;
+    }
+    return NULL;
 }
 
 #pragma mark - CTCarrier & CTTelephonyNetworkInfo
@@ -897,6 +1204,20 @@ void cds_install_objc_hooks(void) {
         g_orig_scr_nbounds  = cds_hook_inst(scrCls, @selector(nativeBounds), (IMP)imp_scr_nbounds);
         g_orig_scr_nscale   = cds_hook_inst(scrCls, @selector(nativeScale), (IMP)imp_scr_nscale);
         g_orig_scr_appframe = cds_hook_inst(scrCls, @selector(applicationFrame), (IMP)imp_scr_appframe);
+        g_orig_scr_maxfps   = cds_hook_inst(scrCls, @selector(maximumFramesPerSecond), (IMP)imp_scr_maxfps);
+        g_orig_scr_coord    = cds_hook_inst(scrCls, @selector(coordinateSpace), (IMP)imp_scr_coord);
+        g_orig_scr_fcoord   = cds_hook_inst(scrCls, @selector(fixedCoordinateSpace), (IMP)imp_scr_fcoord);
+
+        Class fcsCls = NSClassFromString(@"_UIScreenFixedCoordinateSpace");
+        if (fcsCls) {
+            g_hooked_fcs_cls  = fcsCls;
+            g_orig_fcs_bounds = cds_hook_inst(fcsCls, @selector(bounds), (IMP)imp_fcs_bounds);
+        }
+
+        Class tcCls = [UITraitCollection class];
+        if (tcCls) {
+            g_orig_tc_dispscale = cds_hook_inst(tcCls, @selector(displayScale), (IMP)imp_tc_dispscale);
+        }
 
         Class modeCls = [UIScreenMode class];
         if (modeCls) {
@@ -906,6 +1227,17 @@ void cds_install_objc_hooks(void) {
         if (@available(iOS 11.0, *)) {
             Class viewCls = [UIView class];
             g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
+        }
+
+        void *mtl_h = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+        if (mtl_h) {
+            g_orig_mtl_default = (mtl_create_def_fn)dlsym(mtl_h, "MTLCreateSystemDefaultDevice");
+            g_orig_mtl_all     = (mtl_copy_all_fn)dlsym(mtl_h, "MTLCopyAllDevices");
+            struct cds_rebinding mtl_rebinds[] = {
+                { "MTLCreateSystemDefaultDevice", (void *)cds_wrap_mtl_default, (void **)&g_orig_mtl_default },
+                { "MTLCopyAllDevices",            (void *)cds_wrap_mtl_all,     (void **)&g_orig_mtl_all },
+            };
+            cds_rebind_symbols(mtl_rebinds, sizeof(mtl_rebinds) / sizeof(mtl_rebinds[0]));
         }
     }
 
