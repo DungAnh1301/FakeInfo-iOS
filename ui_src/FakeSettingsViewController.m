@@ -89,14 +89,14 @@
 - (void)loadConfig {
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
     self.workingCfg = cfg ? [cfg mutableCopy] : [NSMutableDictionary dictionary];
-    if (!self.workingCfg[@"FromModel"]) self.workingCfg[@"FromModel"] = @35;
+    if (!self.workingCfg[@"FromModel"]) self.workingCfg[@"FromModel"] = @30;
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
-    } else {
+    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"YES";
+    } else {
+        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
     }
     [self.tableView reloadData];
 }
@@ -153,7 +153,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2) {
-        return @"Fake Screen Size sử dụng chế độ Caller-Aware + WKUserScript: giữ nguyên khung hiển thị thật cho UIKit trên máy, đồng thời báo độ phân giải model fake đồng bộ cho App, MobileGestalt và WebKit JS.";
+        return @"Không nên bật trên SE 2 vì WebKit XPC vẫn báo kích thước thật. Khi tắt Fake Screen Size, bộ sinh cấu hình tự động chọn model khớp tỷ lệ màn hình vật lý của máy.";
     }
     return nil;
 }
@@ -227,17 +227,32 @@
 
 - (void)onToggle:(UISwitch *)sw {
     NSString *key = self.toggleItems[sw.tag][@"key"];
+    NSString *onFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag";
     NSString *offFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag";
     if ([key isEqualToString:@"optionFakeScreenSize"]) {
         if (!sw.isOn) {
+            [[NSFileManager defaultManager] removeItemAtPath:onFlagPath error:nil];
             [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
             [@"1" writeToFile:offFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             self.workingCfg[key] = @"NO";
+            [self saveConfigSilently:YES];
         } else {
-            [[NSFileManager defaultManager] removeItemAtPath:offFlagPath error:nil];
-            self.workingCfg[key] = @"YES";
+            UIAlertController *warn = [UIAlertController alertControllerWithTitle:@"Cảnh báo Fake Screen Size"
+                message:@"Không nên bật trên SE 2 vì WebKit XPC vẫn báo kích thước thật."
+                preferredStyle:UIAlertControllerStyleAlert];
+            [warn addAction:[UIAlertAction actionWithTitle:@"Giữ TẮT" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                [sw setOn:NO animated:YES];
+                self.workingCfg[key] = @"NO";
+            }]];
+            [warn addAction:[UIAlertAction actionWithTitle:@"Vẫn bật" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                [[NSFileManager defaultManager] removeItemAtPath:offFlagPath error:nil];
+                [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
+                [@"1" writeToFile:onFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                self.workingCfg[key] = @"YES";
+                [self saveConfigSilently:YES];
+            }]];
+            [self presentViewController:warn animated:YES completion:nil];
         }
-        [self saveConfigSilently:YES];
         return;
     }
     self.workingCfg[key] = sw.isOn ? @"YES" : @"NO";

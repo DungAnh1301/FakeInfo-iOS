@@ -1289,6 +1289,279 @@ static void patch_accounts3_storefront_usa_root(void) {
     fakeinfo_trace_log(log_buf);
 }
 
+static int patch_single_itunes_metadata_plist_root(const char *meta_path, const char *fallback_tag) {
+    if (!meta_path || access(meta_path, R_OK | W_OK) != 0 || !init_foundation_objc()) return 0;
+
+    unsigned long fmt = 200UL;
+    FILE *fp = fopen(meta_path, "rb");
+    if (fp) {
+        char hdr[8] = {0};
+        size_t n = fread(hdr, 1, 6, fp);
+        fclose(fp);
+        if (n == 6 && memcmp(hdr, "<?xml ", 6) == 0) {
+            fmt = 100UL;
+        }
+    }
+
+    struct stat st;
+    int has_st = (stat(meta_path, &st) == 0);
+
+    int patched = 0;
+    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+    fg_id nsMeta = fg_nsstr(meta_path);
+    fg_id mdict = nsMeta
+        ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictFile, nsMeta)
+        : NULL;
+    if (!mdict) {
+        mdict = load_or_create_mutable_plist(meta_path, NULL);
+    }
+
+    if (mdict && ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(mdict, g_fg_objc.selCount) > 0) {
+        fg_SEL selLLVal = g_fg_objc.sel("longLongValue");
+        const char *sf_keys[3] = {"s", "storeFront", "storefront"};
+        int changed = 0;
+
+        for (int ki = 0; ki < 3; ki++) {
+            fg_id kobj = fg_nsstr(sf_keys[ki]);
+            fg_id vobj = kobj ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mdict, g_fg_objc.selObjKey, kobj) : NULL;
+            if (!vobj) continue;
+
+            if (g_fg_objc.clsNum && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vobj, g_fg_objc.selIsKind, g_fg_objc.clsNum)) {
+                long long sval = selLLVal ? ((long long (*)(fg_id, fg_SEL))g_fg_objc.msg)(vobj, selLLVal) : 0;
+                if (sval == 143471LL) {
+                    nsdict_set_ll(mdict, sf_keys[ki], 143441LL);
+                    changed = 1;
+                }
+            } else if (g_fg_objc.clsStr && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vobj, g_fg_objc.selIsKind, g_fg_objc.clsStr)) {
+                const char *sc = fg_cstr(vobj);
+                if (sc && strncmp(sc, "143471", 6) == 0) {
+                    if (strcmp(sc, "143471") == 0) {
+                        nsdict_set_str(mdict, sf_keys[ki], "143441");
+                    } else {
+                        nsdict_set_str(mdict, sf_keys[ki], "143441-1,29");
+                    }
+                    changed = 1;
+                }
+            }
+        }
+
+        if (changed) {
+            char bid_tag[160] = {0};
+            if (!nsdict_get_cstr(mdict, "softwareVersionBundleId", bid_tag, sizeof(bid_tag)) || !bid_tag[0]) {
+                snprintf(bid_tag, sizeof(bid_tag), "%s", (fallback_tag && fallback_tag[0]) ? fallback_tag : "app");
+            }
+            for (size_t i = 0; bid_tag[i]; i++) {
+                char c = bid_tag[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+                    bid_tag[i] = '_';
+                }
+            }
+
+            mkdir("/private/var/mobile/Media/DelInfo", 0755);
+            chown("/private/var/mobile/Media/DelInfo", 501, 501);
+            char bak_p[320];
+            char last_p[320];
+            snprintf(bak_p, sizeof(bak_p), "/private/var/mobile/Media/DelInfo/iTunesMetadata_%s.plist.bak", bid_tag);
+            snprintf(last_p, sizeof(last_p), "/private/var/mobile/Media/DelInfo/iTunesMetadata_%s.plist.last.bak", bid_tag);
+
+            int bak_ok = 1;
+            if (access(bak_p, F_OK) != 0) {
+                if (copy_binary_file_501(meta_path, bak_p, 0644) != 0) {
+                    bak_ok = 0;
+                }
+            }
+            if (bak_ok) {
+                if (copy_binary_file_501(meta_path, last_p, 0644) != 0 && access(bak_p, R_OK) != 0) {
+                    bak_ok = 0;
+                }
+            }
+
+            if (bak_ok) {
+                mode_t orig_mode = has_st ? (st.st_mode & 0777) : 0644;
+                if (save_nsdict_as_plist_format(mdict, meta_path, fmt, orig_mode) == 0) {
+                    if (has_st) {
+                        chmod(meta_path, orig_mode);
+                        chown(meta_path, st.st_uid, st.st_gid);
+                    }
+                    patched = 1;
+                }
+            }
+        }
+    }
+
+    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    return patched;
+}
+
+static void patch_per_app_storefront_usa_root(void) {
+    kill_process_by_name("appstored");
+    kill_process_by_name("storekitd");
+    kill_process_by_name("itunesstored");
+    usleep(40000);
+
+    int plists_patched = 0;
+    int db_rows_patched = 0;
+
+    const char *bundle_root = "/private/var/containers/Bundle/Application";
+    if (access(bundle_root, R_OK) != 0 && access("/var/containers/Bundle/Application", R_OK) == 0) {
+        bundle_root = "/var/containers/Bundle/Application";
+    }
+
+    DIR *bd = opendir(bundle_root);
+    if (bd) {
+        struct dirent *de;
+        while ((de = readdir(bd)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char uuid_dir[512];
+            char root_meta[640];
+            snprintf(uuid_dir, sizeof(uuid_dir), "%s/%s", bundle_root, de->d_name);
+            snprintf(root_meta, sizeof(root_meta), "%s/iTunesMetadata.plist", uuid_dir);
+            if (access(root_meta, R_OK | W_OK) == 0) {
+                plists_patched += patch_single_itunes_metadata_plist_root(root_meta, de->d_name);
+            }
+
+            DIR *ad = opendir(uuid_dir);
+            if (ad) {
+                struct dirent *ade;
+                while ((ade = readdir(ad)) != NULL) {
+                    if (ade->d_name[0] == '.') continue;
+                    size_t nlen = strlen(ade->d_name);
+                    if (nlen > 4 && strcmp(ade->d_name + nlen - 4, ".app") == 0) {
+                        char app_meta[768];
+                        snprintf(app_meta, sizeof(app_meta), "%s/%s/iTunesMetadata.plist", uuid_dir, ade->d_name);
+                        if (access(app_meta, R_OK | W_OK) == 0) {
+                            plists_patched += patch_single_itunes_metadata_plist_root(app_meta, ade->d_name);
+                        }
+                    }
+                }
+                closedir(ad);
+            }
+        }
+        closedir(bd);
+    }
+
+    const char *su_db = "/private/var/mobile/Library/Caches/com.apple.appstored/storeUser.db";
+    if (access(su_db, F_OK) != 0 && access("/var/mobile/Library/Caches/com.apple.appstored/storeUser.db", F_OK) == 0) {
+        su_db = "/var/mobile/Library/Caches/com.apple.appstored/storeUser.db";
+    }
+
+    if (access(su_db, R_OK | W_OK) == 0) {
+        struct stat st_su;
+        int has_su_st = (stat(su_db, &st_su) == 0);
+
+        mkdir("/private/var/mobile/Media/DelInfo", 0755);
+        chown("/private/var/mobile/Media/DelInfo", 501, 501);
+
+        char su_wal[256];
+        char su_shm[256];
+        char su_jrn[256];
+        snprintf(su_wal, sizeof(su_wal), "%s-wal", su_db);
+        snprintf(su_shm, sizeof(su_shm), "%s-shm", su_db);
+        snprintf(su_jrn, sizeof(su_jrn), "%s-journal", su_db);
+
+        const char *bak_su = "/private/var/mobile/Media/DelInfo/storeUser.db.bak";
+        const char *bak_su_wal = "/private/var/mobile/Media/DelInfo/storeUser.db.bak-wal";
+        const char *bak_su_shm = "/private/var/mobile/Media/DelInfo/storeUser.db.bak-shm";
+        const char *last_su = "/private/var/mobile/Media/DelInfo/storeUser.db.last.bak";
+        const char *last_su_wal = "/private/var/mobile/Media/DelInfo/storeUser.db.last.bak-wal";
+        const char *last_su_shm = "/private/var/mobile/Media/DelInfo/storeUser.db.last.bak-shm";
+
+        int su_bak_ok = 1;
+        if (access(bak_su, F_OK) != 0) {
+            if (copy_binary_file_501(su_db, bak_su, 0644) != 0) {
+                su_bak_ok = 0;
+            } else {
+                if (access(su_wal, R_OK) == 0) copy_binary_file_501(su_wal, bak_su_wal, 0644);
+                if (access(su_shm, R_OK) == 0) copy_binary_file_501(su_shm, bak_su_shm, 0644);
+            }
+        }
+        if (su_bak_ok) {
+            unlink(last_su_wal);
+            unlink(last_su_shm);
+            if (copy_binary_file_501(su_db, last_su, 0644) != 0 && access(bak_su, R_OK) != 0) {
+                su_bak_ok = 0;
+            } else {
+                if (access(su_wal, R_OK) == 0) copy_binary_file_501(su_wal, last_su_wal, 0644);
+                if (access(su_shm, R_OK) == 0) copy_binary_file_501(su_shm, last_su_shm, 0644);
+            }
+        }
+
+        if (su_bak_ok) {
+            void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
+            if (sq) {
+                int (*p_open)(const char *, sqlite3 **) =
+                    (int (*)(const char *, sqlite3 **))dlsym(sq, "sqlite3_open");
+                int (*p_busy_timeout)(sqlite3 *, int) =
+                    (int (*)(sqlite3 *, int))dlsym(sq, "sqlite3_busy_timeout");
+                int (*p_exec)(sqlite3 *, const char *, void *, void *, char **) =
+                    (int (*)(sqlite3 *, const char *, void *, void *, char **))dlsym(sq, "sqlite3_exec");
+                int (*p_changes)(sqlite3 *) =
+                    (int (*)(sqlite3 *))dlsym(sq, "sqlite3_changes");
+                int (*p_close)(sqlite3 *) =
+                    (int (*)(sqlite3 *))dlsym(sq, "sqlite3_close");
+
+                if (p_open && p_exec && p_close) {
+                    sqlite3 *db = NULL;
+                    if (p_open(su_db, &db) == 0 && db) {
+                        if (p_busy_timeout) p_busy_timeout(db, 2000);
+                        const char *upd_sqls[9] = {
+                            "UPDATE current_apps SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE current_apps_crossfire SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE current_apps_personalization SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE current_apps_ocelot SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE current_apps_ocelot_payout SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE app_events_crossfire SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE app_events_personalization SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE app_events_ocelot SET storefront = 143441 WHERE storefront = 143471;",
+                            "UPDATE app_events_ocelot_payout SET storefront = 143441 WHERE storefront = 143471;"
+                        };
+                        for (int qi = 0; qi < 9; qi++) {
+                            if (p_exec(db, upd_sqls[qi], NULL, NULL, NULL) == 0 && p_changes) {
+                                db_rows_patched += p_changes(db);
+                            }
+                        }
+                        p_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
+                        p_close(db);
+                    }
+                }
+                dlclose(sq);
+            }
+
+            uid_t su_uid = has_su_st ? st_su.st_uid : 501;
+            gid_t su_gid = has_su_st ? st_su.st_gid : 501;
+            const char *su_files[4] = {su_db, su_wal, su_shm, su_jrn};
+            for (int i = 0; i < 4; i++) {
+                if (access(su_files[i], F_OK) == 0) {
+                    chmod(su_files[i], 0644);
+                    chown(su_files[i], su_uid, su_gid);
+                }
+            }
+        }
+    }
+
+    // Evict appstored NSURLCache (which caches 143471 -> "VNM" storefront bag JSON)
+    const char *as_caches[3] = {
+        "/private/var/mobile/Library/Caches/com.apple.appstored/Cache.db",
+        "/private/var/mobile/Library/Caches/com.apple.appstored/Cache.db-wal",
+        "/private/var/mobile/Library/Caches/com.apple.appstored/Cache.db-shm"
+    };
+    for (int i = 0; i < 3; i++) {
+        unlink(as_caches[i]);
+    }
+    if (access("/private/var/mobile/Library/Caches/com.apple.appstored/fsCachedData", F_OK) == 0) {
+        remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.appstored/fsCachedData", NULL, NULL);
+    }
+
+    kill_process_by_name("appstored");
+    kill_process_by_name("storekitd");
+
+    char log_buf[256];
+    snprintf(log_buf, sizeof(log_buf),
+             "[FakeInfo] Patched iTunesMetadata.plist + storeUser.db storefront → 143441 (plists=%d, db_rows=%d)",
+             plists_patched, db_rows_patched);
+    fakeinfo_trace_log(log_buf);
+}
+
 static void patch_itunesstored_region_usa_root(void) {
     // Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist + Accounts3.sqlite:
     // ActiveStorefrontIdentifier / AccountsNotificationPlugin.ActiveStorefrontIdentifier / storefrontID (143471-2,29 -> 143441-1,29)
@@ -1332,6 +1605,7 @@ static void patch_itunesstored_region_usa_root(void) {
     kill_storefront_accounts_daemons();
     usleep(30000);
     patch_accounts3_storefront_usa_root();
+    patch_per_app_storefront_usa_root();
 
     kill_storefront_accounts_daemons();
     usleep(40000);
