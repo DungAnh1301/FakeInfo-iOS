@@ -20,6 +20,7 @@ LDFLAGS   := -dynamiclib -install_name @rpath/CoreDeviceSupport.framework/CoreDe
              -framework CFNetwork \
              -framework Security \
              -weak_framework StoreKit \
+             -weak_framework DeviceCheck \
              -weak_framework NetworkExtension \
              -weak_framework AppTrackingTransparency \
              -lobjc

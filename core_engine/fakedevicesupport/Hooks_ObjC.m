@@ -5,6 +5,7 @@
 #import <CoreLocation/CoreLocation.h>
 #import <NetworkExtension/NetworkExtension.h>
 #import <StoreKit/StoreKit.h>
+#import <DeviceCheck/DeviceCheck.h>
 #import <objc/runtime.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
@@ -308,9 +309,10 @@ static CTCarrier *imp_net_subprov(id self, SEL _cmd) {
     return g_orig_net_subprov ? ((CTCarrier *(*)(id, SEL))g_orig_net_subprov)(self, _cmd) : nil;
 }
 
-#pragma mark - StoreKit (SKStorefront countryCode alignment)
+#pragma mark - StoreKit (SKStorefront countryCode & identifier alignment)
 
 static IMP g_orig_sf_country = NULL;
+static IMP g_orig_sf_ident = NULL;
 
 static NSString *cds_iso2_to_storefront_alpha3(const char *iso2) {
     if (!iso2 || !iso2[0]) return nil;
@@ -339,6 +341,122 @@ static NSString *imp_sf_country(id self, SEL _cmd) {
         if (mapped) return mapped;
     }
     return g_orig_sf_country ? ((NSString *(*)(id, SEL))g_orig_sf_country)(self, _cmd) : nil;
+}
+
+static NSString *imp_sf_ident(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeCarrier) && g_cds_cfg.fakeCarrierISO[0]) {
+        if (strcasecmp(g_cds_cfg.fakeCarrierISO, "US") == 0) {
+            return @"143441-1,29";
+        }
+    }
+    return g_orig_sf_ident ? ((NSString *(*)(id, SEL))g_orig_sf_ident)(self, _cmd) : nil;
+}
+
+#pragma mark - DeviceCheck & AppAttest (DCAppAttestService / DCDevice unsupported state)
+
+static IMP g_orig_dca_cls_supp = NULL;
+static IMP g_orig_dca_inst_supp = NULL;
+static IMP g_orig_dca_genkey = NULL;
+static IMP g_orig_dca_attest = NULL;
+static IMP g_orig_dca_assert = NULL;
+static IMP g_orig_dcd_cls_supp = NULL;
+static IMP g_orig_dcd_inst_supp = NULL;
+static IMP g_orig_dcd_gentok = NULL;
+
+static const char k_dc_err_unsupp_str[] __attribute__((used)) = "DCErrorFeatureUnsupported";
+
+static NSError *imp_dc_unsupported_error(void) {
+    return [NSError errorWithDomain:(DCErrorDomain ?: @"com.apple.devicecheck.error")
+                               code:DCErrorFeatureUnsupported
+                           userInfo:nil];
+}
+
+static BOOL imp_dca_cls_supp(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled) {
+        return NO;
+    }
+    return g_orig_dca_cls_supp ? ((BOOL (*)(id, SEL))g_orig_dca_cls_supp)(self, _cmd) : NO;
+}
+
+static BOOL imp_dca_inst_supp(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled) {
+        return NO;
+    }
+    return g_orig_dca_inst_supp ? ((BOOL (*)(id, SEL))g_orig_dca_inst_supp)(self, _cmd) : NO;
+}
+
+static void imp_dca_genkey(id self, SEL _cmd, void (^completionHandler)(NSString *, NSError *)) {
+    if (g_cds_cfg.enabled) {
+        if (completionHandler) {
+            NSError *err = imp_dc_unsupported_error();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                completionHandler(nil, err);
+            });
+        }
+        return;
+    }
+    if (g_orig_dca_genkey) {
+        ((void (*)(id, SEL, void (^)(NSString *, NSError *)))g_orig_dca_genkey)(self, _cmd, completionHandler);
+    }
+}
+
+static void imp_dca_attest(id self, SEL _cmd, NSString *keyId, NSData *clientDataHash, void (^completionHandler)(NSData *, NSError *)) {
+    if (g_cds_cfg.enabled) {
+        if (completionHandler) {
+            NSError *err = imp_dc_unsupported_error();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                completionHandler(nil, err);
+            });
+        }
+        return;
+    }
+    if (g_orig_dca_attest) {
+        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_attest)(self, _cmd, keyId, clientDataHash, completionHandler);
+    }
+}
+
+static void imp_dca_assert(id self, SEL _cmd, NSString *keyId, NSData *clientDataHash, void (^completionHandler)(NSData *, NSError *)) {
+    if (g_cds_cfg.enabled) {
+        if (completionHandler) {
+            NSError *err = imp_dc_unsupported_error();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                completionHandler(nil, err);
+            });
+        }
+        return;
+    }
+    if (g_orig_dca_assert) {
+        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_assert)(self, _cmd, keyId, clientDataHash, completionHandler);
+    }
+}
+
+static BOOL imp_dcd_cls_supp(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled) {
+        return NO;
+    }
+    return g_orig_dcd_cls_supp ? ((BOOL (*)(id, SEL))g_orig_dcd_cls_supp)(self, _cmd) : NO;
+}
+
+static BOOL imp_dcd_inst_supp(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled) {
+        return NO;
+    }
+    return g_orig_dcd_inst_supp ? ((BOOL (*)(id, SEL))g_orig_dcd_inst_supp)(self, _cmd) : NO;
+}
+
+static void imp_dcd_gentok(id self, SEL _cmd, void (^completionHandler)(NSData *, NSError *)) {
+    if (g_cds_cfg.enabled) {
+        if (completionHandler) {
+            NSError *err = imp_dc_unsupported_error();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                completionHandler(nil, err);
+            });
+        }
+        return;
+    }
+    if (g_orig_dcd_gentok) {
+        ((void (*)(id, SEL, void (^)(NSData *, NSError *)))g_orig_dcd_gentok)(self, _cmd, completionHandler);
+    }
 }
 
 #pragma mark - PushKit (Per-profile VoIP credential token derivation)
@@ -815,6 +933,26 @@ void cds_install_objc_hooks(void) {
         Class sfCls = NSClassFromString(CDS_NS(K_CLS_SKSTOREFRONT));
         if (sfCls) {
             g_orig_sf_country = cds_hook_inst(sfCls, @selector(countryCode), (IMP)imp_sf_country);
+            g_orig_sf_ident   = cds_hook_inst(sfCls, @selector(identifier), (IMP)imp_sf_ident);
+        }
+    }
+
+    /* DeviceCheck & AppAttest (DCAppAttestService / DCDevice unsupported state) */
+    if (g_cds_cfg.enabled) {
+        dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck", RTLD_LAZY);
+        Class dcaCls = NSClassFromString(@"DCAppAttestService");
+        if (dcaCls) {
+            g_orig_dca_cls_supp  = cds_hook_cls(dcaCls, @selector(isSupported), (IMP)imp_dca_cls_supp);
+            g_orig_dca_inst_supp = cds_hook_inst(dcaCls, @selector(isSupported), (IMP)imp_dca_inst_supp);
+            g_orig_dca_genkey    = cds_hook_inst(dcaCls, @selector(generateKeyWithCompletionHandler:), (IMP)imp_dca_genkey);
+            g_orig_dca_attest    = cds_hook_inst(dcaCls, @selector(attestKey:clientDataHash:completionHandler:), (IMP)imp_dca_attest);
+            g_orig_dca_assert    = cds_hook_inst(dcaCls, @selector(generateAssertion:clientDataHash:completionHandler:), (IMP)imp_dca_assert);
+        }
+        Class dcdCls = NSClassFromString(@"DCDevice");
+        if (dcdCls) {
+            g_orig_dcd_cls_supp  = cds_hook_cls(dcdCls, @selector(isSupported), (IMP)imp_dcd_cls_supp);
+            g_orig_dcd_inst_supp = cds_hook_inst(dcdCls, @selector(isSupported), (IMP)imp_dcd_inst_supp);
+            g_orig_dcd_gentok    = cds_hook_inst(dcdCls, @selector(generateTokenWithCompletionHandler:), (IMP)imp_dcd_gentok);
         }
     }
 

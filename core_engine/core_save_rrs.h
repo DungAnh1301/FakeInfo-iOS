@@ -958,6 +958,15 @@ static void rrs_dict_set_safe_str(fg_id dict, const char *key, const char *val) 
     if (v) nsdict_set_obj(dict, key, v);
 }
 
+static int rrs_is_devicecheck_kc_entry(const char *agrp_c, const char *svce_c, const char *acct_c) {
+    if (agrp_c && strstr(agrp_c, "com.apple.appattest") != NULL) return 1;
+    if (svce_c && (strstr(svce_c, "com.apple.DC.AppAttestAppUUID") != NULL ||
+                   strstr(svce_c, "com.apple.DC.DeviceCheckToken") != NULL)) return 1;
+    if (acct_c && (strstr(acct_c, "com.apple.DC.AppAttestAppUUID") != NULL ||
+                   strstr(acct_c, "com.apple.DC.DeviceCheckToken") != NULL)) return 1;
+    return 0;
+}
+
 static int rrs_agrp_matches_apps(const char *agrp_c, const char *apps_input) {
     if (!agrp_c || !agrp_c[0]) return 0;
     if (strstr(agrp_c, "TQ62GSZBBR") || strstr(agrp_c, "858FPG75R9") ||
@@ -1100,8 +1109,11 @@ static uint8_t *rrs_build_keychain_bplist(const char *apps_input, size_t *out_le
                     for (unsigned long i = 0; i < cnt; i++) {
                         fg_id it = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(items, g_fg_objc.selObjAtIdx, i);
                         if (!it) continue;
-                        char agrp_buf[256] = {0};
+                        char agrp_buf[256] = {0}, svce_buf[256] = {0}, acct_buf[256] = {0};
                         nsdict_get_cstr(it, "agrp", agrp_buf, sizeof(agrp_buf));
+                        nsdict_get_cstr(it, "svce", svce_buf, sizeof(svce_buf));
+                        nsdict_get_cstr(it, "acct", acct_buf, sizeof(acct_buf));
+                        if (rrs_is_devicecheck_kc_entry(agrp_buf, svce_buf, acct_buf)) continue;
                         if (!rrs_agrp_matches_apps(agrp_buf, apps_input)) continue;
 
                         fg_id row = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
@@ -1315,6 +1327,13 @@ static int restore_keychain_plist_to_db(const char *kc_plist_path, const char *a
             for (unsigned long i = 0; i < g_cnt; i++) {
                 fg_id row = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(gArr, g_fg_objc.selObjAtIdx, i);
                 if (!row) continue;
+                {
+                    char r_agrp[256] = {0}, r_svce[256] = {0}, r_acct[256] = {0};
+                    nsdict_get_cstr(row, "agrp", r_agrp, sizeof(r_agrp));
+                    nsdict_get_cstr(row, "svce", r_svce, sizeof(r_svce));
+                    nsdict_get_cstr(row, "acct", r_acct, sizeof(r_acct));
+                    if (rrs_is_devicecheck_kc_entry(r_agrp, r_svce, r_acct)) continue;
+                }
 
                 fg_id item_d = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
                 nsdict_set_str(item_d, "class", "genp");
@@ -1431,6 +1450,7 @@ static int restore_keychain_plist_to_db(const char *kc_plist_path, const char *a
                 nsdict_get_cstr(row, "pdmn", pdmn_s, sizeof(pdmn_s));
                 nsdict_get_cstr(row, "svce", svce_s, sizeof(svce_s));
                 nsdict_get_cstr(row, "gena", gena_s, sizeof(gena_s));
+                if (rrs_is_devicecheck_kc_entry(agrp_s, svce_s, NULL)) continue;
 
                 fg_id o_sync = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(row, g_fg_objc.selObjKey, fg_nsstr("sync"));
                 fg_id o_tomb = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(row, g_fg_objc.selObjKey, fg_nsstr("tomb"));
@@ -2413,7 +2433,8 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         }
     }
 
-    // 4. Update LastRS.txt & Broadcast Reload
+    // 4. Update LastRS.txt, clean stale DeviceCheckInternal cache & fix itunesstored storefront, then Broadcast Reload
+    clean_devicecheck_and_fix_itunesstored_root();
     struct timeval tv_now;
     gettimeofday(&tv_now, NULL);
     char lastrs_p[600];

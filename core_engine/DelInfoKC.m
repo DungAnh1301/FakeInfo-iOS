@@ -18,7 +18,10 @@ static NSArray<NSString *> *buildPatterns(NSString *appsCsv) {
         @"com.chainlogin",
         @"com.chainassociate",
         @"Bytemod",
-        @"T7285ECWW9.com.ookla.speedtest"
+        @"T7285ECWW9.com.ookla.speedtest",
+        @"com.apple.DC.AppAttestAppUUID",
+        @"com.apple.DC.DeviceCheckToken",
+        @"com.apple.appattest.identities"
     ]];
     if (appsCsv.length > 0) {
         NSCharacterSet *sep = [NSCharacterSet characterSetWithCharactersInString:@",; \t\r\n"];
@@ -36,14 +39,40 @@ static NSArray<NSString *> *buildPatterns(NSString *appsCsv) {
     return pats;
 }
 
+static BOOL isDeviceCheckKeychainItem(NSDictionary *item) {
+    if (![item isKindOfClass:[NSDictionary class]]) return NO;
+    NSArray<NSString *> *dcTokens = @[
+        @"com.apple.DC.AppAttestAppUUID",
+        @"com.apple.DC.DeviceCheckToken",
+        @"com.apple.appattest.identities"
+    ];
+    NSArray *fields = @[
+        item[(__bridge id)kSecAttrAccessGroup] ?: @"",
+        item[(__bridge id)kSecAttrService] ?: @"",
+        item[(__bridge id)kSecAttrAccount] ?: @"",
+        item[(__bridge id)kSecAttrLabel] ?: @""
+    ];
+    for (id f in fields) {
+        if (![f isKindOfClass:[NSString class]]) continue;
+        for (NSString *tok in dcTokens) {
+            if ([(NSString *)f rangeOfString:tok options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static BOOL itemMatchesPatterns(NSDictionary *item, NSArray<NSString *> *pats) {
     NSString *agrp = item[(__bridge id)kSecAttrAccessGroup];
     NSString *svce = item[(__bridge id)kSecAttrService];
     NSString *acct = item[(__bridge id)kSecAttrAccount];
+    NSString *labl = item[(__bridge id)kSecAttrLabel];
     for (NSString *p in pats) {
         if ([agrp isKindOfClass:[NSString class]] && [agrp rangeOfString:p options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
         if ([svce isKindOfClass:[NSString class]] && [svce rangeOfString:p options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
         if ([acct isKindOfClass:[NSString class]] && [acct rangeOfString:p options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+        if ([labl isKindOfClass:[NSString class]] && [labl rangeOfString:p options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     }
     return NO;
 }
@@ -71,6 +100,7 @@ static int cmdClean(NSString *appsCsv) {
     if (wantTikTok) {
         NSArray<NSString *> *ttGroups = @[
             @"MJ797D8U6F.com.ss.iphone.ugc.Ame",
+            @"MJ797D8U6F.com.zhiliaoapp.musically",
             @"MJ797D8U6F.com.chainlogin",
             @"MJ797D8U6F.com.zhiliaoapp.shared",
             @"MJ797D8U6F.com.chainassociate",
@@ -79,7 +109,8 @@ static int cmdClean(NSString *appsCsv) {
             @"TQ62GSZBBR.com.zhiliaoapp.musically",
             @"com.ss.iphone.ugc.Ame",
             @"com.zhiliaoapp.musically",
-            @"group.com.ss.iphone.ugc.Ame.TikTok.Bytemod"
+            @"group.com.ss.iphone.ugc.Ame.TikTok.Bytemod",
+            @"com.apple.appattest.identities"
         ];
         for (id secClass in classes) {
             for (NSString *grp in ttGroups) {
@@ -97,6 +128,48 @@ static int cmdClean(NSString *appsCsv) {
                 };
                 if (SecItemDelete((__bridge CFDictionaryRef)dq2) == errSecSuccess) {
                     secDeleted++;
+                }
+            }
+        }
+    }
+
+    // Explicitly purge DeviceCheck / AppAttest entries (com.apple.DC.AppAttestAppUUID, com.apple.DC.DeviceCheckToken) in MJ797D8U6F.* and global scope
+    NSArray<NSString *> *dcKeys = @[
+        @"com.apple.DC.AppAttestAppUUID",
+        @"com.apple.DC.DeviceCheckToken"
+    ];
+    NSArray<NSString *> *mjGroups = @[
+        @"MJ797D8U6F.*",
+        @"MJ797D8U6F.com.ss.iphone.ugc.Ame",
+        @"MJ797D8U6F.com.zhiliaoapp.musically",
+        @"MJ797D8U6F.com.zhiliaoapp.shared",
+        @"MJ797D8U6F.com.chainlogin",
+        @"MJ797D8U6F.com.chainassociate",
+        @""
+    ];
+    NSArray *dcAttrKeys = @[
+        (__bridge id)kSecAttrService,
+        (__bridge id)kSecAttrAccount,
+        (__bridge id)kSecAttrLabel
+    ];
+    for (id secClass in classes) {
+        for (NSString *dcKey in dcKeys) {
+            for (id attrKey in dcAttrKeys) {
+                for (NSString *grp in mjGroups) {
+                    NSMutableDictionary *dq = [NSMutableDictionary dictionary];
+                    dq[(__bridge id)kSecClass] = secClass;
+                    dq[attrKey] = dcKey;
+                    if (grp.length > 0) {
+                        dq[(__bridge id)kSecAttrAccessGroup] = grp;
+                    }
+                    dq[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
+                    if (SecItemDelete((__bridge CFDictionaryRef)dq) == errSecSuccess) {
+                        secDeleted++;
+                    }
+                    [dq removeObjectForKey:(__bridge id)kSecAttrSynchronizable];
+                    if (SecItemDelete((__bridge CFDictionaryRef)dq) == errSecSuccess) {
+                        secDeleted++;
+                    }
                 }
             }
         }
@@ -181,6 +254,7 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
             if ([items isKindOfClass:[NSArray class]]) {
                 for (NSDictionary *item in items) {
                     if (![item isKindOfClass:[NSDictionary class]]) continue;
+                    if (isDeviceCheckKeychainItem(item)) continue;
                     if (!itemMatchesPatterns(item, pats)) continue;
                     NSMutableDictionary *d = [NSMutableDictionary dictionary];
                     for (NSString *k in @[@"agrp", @"svce", @"acct", @"v_Data", @"pdmn", @"sync", @"tomb", @"cdat", @"mdat", @"sha1", @"musr", @"gena", @"desc", @"icmt", @"type", @"crtr"]) {
@@ -231,6 +305,7 @@ static int addItemsForClass(NSArray *items, id secClass) {
     NSArray *copyKeys = @[@"acct", @"agrp", @"gena", @"musr", @"pdmn", @"svce", @"sync", @"v_Data", @"tomb", @"desc", @"icmt", @"type", @"crtr"];
     for (NSDictionary *orig in items) {
         if (![orig isKindOfClass:[NSDictionary class]]) continue;
+        if (isDeviceCheckKeychainItem(orig)) continue;
         NSMutableDictionary *d = [NSMutableDictionary dictionary];
         d[(__bridge id)kSecClass] = orig[@"class"] ?: secClass;
         for (NSString *k in copyKeys) {

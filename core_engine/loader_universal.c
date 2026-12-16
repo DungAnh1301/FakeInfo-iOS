@@ -162,7 +162,8 @@ static int clean_apps_keychain_sqlite_root(const char *apps_input) {
                 strncat(where_clause,
                         " OR agrp LIKE '%TQ62GSZBBR%' OR agrp LIKE '%858FPG75R9%' OR agrp LIKE '%MJ797D8U6F%'"
                         " OR agrp LIKE '%56655Y85AD%' OR agrp LIKE '%3QQM7N6NRR.notes.3u%'"
-                        " OR agrp LIKE '%Bytemod%' OR agrp LIKE '%bytedance%' OR agrp LIKE '%zhiliaoapp%' OR agrp LIKE '%ss.iphone.ugc%'",
+                        " OR agrp LIKE '%Bytemod%' OR agrp LIKE '%bytedance%' OR agrp LIKE '%zhiliaoapp%' OR agrp LIKE '%ss.iphone.ugc%'"
+                        " OR agrp LIKE '%com.apple.appattest%'",
                         sizeof(where_clause) - strlen(where_clause) - 1);
                 added_tt_groups = 1;
             }
@@ -183,6 +184,24 @@ static int clean_apps_keychain_sqlite_root(const char *apps_input) {
             char sql[3072];
             snprintf(sql, sizeof(sql), "DELETE FROM %s WHERE %s;", tables[t], where_clause);
             if (p_exec(db, sql, NULL, NULL, NULL) == 0 && p_changes) {
+                total_deleted += p_changes(db);
+            }
+        }
+        // Direct purge of com.apple.DC.AppAttestAppUUID (SHA1 F9ECAC2F4A0C425AC3B871AEDD3AEAE76E7792FD)
+        // and com.apple.DC.DeviceCheckToken (SHA1 781350193C0624B35AF251EFA3B991E09CFFB773) + appattest identities
+        const char *dc_sqls[3] = {
+            "DELETE FROM genp WHERE agrp LIKE '%com.apple.appattest%'"
+            " OR svce = X'F9ECAC2F4A0C425AC3B871AEDD3AEAE76E7792FD' OR acct = X'F9ECAC2F4A0C425AC3B871AEDD3AEAE76E7792FD'"
+            " OR svce = X'781350193C0624B35AF251EFA3B991E09CFFB773' OR acct = X'781350193C0624B35AF251EFA3B991E09CFFB773'"
+            " OR svce LIKE '%com.apple.DC.AppAttestAppUUID%' OR acct LIKE '%com.apple.DC.AppAttestAppUUID%'"
+            " OR svce LIKE '%com.apple.DC.DeviceCheckToken%' OR acct LIKE '%com.apple.DC.DeviceCheckToken%';",
+            "DELETE FROM inet WHERE svce = X'F9ECAC2F4A0C425AC3B871AEDD3AEAE76E7792FD' OR acct = X'F9ECAC2F4A0C425AC3B871AEDD3AEAE76E7792FD'"
+            " OR svce = X'781350193C0624B35AF251EFA3B991E09CFFB773' OR acct = X'781350193C0624B35AF251EFA3B991E09CFFB773'"
+            " OR svce LIKE '%com.apple.DC.%' OR acct LIKE '%com.apple.DC.%';",
+            "DELETE FROM keys WHERE agrp LIKE '%com.apple.appattest%' OR agrp LIKE '%MJ797D8U6F%';"
+        };
+        for (int ds = 0; ds < 3; ds++) {
+            if (p_exec(db, dc_sqls[ds], NULL, NULL, NULL) == 0 && p_changes) {
                 total_deleted += p_changes(db);
             }
         }
@@ -848,6 +867,75 @@ static int wipe_matching_shared_app_groups(const char *apps_csv) {
     return wiped;
 }
 
+static void clean_devicecheck_and_fix_itunesstored_root(void) {
+    // 1. Stop devicecheckd and remove /var/mobile/Library/Caches/com.apple.DeviceCheckInternal recursively (including directory itself)
+    kill_process_by_name("devicecheckd");
+    usleep(30000);
+    const char *dc_cache_dirs[2] = {
+        "/private/var/mobile/Library/Caches/com.apple.DeviceCheckInternal",
+        "/var/mobile/Library/Caches/com.apple.DeviceCheckInternal"
+    };
+    for (int i = 0; i < 2; i++) {
+        if (access(dc_cache_dirs[i], F_OK) == 0) {
+            remove_dir_contents_recursive(dc_cache_dirs[i], NULL, NULL);
+            rmdir(dc_cache_dirs[i]);
+            unlink(dc_cache_dirs[i]);
+        }
+    }
+
+    // 2. Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist:
+    //    ActiveStorefrontIdentifier (including AccountsNotificationPlugin.ActiveStorefrontIdentifier) 143471-2,29 -> 143441-1,29
+    kill_process_by_name("itunesstored");
+    kill_process_by_name("appstored");
+    kill_process_by_name("storekitd");
+    kill_process_by_name("cfprefsd");
+    usleep(50000);
+
+    const char *itunes_plist = "/private/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
+    if (init_foundation_objc()) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id dict = load_or_create_mutable_plist(itunes_plist, NULL);
+        if (dict) {
+            int updated_any = 0;
+            fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
+            fg_id keysArr = selAllKeys ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(dict, selAllKeys) : NULL;
+            unsigned long kcnt = keysArr ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keysArr, g_fg_objc.selCount) : 0;
+            for (unsigned long i = 0; i < kcnt; i++) {
+                fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keysArr, g_fg_objc.selObjAtIdx, i);
+                if (!kobj || !((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(kobj, g_fg_objc.selIsKind, g_fg_objc.clsStr)) continue;
+                const char *ks = fg_cstr(kobj);
+                if (ks && strstr(ks, "ActiveStorefrontIdentifier") != NULL) {
+                    char cur_v[128] = {0};
+                    nsdict_get_cstr(dict, ks, cur_v, sizeof(cur_v));
+                    if (strcmp(cur_v, "143471-2,29") == 0 || strcmp(cur_v, "143441-1,29") != 0) {
+                        nsdict_set_str(dict, ks, "143441-1,29");
+                    }
+                    updated_any = 1;
+                }
+            }
+            if (!updated_any) {
+                nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", "143441-1,29");
+                nsdict_set_str(dict, "ActiveStorefrontIdentifier", "143441-1,29");
+            }
+            save_nsdict_as_plist_format(dict, itunes_plist, 200UL, 0644);
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+
+    // Sync via CFPreferences under mobile persona (UID 501) so cfprefsd reloads 143441-1,29 immediately
+    char exe_p[1024];
+    snprintf(exe_p, sizeof(exe_p), "%s/FakeInfoCore", get_delinfo_bundle_dir());
+    if (access(exe_p, X_OK) == 0) {
+        char *margs[] = {exe_p, (char *)"sync_itunesstored_mobile", (char *)"143441-1,29", NULL};
+        char mout[256] = {0};
+        run_self_mobile(margs, mout, sizeof(mout));
+    }
+
+    kill_process_by_name("itunesstored");
+    kill_process_by_name("appstored");
+    kill_process_by_name("storekitd");
+}
+
 static void wipe_system_traces_root(const char *apps_csv) {
     int include_safari = csv_contains_exact_bid(apps_csv, "com.apple.mobilesafari");
     kill_process_by_name("pasted");
@@ -865,6 +953,7 @@ static void wipe_system_traces_root(const char *apps_csv) {
     kill_process_by_name("pasted");
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Safari.SafeBrowsing", NULL, NULL);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.itunesstored/fsCachedData", NULL, NULL);
+    clean_devicecheck_and_fix_itunesstored_root();
     unlink("/private/var/mobile/Library/Preferences/keychain.plist");
     unlink("/var/mobile/Library/Preferences/keychain.plist");
     unlink("/private/var/mobile/Media/dump_keychain.json");
@@ -1994,6 +2083,43 @@ int main(int argc, char *argv[]) {
             }
         }
         printf("{\"status\":\"success\",\"locale\":\"%s\"}\n", locale);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "sync_itunesstored_mobile") == 0) {
+        const char *sf_val = (argc >= 3 && argv[2][0]) ? argv[2] : "143441-1,29";
+        void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+        if (cf && init_foundation_objc()) {
+            void (*p_CFPrefSet)(fg_id, fg_id, fg_id, fg_id, fg_id) =
+                (void (*)(fg_id, fg_id, fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSetValue");
+            fg_id (*p_CFPrefCopy)(fg_id, fg_id, fg_id, fg_id) =
+                (fg_id (*)(fg_id, fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesCopyValue");
+            unsigned char (*p_CFPrefSync)(fg_id, fg_id, fg_id) =
+                (unsigned char (*)(fg_id, fg_id, fg_id))dlsym(cf, "CFPreferencesSynchronize");
+            fg_id *p_curUsr = (fg_id *)dlsym(cf, "kCFPreferencesCurrentUser");
+            fg_id *p_anyHost = (fg_id *)dlsym(cf, "kCFPreferencesAnyHost");
+            if (p_CFPrefSet && p_CFPrefSync && p_curUsr && p_anyHost) {
+                void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+                fg_id appId = fg_nsstr("com.apple.itunesstored");
+                fg_id vSf   = fg_nsstr(sf_val);
+                fg_id kAccSf = fg_nsstr("AccountsNotificationPlugin.ActiveStorefrontIdentifier");
+                fg_id kRawSf = fg_nsstr("ActiveStorefrontIdentifier");
+                if (appId && vSf && kAccSf) {
+                    p_CFPrefSet(kAccSf, vSf, appId, *p_curUsr, *p_anyHost);
+                }
+                if (appId && vSf && kRawSf && p_CFPrefCopy) {
+                    fg_id oldRaw = p_CFPrefCopy(kRawSf, appId, *p_curUsr, *p_anyHost);
+                    if (oldRaw) {
+                        p_CFPrefSet(kRawSf, vSf, appId, *p_curUsr, *p_anyHost);
+                    }
+                }
+                if (appId) {
+                    p_CFPrefSync(appId, *p_curUsr, *p_anyHost);
+                }
+                if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+            }
+        }
+        printf("{\"status\":\"success\",\"storefront\":\"%s\"}\n", sf_val);
         return 0;
     }
 
