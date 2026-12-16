@@ -150,7 +150,7 @@ static CGRect imp_scr_bounds(id self, SEL _cmd) {
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0) {
         return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
     }
-    return g_orig_scr_bounds ? ((CGRect (*)(id, SEL))g_orig_scr_bounds)(self, _cmd) : CGRectZero;
+    return g_orig_scr_bounds ? ((CGRect (*)(id, SEL))g_orig_scr_bounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
 }
 
 static CGFloat imp_scr_scale(id self, SEL _cmd) {
@@ -167,7 +167,7 @@ static CGRect imp_scr_nbounds(id self, SEL _cmd) {
                           g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale,
                           g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
     }
-    return g_orig_scr_nbounds ? ((CGRect (*)(id, SEL))g_orig_scr_nbounds)(self, _cmd) : CGRectZero;
+    return g_orig_scr_nbounds ? ((CGRect (*)(id, SEL))g_orig_scr_nbounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
 }
 
 static CGFloat imp_scr_nscale(id self, SEL _cmd) {
