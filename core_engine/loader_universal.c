@@ -937,9 +937,10 @@ static void patch_itunesstored_region_usa_root(void) {
                     nsdict_set_str(dict, ks, (strlen(cur_cc) == 2) ? "US" : "USA");
                 }
             }
-            // Ensure both native AccountsNotificationPlugin.ActiveStorefrontIdentifier and ActiveStorefrontIdentifier are set to 143441-1,29
+            // Ensure both native AccountsNotificationPlugin.ActiveStorefrontIdentifier, ActiveStorefrontIdentifier, and StorefrontCountryCode are aligned to US
             nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", "143441-1,29");
             nsdict_set_str(dict, "ActiveStorefrontIdentifier", "143441-1,29");
+            nsdict_set_str(dict, "StorefrontCountryCode", "US");
             save_nsdict_as_plist_format(dict, itunes_plist, 200UL, 0644);
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
@@ -1911,6 +1912,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 }
 
 void *ipc_worker(void *arg) {
+    (void)arg;
     char *home = getenv("HOME");
     char req_file[512], resp_file[512], status_file[512];
     
@@ -1988,6 +1990,7 @@ void *ipc_worker(void *arg) {
 }
 
 static void *tcp_server_worker(void *arg) {
+    (void)arg;
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) return NULL;
     int opt = 1;
@@ -2115,8 +2118,8 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    if (argc >= 2 && strcmp(argv[1], "sync_itunesstored_mobile") == 0) {
-        const char *sf_val = (argc >= 3 && argv[2][0]) ? argv[2] : "143441-1,29";
+    if (argc >= 3 && strcmp(argv[1], "sync_itunesstored_mobile") == 0) {
+        const char *sf_val = argv[2][0] ? argv[2] : "143441-1,29";
         void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
         if (cf && init_foundation_objc()) {
             void (*p_CFPrefSet)(fg_id, fg_id, fg_id, fg_id, fg_id) =
@@ -2129,13 +2132,18 @@ int main(int argc, char *argv[]) {
                 void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
                 fg_id appId = fg_nsstr("com.apple.itunesstored");
                 fg_id vSf   = fg_nsstr(sf_val);
+                fg_id vCc   = fg_nsstr("US");
                 fg_id kAccSf = fg_nsstr("AccountsNotificationPlugin.ActiveStorefrontIdentifier");
                 fg_id kRawSf = fg_nsstr("ActiveStorefrontIdentifier");
+                fg_id kCc    = fg_nsstr("StorefrontCountryCode");
                 if (appId && vSf && kAccSf) {
                     p_CFPrefSet(kAccSf, vSf, appId, *p_curUsr, *p_anyHost);
                 }
                 if (appId && vSf && kRawSf) {
                     p_CFPrefSet(kRawSf, vSf, appId, *p_curUsr, *p_anyHost);
+                }
+                if (appId && vCc && kCc) {
+                    p_CFPrefSet(kCc, vCc, appId, *p_curUsr, *p_anyHost);
                 }
                 if (appId) {
                     p_CFPrefSync(appId, *p_curUsr, *p_anyHost);

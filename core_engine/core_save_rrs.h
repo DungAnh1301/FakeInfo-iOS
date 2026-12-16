@@ -1835,7 +1835,14 @@ static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *n
         "%s\n",
         safari_cookie_p, lsd_p, pb_manifest_p, pb_blob_p, pb_schema_p, gp1_p, gp2_p);
 
-    static const uint8_t empty_bplist[42] = "bplist00\xd0\x08\x00\x00\x00\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09";
+    static const uint8_t empty_bplist[42] = {
+        'b','p','l','i','s','t','0','0',
+        0xd0,0x08,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x09
+    };
 
     RrsZipInputEntry entries[10] = {
         {"0",    m0_bytes ? m0_bytes : empty_cookie, m0_bytes ? m0_len : sizeof(empty_cookie)},

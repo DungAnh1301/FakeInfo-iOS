@@ -14,6 +14,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Strict -fsyntax-only -Wall -Wextra check (0 warnings / 0 errors)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            core_engine/loader_universal.c
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            -Icore_engine/fakedevicesupport \
+            core_engine/fakedevicesupport/Hooks_ObjC.m
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            core_engine/DelInfoKC.m
+
       - name: Compile FakeInfo WK UIKit binary (isolated test app)
         run: |
           mkdir -p build/Payload/FakeInfoWK.app
