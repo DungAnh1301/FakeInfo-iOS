@@ -28,6 +28,7 @@ static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 #include "fake_generator.h"
 
 typedef void sqlite3;
+typedef void sqlite3_stmt;
 
 static int kill_process_by_name(const char *proc_name) {
     void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_NOW);
@@ -903,15 +904,397 @@ static void clean_devicecheck_cache_root(void) {
     fakeinfo_trace_log("[FakeInfo] Cleaned DeviceCheckInternal + AppAttest keys");
 }
 
-static void patch_itunesstored_region_usa_root(void) {
-    // Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist:
-    // ActiveStorefrontIdentifier / AccountsNotificationPlugin.ActiveStorefrontIdentifier / StorefrontIdentifier (143471-2,29 -> 143441-1,29)
-    // and StorefrontCountryCode (VNM/VN -> USA/US)
-    kill_process_by_name("itunesstored");
-    kill_process_by_name("appstored");
+static int buf_contains_bytes(const uint8_t *buf, size_t len, const void *needle, size_t nlen) {
+    if (!buf || !needle || nlen == 0 || len < nlen) return 0;
+    const uint8_t *pat = (const uint8_t *)needle;
+    size_t limit = len - nlen;
+    for (size_t i = 0; i <= limit; i++) {
+        if (buf[i] == pat[0] && memcmp(buf + i, pat, nlen) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int buf_replace_same_len(uint8_t *buf, size_t len, const void *needle, const void *repl, size_t nlen) {
+    if (!buf || !needle || !repl || nlen == 0 || len < nlen) return 0;
+    const uint8_t *pat = (const uint8_t *)needle;
+    const uint8_t *rep = (const uint8_t *)repl;
+    int hits = 0;
+    size_t i = 0;
+    while (i + nlen <= len) {
+        if (buf[i] == pat[0] && memcmp(buf + i, pat, nlen) == 0) {
+            memcpy(buf + i, rep, nlen);
+            hits++;
+            i += nlen;
+        } else {
+            i++;
+        }
+    }
+    return hits;
+}
+
+static int blob_already_has_us_storefront(const uint8_t *blob, size_t len) {
+    static const uint8_t u16le_us_6[12] = {'1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1', 0};
+    static const uint8_t u16be_us_6[12] = {0, '1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1'};
+    if (buf_contains_bytes(blob, len, "143441", 6)) return 1;
+    if (buf_contains_bytes(blob, len, u16le_us_6, sizeof(u16le_us_6))) return 1;
+    if (buf_contains_bytes(blob, len, u16be_us_6, sizeof(u16be_us_6))) return 1;
+    return 0;
+}
+
+static int patch_accounts3_blob_bytes(uint8_t *blob, size_t len, int is_country_key) {
+    if (!blob || len == 0) return 0;
+    static const uint8_t u16le_vn_sf[22] = {
+        '1', 0, '4', 0, '3', 0, '4', 0, '7', 0, '1', 0, '-', 0, '2', 0, ',', 0, '2', 0, '9', 0
+    };
+    static const uint8_t u16le_us_sf[22] = {
+        '1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1', 0, '-', 0, '1', 0, ',', 0, '2', 0, '9', 0
+    };
+    static const uint8_t u16be_vn_sf[22] = {
+        0, '1', 0, '4', 0, '3', 0, '4', 0, '7', 0, '1', 0, '-', 0, '2', 0, ',', 0, '2', 0, '9'
+    };
+    static const uint8_t u16be_us_sf[22] = {
+        0, '1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1', 0, '-', 0, '1', 0, ',', 0, '2', 0, '9'
+    };
+    static const uint8_t u16le_vn_6[12] = {'1', 0, '4', 0, '3', 0, '4', 0, '7', 0, '1', 0};
+    static const uint8_t u16le_us_6[12] = {'1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1', 0};
+    static const uint8_t u16be_vn_6[12] = {0, '1', 0, '4', 0, '3', 0, '4', 0, '7', 0, '1'};
+    static const uint8_t u16be_us_6[12] = {0, '1', 0, '4', 0, '3', 0, '4', 0, '4', 0, '1'};
+    static const uint8_t u16le_vnm[6] = {'V', 0, 'N', 0, 'M', 0};
+    static const uint8_t u16le_usa[6] = {'U', 0, 'S', 0, 'A', 0};
+    static const uint8_t u16be_vnm[6] = {0, 'V', 0, 'N', 0, 'M'};
+    static const uint8_t u16be_usa[6] = {0, 'U', 0, 'S', 0, 'A'};
+    static const uint8_t bplist_vn2[3] = {0x52, 'V', 'N'};
+    static const uint8_t bplist_us2[3] = {0x52, 'U', 'S'};
+    static const uint8_t bplist_u16_vn2[5] = {0x62, 0, 'V', 0, 'N'};
+    static const uint8_t bplist_u16_us2[5] = {0x62, 0, 'U', 0, 'S'};
+
+    int hits = 0;
+    hits += buf_replace_same_len(blob, len, "143471-2,29", "143441-1,29", 11);
+    hits += buf_replace_same_len(blob, len, u16le_vn_sf, u16le_us_sf, sizeof(u16le_vn_sf));
+    hits += buf_replace_same_len(blob, len, u16be_vn_sf, u16be_us_sf, sizeof(u16be_vn_sf));
+    hits += buf_replace_same_len(blob, len, "143471", "143441", 6);
+    hits += buf_replace_same_len(blob, len, u16le_vn_6, u16le_us_6, sizeof(u16le_vn_6));
+    hits += buf_replace_same_len(blob, len, u16be_vn_6, u16be_us_6, sizeof(u16be_vn_6));
+    hits += buf_replace_same_len(blob, len, "VNM", "USA", 3);
+    hits += buf_replace_same_len(blob, len, u16le_vnm, u16le_usa, sizeof(u16le_vnm));
+    hits += buf_replace_same_len(blob, len, u16be_vnm, u16be_usa, sizeof(u16be_vnm));
+    hits += buf_replace_same_len(blob, len, bplist_vn2, bplist_us2, sizeof(bplist_vn2));
+    hits += buf_replace_same_len(blob, len, bplist_u16_vn2, bplist_u16_us2, sizeof(bplist_u16_vn2));
+
+    if (is_country_key) {
+        static const uint8_t u16le_vn2[4] = {'V', 0, 'N', 0};
+        static const uint8_t u16le_us2[4] = {'U', 0, 'S', 0};
+        static const uint8_t u16be_vn2[4] = {0, 'V', 0, 'N'};
+        static const uint8_t u16be_us2[4] = {0, 'U', 0, 'S'};
+        if (len == 2 && memcmp(blob, "VN", 2) == 0) {
+            memcpy(blob, "US", 2);
+            hits++;
+        } else if (len == 4 && memcmp(blob, u16le_vn2, 4) == 0) {
+            memcpy(blob, u16le_us2, 4);
+            hits++;
+        } else if (len == 4 && memcmp(blob, u16be_vn2, 4) == 0) {
+            memcpy(blob, u16be_us2, 4);
+            hits++;
+        }
+    }
+    return hits;
+}
+
+static void kill_storefront_accounts_daemons(void) {
+    kill_process_by_name("accountsd");
+    kill_process_by_name("accountsred");
     kill_process_by_name("storekitd");
+    kill_process_by_name("appstored");
+    kill_process_by_name("itunesstored");
     kill_process_by_name("cfprefsd");
-    usleep(50000);
+}
+
+typedef struct {
+    int zpk;
+    int is_storefront_id;
+    int is_country_key;
+    int needs_update;
+    int needs_delete;
+    uint8_t *blob;
+    int len;
+} acc3_prop_row_t;
+
+static void patch_accounts3_storefront_usa_root(void) {
+    const char *acc_db = "/private/var/mobile/Library/Accounts/Accounts3.sqlite";
+    if (access(acc_db, F_OK) != 0 && access("/var/mobile/Library/Accounts/Accounts3.sqlite", F_OK) == 0) {
+        acc_db = "/var/mobile/Library/Accounts/Accounts3.sqlite";
+    }
+    if (access(acc_db, R_OK | W_OK) != 0) {
+        fakeinfo_trace_log("[FakeInfo] Accounts3.sqlite not accessible for storefrontID patch");
+        return;
+    }
+
+    mkdir("/private/var/mobile/Media/DelInfo", 0755);
+    chown("/private/var/mobile/Media/DelInfo", 501, 501);
+
+    char wal_src[256];
+    char shm_src[256];
+    char jrn_src[256];
+    snprintf(wal_src, sizeof(wal_src), "%s-wal", acc_db);
+    snprintf(shm_src, sizeof(shm_src), "%s-shm", acc_db);
+    snprintf(jrn_src, sizeof(jrn_src), "%s-journal", acc_db);
+
+    const char *bak_db = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.bak";
+    const char *bak_wal = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.bak-wal";
+    const char *bak_shm = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.bak-shm";
+    const char *last_db = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.last.bak";
+    const char *last_wal = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.last.bak-wal";
+    const char *last_shm = "/private/var/mobile/Media/DelInfo/Accounts3.sqlite.last.bak-shm";
+
+    if (access(bak_db, F_OK) != 0) {
+        if (copy_binary_file_501(acc_db, bak_db, 0644) != 0) {
+            fakeinfo_trace_log("[FakeInfo] ERROR: Accounts3.sqlite backup failed, aborting patch");
+            return;
+        }
+        if (access(wal_src, R_OK) == 0) copy_binary_file_501(wal_src, bak_wal, 0644);
+        if (access(shm_src, R_OK) == 0) copy_binary_file_501(shm_src, bak_shm, 0644);
+    }
+
+    unlink(last_wal);
+    unlink(last_shm);
+    if (copy_binary_file_501(acc_db, last_db, 0644) != 0 && access(bak_db, R_OK) != 0) {
+        fakeinfo_trace_log("[FakeInfo] ERROR: Accounts3.sqlite rolling backup failed, aborting patch");
+        return;
+    }
+    if (access(wal_src, R_OK) == 0) copy_binary_file_501(wal_src, last_wal, 0644);
+    if (access(shm_src, R_OK) == 0) copy_binary_file_501(shm_src, last_shm, 0644);
+
+    void *sq = dlopen("/usr/lib/libsqlite3.dylib", RTLD_NOW);
+    if (!sq) return;
+
+    int (*p_open)(const char *, sqlite3 **) =
+        (int (*)(const char *, sqlite3 **))dlsym(sq, "sqlite3_open");
+    int (*p_busy_timeout)(sqlite3 *, int) =
+        (int (*)(sqlite3 *, int))dlsym(sq, "sqlite3_busy_timeout");
+    int (*p_prepare_v2)(sqlite3 *, const char *, int, sqlite3_stmt **, const char **) =
+        (int (*)(sqlite3 *, const char *, int, sqlite3_stmt **, const char **))dlsym(sq, "sqlite3_prepare_v2");
+    int (*p_step)(sqlite3_stmt *) =
+        (int (*)(sqlite3_stmt *))dlsym(sq, "sqlite3_step");
+    int (*p_col_int)(sqlite3_stmt *, int) =
+        (int (*)(sqlite3_stmt *, int))dlsym(sq, "sqlite3_column_int");
+    const unsigned char *(*p_col_text)(sqlite3_stmt *, int) =
+        (const unsigned char *(*)(sqlite3_stmt *, int))dlsym(sq, "sqlite3_column_text");
+    const void *(*p_col_blob)(sqlite3_stmt *, int) =
+        (const void *(*)(sqlite3_stmt *, int))dlsym(sq, "sqlite3_column_blob");
+    int (*p_col_bytes)(sqlite3_stmt *, int) =
+        (int (*)(sqlite3_stmt *, int))dlsym(sq, "sqlite3_column_bytes");
+    int (*p_bind_blob)(sqlite3_stmt *, int, const void *, int, void (*)(void *)) =
+        (int (*)(sqlite3_stmt *, int, const void *, int, void (*)(void *)))dlsym(sq, "sqlite3_bind_blob");
+    int (*p_bind_int)(sqlite3_stmt *, int, int) =
+        (int (*)(sqlite3_stmt *, int, int))dlsym(sq, "sqlite3_bind_int");
+    int (*p_finalize)(sqlite3_stmt *) =
+        (int (*)(sqlite3_stmt *))dlsym(sq, "sqlite3_finalize");
+    int (*p_exec)(sqlite3 *, const char *, void *, void *, char **) =
+        (int (*)(sqlite3 *, const char *, void *, void *, char **))dlsym(sq, "sqlite3_exec");
+    int (*p_close)(sqlite3 *) =
+        (int (*)(sqlite3 *))dlsym(sq, "sqlite3_close");
+
+    if (!p_open || !p_prepare_v2 || !p_step || !p_col_int || !p_col_text || !p_col_blob ||
+        !p_col_bytes || !p_bind_blob || !p_bind_int || !p_finalize || !p_exec || !p_close) {
+        dlclose(sq);
+        return;
+    }
+
+    sqlite3 *db = NULL;
+    int sf_total = 0;
+    int sf_replaced = 0;
+    int sf_already_us = 0;
+    int sf_unmatched = 0;
+    int sf_deleted = 0;
+    int cc_replaced = 0;
+    int used_delete_fallback = 0;
+
+    if (p_open(acc_db, &db) == 0 && db) {
+        if (p_busy_timeout) p_busy_timeout(db, 2000);
+
+        size_t row_cnt = 0;
+        size_t row_cap = 16;
+        acc3_prop_row_t *rows = (acc3_prop_row_t *)calloc(row_cap, sizeof(acc3_prop_row_t));
+
+        if (rows) {
+            sqlite3_stmt *stmt = NULL;
+            const char *sql_sf = "SELECT Z_PK, ZVALUE FROM ZACCOUNTPROPERTY WHERE ZKEY = 'storefrontID';";
+            if (p_prepare_v2(db, sql_sf, -1, &stmt, NULL) == 0 && stmt) {
+                while (p_step(stmt) == 100 /* SQLITE_ROW */) {
+                    if (row_cnt >= 4096) break;
+                    if (row_cnt == row_cap) {
+                        size_t ncap = row_cap * 2;
+                        acc3_prop_row_t * tmp_r = (acc3_prop_row_t *)realloc(rows, ncap * sizeof(acc3_prop_row_t));
+                        if (!tmp_r) break;
+                        memset(tmp_r + row_cap, 0, (ncap - row_cap) * sizeof(acc3_prop_row_t));
+                        rows = tmp_r;
+                        row_cap = ncap;
+                    }
+                    int zpk = p_col_int(stmt, 0);
+                    int blen = p_col_bytes(stmt, 1);
+                    const void *bptr = (blen > 0 && blen <= 1048576) ? p_col_blob(stmt, 1) : NULL;
+                    uint8_t *bcopy = NULL;
+                    if (bptr && blen > 0) {
+                        bcopy = (uint8_t *)malloc((size_t)blen);
+                        if (bcopy) memcpy(bcopy, bptr, (size_t)blen);
+                    }
+                    rows[row_cnt].zpk = zpk;
+                    rows[row_cnt].is_storefront_id = 1;
+                    rows[row_cnt].is_country_key = 0;
+                    rows[row_cnt].blob = bcopy;
+                    rows[row_cnt].len = bcopy ? blen : 0;
+                    row_cnt++;
+                }
+                p_finalize(stmt);
+                stmt = NULL;
+            }
+
+            const char *sql_cc =
+                "SELECT Z_PK, ZKEY, ZVALUE FROM ZACCOUNTPROPERTY "
+                "WHERE ZKEY != 'storefrontID' AND ("
+                "ZKEY LIKE '%Country%' OR ZKEY LIKE '%country%' OR "
+                "ZKEY LIKE '%Storefront%' OR ZKEY LIKE '%storefront%' OR "
+                "ZKEY LIKE '%Region%' OR ZKEY LIKE '%region%');";
+            if (p_prepare_v2(db, sql_cc, -1, &stmt, NULL) == 0 && stmt) {
+                while (p_step(stmt) == 100 /* SQLITE_ROW */) {
+                    if (row_cnt >= 4096) break;
+                    if (row_cnt == row_cap) {
+                        size_t ncap = row_cap * 2;
+                        acc3_prop_row_t *tmp_r = (acc3_prop_row_t *)realloc(rows, ncap * sizeof(acc3_prop_row_t));
+                        if (!tmp_r) break;
+                        memset(tmp_r + row_cap, 0, (ncap - row_cap) * sizeof(acc3_prop_row_t));
+                        rows = tmp_r;
+                        row_cap = ncap;
+                    }
+                    int zpk = p_col_int(stmt, 0);
+                    const unsigned char *ku = p_col_text(stmt, 1);
+                    const char *ks = ku ? (const char *)ku : "";
+                    int blen = p_col_bytes(stmt, 2);
+                    const void *bptr = (blen > 0 && blen <= 1048576) ? p_col_blob(stmt, 2) : NULL;
+                    uint8_t *bcopy = NULL;
+                    if (bptr && blen > 0) {
+                        bcopy = (uint8_t *)malloc((size_t)blen);
+                        if (bcopy) memcpy(bcopy, bptr, (size_t)blen);
+                    }
+                    rows[row_cnt].zpk = zpk;
+                    rows[row_cnt].is_storefront_id = 0;
+                    rows[row_cnt].is_country_key = (strcasestr(ks, "country") != NULL) ? 1 : 0;
+                    rows[row_cnt].blob = bcopy;
+                    rows[row_cnt].len = bcopy ? blen : 0;
+                    row_cnt++;
+                }
+                p_finalize(stmt);
+                stmt = NULL;
+            }
+
+            for (size_t i = 0; i < row_cnt; i++) {
+                int hits = (rows[i].blob && rows[i].len > 0)
+                    ? patch_accounts3_blob_bytes(rows[i].blob, (size_t)rows[i].len, rows[i].is_country_key)
+                    : 0;
+                if (rows[i].is_storefront_id) {
+                    sf_total++;
+                    if (hits > 0) {
+                        rows[i].needs_update = 1;
+                        sf_replaced++;
+                    } else if (rows[i].blob && rows[i].len > 0 &&
+                               blob_already_has_us_storefront(rows[i].blob, (size_t)rows[i].len)) {
+                        sf_already_us++;
+                    } else {
+                        rows[i].needs_delete = 1;
+                        sf_unmatched++;
+                    }
+                } else if (hits > 0) {
+                    rows[i].needs_update = 1;
+                    cc_replaced++;
+                }
+            }
+
+            p_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+            for (size_t i = 0; i < row_cnt; i++) {
+                if (rows[i].needs_update && rows[i].blob && rows[i].len > 0) {
+                    sqlite3_stmt *ustmt = NULL;
+                    if (p_prepare_v2(db, "UPDATE ZACCOUNTPROPERTY SET ZVALUE = ? WHERE Z_PK = ?;", -1, &ustmt, NULL) == 0 && ustmt) {
+                        p_bind_blob(ustmt, 1, rows[i].blob, rows[i].len, NULL /* SQLITE_STATIC */);
+                        p_bind_int(ustmt, 2, rows[i].zpk);
+                        p_step(ustmt);
+                        p_finalize(ustmt);
+                    }
+                }
+            }
+
+            if (sf_unmatched > 0) {
+                used_delete_fallback = 1;
+                if (sf_replaced == 0 && sf_already_us == 0) {
+                    if (p_exec(db, "DELETE FROM ZACCOUNTPROPERTY WHERE ZKEY = 'storefrontID';", NULL, NULL, NULL) == 0) {
+                        sf_deleted = sf_unmatched;
+                    }
+                } else {
+                    for (size_t i = 0; i < row_cnt; i++) {
+                        if (rows[i].is_storefront_id && rows[i].needs_delete) {
+                            sqlite3_stmt *dstmt = NULL;
+                            if (p_prepare_v2(db, "DELETE FROM ZACCOUNTPROPERTY WHERE ZKEY = 'storefrontID' AND Z_PK = ?;", -1, &dstmt, NULL) == 0 && dstmt) {
+                                p_bind_int(dstmt, 1, rows[i].zpk);
+                                if (p_step(dstmt) == 101 /* SQLITE_DONE */) sf_deleted++;
+                                p_finalize(dstmt);
+                            }
+                        }
+                    }
+                }
+            }
+            p_exec(db, "COMMIT;", NULL, NULL, NULL);
+
+            for (size_t i = 0; i < row_cnt; i++) {
+                if (rows[i].blob) free(rows[i].blob);
+            }
+            free(rows);
+        }
+
+        p_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
+        p_close(db);
+    }
+    dlclose(sq);
+
+    chown("/private/var/mobile/Library/Accounts", 501, 501);
+    const char *acc_files[4] = {acc_db, wal_src, shm_src, jrn_src};
+    for (int i = 0; i < 4; i++) {
+        if (access(acc_files[i], F_OK) == 0) {
+            chmod(acc_files[i], 0644);
+            chown(acc_files[i], 501, 501);
+        }
+    }
+
+    // Clear storekitd & itunesstored NSURLCache so cached 143471 bag responses are evicted
+    const char *sk_caches[6] = {
+        "/private/var/mobile/Library/Caches/com.apple.storekitd/Cache.db",
+        "/private/var/mobile/Library/Caches/com.apple.storekitd/Cache.db-wal",
+        "/private/var/mobile/Library/Caches/com.apple.storekitd/Cache.db-shm",
+        "/private/var/mobile/Library/Caches/com.apple.itunesstored/Cache.db",
+        "/private/var/mobile/Library/Caches/com.apple.itunesstored/Cache.db-wal",
+        "/private/var/mobile/Library/Caches/com.apple.itunesstored/Cache.db-shm"
+    };
+    for (int i = 0; i < 6; i++) {
+        unlink(sk_caches[i]);
+    }
+    if (access("/private/var/mobile/Library/Caches/com.apple.storekitd/fsCachedData", F_OK) == 0) {
+        remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.storekitd/fsCachedData", NULL, NULL);
+    }
+
+    const char *branch_tag = used_delete_fallback ? "delete-storefrontID-rows" : "direct-blob-replace";
+    char log_buf[320];
+    snprintf(log_buf, sizeof(log_buf),
+             "[FakeInfo] Patched Accounts3.sqlite storefrontID → 143441-1,29 (%s, sf_rows=%d, sf_patched=%d, sf_us=%d, sf_deleted=%d, cc_patched=%d)",
+             branch_tag, sf_total, sf_replaced, sf_already_us, sf_deleted, cc_replaced);
+    fakeinfo_trace_log(log_buf);
+}
+
+static void patch_itunesstored_region_usa_root(void) {
+    // Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist + Accounts3.sqlite:
+    // ActiveStorefrontIdentifier / AccountsNotificationPlugin.ActiveStorefrontIdentifier / storefrontID (143471-2,29 -> 143441-1,29)
+    // and StorefrontCountryCode / appleIDCountryCode (VNM/VN -> USA/US)
+    kill_storefront_accounts_daemons();
+    usleep(60000);
 
     const char *itunes_plist = "/private/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
     if (access(itunes_plist, F_OK) != 0 && access("/var/mobile/Library/Preferences/com.apple.itunesstored.plist", F_OK) == 0) {
@@ -946,6 +1329,13 @@ static void patch_itunesstored_region_usa_root(void) {
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
 
+    kill_storefront_accounts_daemons();
+    usleep(30000);
+    patch_accounts3_storefront_usa_root();
+
+    kill_storefront_accounts_daemons();
+    usleep(40000);
+
     // Sync via CFPreferences under mobile persona (UID 501) so cfprefsd reloads 143441-1,29 immediately
     char exe_p[1024];
     snprintf(exe_p, sizeof(exe_p), "%s/FakeInfoCore", get_delinfo_bundle_dir());
@@ -955,9 +1345,11 @@ static void patch_itunesstored_region_usa_root(void) {
         run_self_mobile(margs, mout, sizeof(mout));
     }
 
-    kill_process_by_name("itunesstored");
-    kill_process_by_name("appstored");
+    kill_process_by_name("accountsd");
+    kill_process_by_name("accountsred");
     kill_process_by_name("storekitd");
+    kill_process_by_name("appstored");
+    kill_process_by_name("itunesstored");
     fakeinfo_trace_log("[FakeInfo] Patched itunesstored.plist region → USA");
 }
 
