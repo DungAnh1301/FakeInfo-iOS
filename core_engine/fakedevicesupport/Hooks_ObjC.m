@@ -14,7 +14,10 @@
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <os/lock.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -143,7 +146,12 @@ static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
     return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
 }
 
-#pragma mark - UIScreen
+#pragma mark - UIScreen, UIWindowScene, UIWindow, UIStatusBarManager & UITouch
+
+typedef struct {
+    Class cls;
+    IMP orig_bounds;
+} CDSCoordSpaceSlot;
 
 static IMP g_orig_scr_bounds = NULL;
 static IMP g_orig_scr_scale = NULL;
@@ -154,16 +162,51 @@ static IMP g_orig_scrmode_size = NULL;
 static IMP g_orig_view_safe_area = NULL;
 static IMP g_orig_tc_dispscale = NULL;
 static IMP g_orig_scr_maxfps = NULL;
-static IMP g_orig_fcs_bounds = NULL;
-static IMP g_orig_alt_cs_bounds = NULL;
 static IMP g_orig_scr_coord = NULL;
 static IMP g_orig_scr_fcoord = NULL;
-static Class g_hooked_fcs_cls = Nil;
-static Class g_hooked_alt_cs_cls = Nil;
+static IMP g_orig_wscene_coord = NULL;
+static IMP g_orig_win_bounds = NULL;
+static IMP g_orig_win_frame = NULL;
+static IMP g_orig_sbm_frame = NULL;
+static IMP g_orig_app_sb_frame = NULL;
+static IMP g_orig_touch_loc = NULL;
+static IMP g_orig_touch_prev_loc = NULL;
+
+static CDSCoordSpaceSlot g_cs_slots[8];
+static int g_cs_slot_cnt = 0;
 static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
+
+static Class g_cls_text_effects_win = Nil;
+static Class g_cls_remote_kb_win = Nil;
+static CGFloat g_cached_real_w = 0.0;
+static CGFloat g_cached_real_h = 0.0;
+
+static void cds_get_real_screen_size(CGFloat *outW, CGFloat *outH) {
+    CGFloat rw = g_cached_real_w;
+    CGFloat rh = g_cached_real_h;
+    if ((rw <= 0.0 || rh <= 0.0) && [NSThread isMainThread] && g_orig_scr_bounds) {
+        UIScreen *ms = [UIScreen mainScreen];
+        if (ms) {
+            CGRect r = ((CGRect (*)(id, SEL))g_orig_scr_bounds)(ms, @selector(bounds));
+            if (r.size.width > 0.0 && r.size.height > 0.0) {
+                rw = (r.size.width <= r.size.height) ? r.size.width : r.size.height;
+                rh = (r.size.width <= r.size.height) ? r.size.height : r.size.width;
+                g_cached_real_w = rw;
+                g_cached_real_h = rh;
+            }
+        }
+    }
+    if (rw <= 0.0) rw = 375.0;
+    if (rh <= 0.0) rh = 667.0;
+    *outW = rw;
+    *outH = rh;
+}
 
 static bool cds_has_dynamic_island(void) {
     const char *m = g_cds_cfg.fakeModel;
+    if (strcmp(m, "iPhone17,5") == 0) {
+        return false; /* iPhone 16e uses 390x844 notch */
+    }
     if (strncmp(m, "iPhone15,", 9) == 0 ||
         strncmp(m, "iPhone16,", 9) == 0 ||
         strncmp(m, "iPhone17,", 9) == 0 ||
@@ -172,6 +215,19 @@ static bool cds_has_dynamic_island(void) {
     }
     int h = (int)(g_cds_cfg.fakeScreenHeight + 0.5);
     return (h == 852 || h == 874 || h == 932 || h == 956);
+}
+
+static CGFloat cds_fake_statusbar_height(void) {
+    if (cds_has_dynamic_island()) {
+        return 54.0;
+    }
+    if (g_cds_cfg.fakeScreenHeight >= 844.0) {
+        return 47.0;
+    }
+    if (g_cds_cfg.fakeScreenHeight >= 812.0) {
+        return 44.0;
+    }
+    return 20.0;
 }
 
 static bool cds_is_promotion_model(void) {
@@ -251,8 +307,10 @@ static UIEdgeInsets imp_view_safe_area(id self, SEL _cmd) {
         [self isKindOfClass:[UIWindow class]]) {
         if (cds_has_dynamic_island()) {
             return UIEdgeInsetsMake(59.0, 0.0, 34.0, 0.0);
-        } else if (g_cds_cfg.fakeScreenHeight >= 780.0) {
+        } else if (g_cds_cfg.fakeScreenHeight >= 844.0) {
             return UIEdgeInsetsMake(47.0, 0.0, 34.0, 0.0);
+        } else if (g_cds_cfg.fakeScreenHeight >= 780.0) {
+            return UIEdgeInsetsMake(44.0, 0.0, 34.0, 0.0);
         }
     }
     return g_orig_view_safe_area
@@ -277,39 +335,59 @@ static NSInteger imp_scr_maxfps(id self, SEL _cmd) {
     return g_orig_scr_maxfps ? ((NSInteger (*)(id, SEL))g_orig_scr_maxfps)(self, _cmd) : 60;
 }
 
-static CGRect imp_fcs_bounds(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
-        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
-        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
+static const CDSCoordSpaceSlot *cds_find_cs_slot(id self) {
+    if (!self) return NULL;
+    Class c = object_getClass(self);
+    int cnt = g_cs_slot_cnt;
+    for (int i = 0; i < cnt; i++) {
+        if (g_cs_slots[i].cls == c) {
+            return &g_cs_slots[i];
+        }
     }
-    return g_orig_fcs_bounds ? ((CGRect (*)(id, SEL))g_orig_fcs_bounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
+    for (int i = 0; i < cnt; i++) {
+        if (g_cs_slots[i].cls && [c isSubclassOfClass:g_cs_slots[i].cls]) {
+            return &g_cs_slots[i];
+        }
+    }
+    return (cnt > 0) ? &g_cs_slots[0] : NULL;
 }
 
-static CGRect imp_alt_cs_bounds(id self, SEL _cmd) {
+static CGRect imp_cs_slot_bounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
         return CGRectMake(0, 0, g_cds_cfg.fakeScreenWidth, g_cds_cfg.fakeScreenHeight);
     }
-    return g_orig_alt_cs_bounds ? ((CGRect (*)(id, SEL))g_orig_alt_cs_bounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
+    const CDSCoordSpaceSlot *slot = cds_find_cs_slot(self);
+    return (slot && slot->orig_bounds)
+        ? ((CGRect (*)(id, SEL))slot->orig_bounds)(self, _cmd)
+        : CGRectMake(0, 0, 0, 0);
+}
+
+static void cds_hook_coord_space_cls(Class cls) {
+    if (!cls || cls == [UIScreen class] || [cls isSubclassOfClass:[UIView class]]) return;
+    os_unfair_lock_lock(&g_cs_lock);
+    for (int i = 0; i < g_cs_slot_cnt; i++) {
+        if (g_cs_slots[i].cls == cls) {
+            os_unfair_lock_unlock(&g_cs_lock);
+            return;
+        }
+    }
+    if (g_cs_slot_cnt < 8) {
+        IMP orig = cds_hook_inst(cls, @selector(bounds), (IMP)imp_cs_slot_bounds);
+        if (orig) {
+            int idx = g_cs_slot_cnt;
+            g_cs_slots[idx].cls = cls;
+            g_cs_slots[idx].orig_bounds = orig;
+            g_cs_slot_cnt++;
+        }
+    }
+    os_unfair_lock_unlock(&g_cs_lock);
 }
 
 static void cds_maybe_hook_coord_space_obj(id cs) {
     if (!cs) return;
-    Class cls = object_getClass(cs);
-    if (!cls || cls == [UIScreen class] || [cls isSubclassOfClass:[UIView class]]) return;
-    os_unfair_lock_lock(&g_cs_lock);
-    if (cls != g_hooked_fcs_cls && cls != g_hooked_alt_cs_cls) {
-        if (!g_hooked_fcs_cls) {
-            g_hooked_fcs_cls = cls;
-            g_orig_fcs_bounds = cds_hook_inst(cls, @selector(bounds), (IMP)imp_fcs_bounds);
-        } else if (!g_hooked_alt_cs_cls) {
-            g_hooked_alt_cs_cls = cls;
-            g_orig_alt_cs_bounds = cds_hook_inst(cls, @selector(bounds), (IMP)imp_alt_cs_bounds);
-        }
-    }
-    os_unfair_lock_unlock(&g_cs_lock);
+    cds_hook_coord_space_cls(object_getClass(cs));
 }
 
 static id imp_scr_coord(id self, SEL _cmd) {
@@ -326,6 +404,124 @@ static id imp_scr_fcoord(id self, SEL _cmd) {
         cds_maybe_hook_coord_space_obj(cs);
     }
     return cs;
+}
+
+static id imp_wscene_coord(id self, SEL _cmd) {
+    id cs = g_orig_wscene_coord ? ((id (*)(id, SEL))g_orig_wscene_coord)(self, _cmd) : nil;
+    if (cs && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
+        cds_maybe_hook_coord_space_obj(cs);
+    }
+    return cs;
+}
+
+static bool cds_is_target_fullscreen_window(id self, CGRect orig, CGFloat realW, CGFloat realH) {
+    if (!self) return false;
+    bool isSysWin = (g_cls_text_effects_win && [self isKindOfClass:g_cls_text_effects_win]) ||
+                    (g_cls_remote_kb_win && [self isKindOfClass:g_cls_remote_kb_win]);
+    if (!isSysWin && !((UIWindow *)self).isKeyWindow) {
+        if (fabs(orig.origin.x) > 1.0 || fabs(orig.origin.y) > 1.0) {
+            return false;
+        }
+    }
+    if (orig.size.width < realW - 2.0 || orig.size.height < realH - 2.0) {
+        return false;
+    }
+    return true;
+}
+
+static CGRect imp_win_bounds(id self, SEL _cmd) {
+    CGRect orig = g_orig_win_bounds
+        ? ((CGRect (*)(id, SEL))g_orig_win_bounds)(self, _cmd)
+        : CGRectMake(0, 0, 0, 0);
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        CGFloat realW = 375.0, realH = 667.0;
+        cds_get_real_screen_size(&realW, &realH);
+        if (cds_is_target_fullscreen_window(self, orig, realW, realH)) {
+            return CGRectMake(orig.origin.x, orig.origin.y,
+                              (CGFloat)g_cds_cfg.fakeScreenWidth,
+                              (CGFloat)g_cds_cfg.fakeScreenHeight);
+        }
+    }
+    return orig;
+}
+
+static CGRect imp_win_frame(id self, SEL _cmd) {
+    CGRect orig = g_orig_win_frame
+        ? ((CGRect (*)(id, SEL))g_orig_win_frame)(self, _cmd)
+        : CGRectMake(0, 0, 0, 0);
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        CGFloat realW = 375.0, realH = 667.0;
+        cds_get_real_screen_size(&realW, &realH);
+        if (cds_is_target_fullscreen_window(self, orig, realW, realH)) {
+            return CGRectMake(orig.origin.x, orig.origin.y,
+                              (CGFloat)g_cds_cfg.fakeScreenWidth,
+                              (CGFloat)g_cds_cfg.fakeScreenHeight);
+        }
+    }
+    return orig;
+}
+
+static CGRect imp_sbm_frame(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0.0, 0.0,
+                          (CGFloat)g_cds_cfg.fakeScreenWidth,
+                          cds_fake_statusbar_height());
+    }
+    return g_orig_sbm_frame
+        ? ((CGRect (*)(id, SEL))g_orig_sbm_frame)(self, _cmd)
+        : CGRectMake(0.0, 0.0, 0.0, 0.0);
+}
+
+static CGRect imp_app_sb_frame(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0.0, 0.0,
+                          (CGFloat)g_cds_cfg.fakeScreenWidth,
+                          cds_fake_statusbar_height());
+    }
+    return g_orig_app_sb_frame
+        ? ((CGRect (*)(id, SEL))g_orig_app_sb_frame)(self, _cmd)
+        : CGRectMake(0.0, 0.0, 0.0, 0.0);
+}
+
+static CGPoint cds_map_touch_point_for_caller(CGPoint pt, UIView *view, const void *ret_addr) {
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeScreenSize ||
+        g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0 ||
+        !cds_is_app_caller(ret_addr)) {
+        return pt;
+    }
+    CGFloat realW = 375.0, realH = 667.0;
+    cds_get_real_screen_size(&realW, &realH);
+    if (view != nil) {
+        CGRect vb = view.bounds;
+        if (vb.size.width < realW - 2.0 || vb.size.height < realH - 20.0) {
+            return pt;
+        }
+    }
+    pt.x = pt.x * ((CGFloat)g_cds_cfg.fakeScreenWidth / realW);
+    pt.y = pt.y * ((CGFloat)g_cds_cfg.fakeScreenHeight / realH);
+    return pt;
+}
+
+static CGPoint imp_touch_loc(id self, SEL _cmd, UIView *view) {
+    CGPoint pt = g_orig_touch_loc
+        ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_loc)(self, _cmd, view)
+        : CGPointMake(0.0, 0.0);
+    return cds_map_touch_point_for_caller(pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
+}
+
+static CGPoint imp_touch_prev_loc(id self, SEL _cmd, UIView *view) {
+    CGPoint pt = g_orig_touch_prev_loc
+        ? ((CGPoint (*)(id, SEL, UIView *))g_orig_touch_prev_loc)(self, _cmd, view)
+        : CGPointMake(0.0, 0.0);
+    return cds_map_touch_point_for_caller(pt, view, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
 #pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices)
@@ -766,6 +962,62 @@ static void imp_dcd_gentok(id self, SEL _cmd, void (^completionHandler)(NSData *
     }
 }
 
+#pragma mark - LocalAuthentication (LAContext biometryType alignment)
+
+static IMP g_orig_la_biometry = NULL;
+static IMP g_orig_la_caneval = NULL;
+
+static NSInteger cds_fake_biometry_type(void) {
+    const char *m = g_cds_cfg.fakeModel;
+    if (!m[0] || strncmp(m, "iPhone", 6) != 0) return -1;
+    int maj = 0, min = 0;
+    if (sscanf(m + 6, "%d,%d", &maj, &min) != 2) return -1;
+    if (maj < 6) return 0; /* LABiometryTypeNone */
+    if (maj <= 9) return 1; /* LABiometryTypeTouchID (5s..7 Plus) */
+    if (maj == 10) {
+        /* iPhone10,3 & iPhone10,6 = iPhone X (Face ID); 10,1/10,2/10,4/10,5 = iPhone 8/8 Plus (Touch ID) */
+        return (min == 3 || min == 6) ? 2 : 1;
+    }
+    if ((maj == 12 && min == 8) || (maj == 14 && min == 6)) {
+        return 1; /* iPhone SE 2 (12,8) & iPhone SE 3 (14,6) -> LABiometryTypeTouchID */
+    }
+    return 2; /* All other iPhone X+ models -> LABiometryTypeFaceID */
+}
+
+static NSInteger imp_la_biometry(id self, SEL _cmd) {
+    NSInteger orig = g_orig_la_biometry
+        ? ((NSInteger (*)(id, SEL))g_orig_la_biometry)(self, _cmd)
+        : 0;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSInteger bio = cds_fake_biometry_type();
+        if (bio >= 0) {
+            return bio;
+        }
+    }
+    return orig;
+}
+
+static BOOL imp_la_caneval(id self, SEL _cmd, NSInteger policy, NSError * __autoreleasing *error) {
+    NSError *localErr = nil;
+    BOOL ok = g_orig_la_caneval
+        ? ((BOOL (*)(id, SEL, NSInteger, NSError * __autoreleasing *))g_orig_la_caneval)(self, _cmd, policy, &localErr)
+        : NO;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSInteger bio = cds_fake_biometry_type();
+        if (!ok && bio > 0 && localErr && localErr.code == -6) {
+            localErr = [NSError errorWithDomain:(localErr.domain ?: @"com.apple.LocalAuthentication")
+                                           code:-7
+                                       userInfo:nil];
+        }
+    }
+    if (error) {
+        *error = localErr;
+    }
+    return ok;
+}
+
 #pragma mark - PushKit (Per-profile VoIP credential token derivation)
 
 static IMP g_orig_pk_token = NULL;
@@ -1196,7 +1448,7 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
 
-    /* UIScreen & UIWindow safeAreaInsets (caller-aware: system layout gets native SE 2 geometry, app code gets virtual geometry) */
+    /* UIScreen, UIWindowScene, UIWindow, UIStatusBarManager & UITouch (caller-aware: UIKitCore gets physical 375x667 geometry, app & MSSDK get virtual geometry) */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
         g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
@@ -1208,10 +1460,37 @@ void cds_install_objc_hooks(void) {
         g_orig_scr_coord    = cds_hook_inst(scrCls, @selector(coordinateSpace), (IMP)imp_scr_coord);
         g_orig_scr_fcoord   = cds_hook_inst(scrCls, @selector(fixedCoordinateSpace), (IMP)imp_scr_fcoord);
 
-        Class fcsCls = NSClassFromString(@"_UIScreenFixedCoordinateSpace");
-        if (fcsCls) {
-            g_hooked_fcs_cls  = fcsCls;
-            g_orig_fcs_bounds = cds_hook_inst(fcsCls, @selector(bounds), (IMP)imp_fcs_bounds);
+        cds_hook_coord_space_cls(NSClassFromString(@"_UIScreenFixedCoordinateSpace"));
+        cds_hook_coord_space_cls(NSClassFromString(@"_UIWindowSceneCoordinateSpace"));
+
+        if (@available(iOS 13.0, *)) {
+            Class wsceneCls = [UIWindowScene class];
+            if (wsceneCls) {
+                g_orig_wscene_coord = cds_hook_inst(wsceneCls, @selector(coordinateSpace), (IMP)imp_wscene_coord);
+            }
+            Class sbmCls = NSClassFromString(@"UIStatusBarManager");
+            if (sbmCls) {
+                g_orig_sbm_frame = cds_hook_inst(sbmCls, @selector(statusBarFrame), (IMP)imp_sbm_frame);
+            }
+        }
+
+        Class appCls = [UIApplication class];
+        if (appCls) {
+            g_orig_app_sb_frame = cds_hook_inst(appCls, @selector(statusBarFrame), (IMP)imp_app_sb_frame);
+        }
+
+        g_cls_text_effects_win = NSClassFromString(@"UITextEffectsWindow");
+        g_cls_remote_kb_win    = NSClassFromString(@"UIRemoteKeyboardWindow");
+        Class winCls = [UIWindow class];
+        if (winCls) {
+            g_orig_win_bounds = cds_hook_inst(winCls, @selector(bounds), (IMP)imp_win_bounds);
+            g_orig_win_frame  = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
+        }
+
+        Class touchCls = [UITouch class];
+        if (touchCls) {
+            g_orig_touch_loc      = cds_hook_inst(touchCls, @selector(locationInView:), (IMP)imp_touch_loc);
+            g_orig_touch_prev_loc = cds_hook_inst(touchCls, @selector(previousLocationInView:), (IMP)imp_touch_prev_loc);
         }
 
         Class tcCls = [UITraitCollection class];
@@ -1285,6 +1564,16 @@ void cds_install_objc_hooks(void) {
             g_orig_dcd_cls_supp  = cds_hook_cls(dcdCls, @selector(isSupported), (IMP)imp_dcd_cls_supp);
             g_orig_dcd_inst_supp = cds_hook_inst(dcdCls, @selector(isSupported), (IMP)imp_dcd_inst_supp);
             g_orig_dcd_gentok    = cds_hook_inst(dcdCls, @selector(generateTokenWithCompletionHandler:), (IMP)imp_dcd_gentok);
+        }
+    }
+
+    /* LocalAuthentication LAContext biometryType (Face ID vs Touch ID alignment) */
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel) {
+        dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication", RTLD_LAZY);
+        Class laCls = NSClassFromString(@"LAContext");
+        if (laCls) {
+            g_orig_la_biometry = cds_hook_inst(laCls, @selector(biometryType), (IMP)imp_la_biometry);
+            g_orig_la_caneval  = cds_hook_inst(laCls, @selector(canEvaluatePolicy:error:), (IMP)imp_la_caneval);
         }
     }
 
