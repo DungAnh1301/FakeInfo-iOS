@@ -415,6 +415,22 @@ static bool cds_is_system_overlay_window(id win) {
     return false;
 }
 
+static inline CGAffineTransform cds_xform_identity(void) {
+    CGAffineTransform t = { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 };
+    return t;
+}
+
+static inline CGAffineTransform cds_xform_scale(CGFloat sx, CGFloat sy) {
+    CGAffineTransform t = { sx, 0.0, 0.0, sy, 0.0, 0.0 };
+    return t;
+}
+
+static inline bool cds_xform_is_identity(CGAffineTransform t) {
+    return (fabs(t.a - 1.0) < 0.0001 && fabs(t.b) < 0.0001 &&
+            fabs(t.c) < 0.0001 && fabs(t.d - 1.0) < 0.0001 &&
+            fabs(t.tx) < 0.0001 && fabs(t.ty) < 0.0001);
+}
+
 static bool cds_is_fullscreen_target_rect(CGRect r, CGFloat realW, CGFloat realH, CGFloat fakeW, CGFloat fakeH) {
     if (fabs(r.origin.x) > 1.5 || fabs(r.origin.y) > 1.5) {
         return false;
@@ -428,7 +444,7 @@ static bool cds_should_downscale_window(UIWindow *win, CGFloat realW, CGFloat re
     if (!win || cds_is_system_overlay_window(win)) return false;
     if (fabs(fakeW - realW) < 0.5 && fabs(fakeH - realH) < 0.5) return false;
     CGAffineTransform tx = win.transform;
-    if (!CGAffineTransformIsIdentity(tx)) {
+    if (!cds_xform_is_identity(tx)) {
         CGFloat sx = realW / fakeW;
         CGFloat sy = realH / fakeH;
         return (fabs(tx.a - sx) < 0.01 && fabs(tx.d - sy) < 0.01 &&
@@ -473,13 +489,13 @@ static void cds_apply_window_downscale(UIWindow *win) {
     }
 
     g_in_win_xform = true;
-    win.transform = CGAffineTransformIdentity;
+    win.transform = cds_xform_identity();
     if (g_orig_win_setframe) {
         ((void (*)(id, SEL, CGRect))g_orig_win_setframe)(win, @selector(setFrame:), CGRectMake(0.0, 0.0, fakeW, fakeH));
     }
     win.bounds = CGRectMake(0.0, 0.0, fakeW, fakeH);
     win.center = CGPointMake(realW * 0.5, realH * 0.5);
-    win.transform = CGAffineTransformMakeScale(sx, sy);
+    win.transform = cds_xform_scale(sx, sy);
     g_in_win_xform = false;
 }
 
@@ -495,13 +511,13 @@ static void imp_win_setframe(id self, SEL _cmd, CGRect frame) {
             cds_is_fullscreen_target_rect(frame, realW, realH, fakeW, fakeH)) {
             g_in_win_xform = true;
             UIWindow *win = (UIWindow *)self;
-            win.transform = CGAffineTransformIdentity;
+            win.transform = cds_xform_identity();
             if (g_orig_win_setframe) {
                 ((void (*)(id, SEL, CGRect))g_orig_win_setframe)(self, _cmd, CGRectMake(0.0, 0.0, fakeW, fakeH));
             }
             win.bounds = CGRectMake(0.0, 0.0, fakeW, fakeH);
             win.center = CGPointMake(realW * 0.5, realH * 0.5);
-            win.transform = CGAffineTransformMakeScale(realW / fakeW, realH / fakeH);
+            win.transform = cds_xform_scale(realW / fakeW, realH / fakeH);
             g_in_win_xform = false;
             return;
         }
@@ -524,7 +540,7 @@ static CGRect imp_win_frame(id self, SEL _cmd) {
         CGFloat fakeW = (CGFloat)g_cds_cfg.fakeScreenWidth;
         CGFloat fakeH = (CGFloat)g_cds_cfg.fakeScreenHeight;
         CGAffineTransform tx = ((UIWindow *)self).transform;
-        if (!CGAffineTransformIsIdentity(tx) &&
+        if (!cds_xform_is_identity(tx) &&
             fabs(tx.a - (realW / fakeW)) < 0.01 &&
             fabs(tx.d - (realH / fakeH)) < 0.01) {
             return CGRectMake(0.0, 0.0, fakeW, fakeH);
@@ -596,7 +612,7 @@ static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView
     /* When touch belongs to a downscaled app UIWindow, UIKitCore has ALREADY inverse-transformed
        pt into (0..fakeW, 0..fakeH) matching window.bounds — return as-is to prevent double-scaling. */
     UIWindow *tw = touch ? touch.window : nil;
-    if (tw != nil && !CGAffineTransformIsIdentity(tw.transform)) {
+    if (tw != nil && !cds_xform_is_identity(tw.transform)) {
         return pt;
     }
     /* Only map touches originating on unscaled system windows (e.g. UIRemoteKeyboardWindow OTP keypad) */
@@ -608,7 +624,7 @@ static CGPoint cds_map_touch_point_for_caller(UITouch *touch, CGPoint pt, UIView
         return pt;
     }
     if (view != nil) {
-        if (!CGAffineTransformIsIdentity(view.transform)) {
+        if (!cds_xform_is_identity(view.transform)) {
             return pt;
         }
         CGRect vb = view.bounds;
