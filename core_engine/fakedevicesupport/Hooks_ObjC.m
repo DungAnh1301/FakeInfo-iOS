@@ -14,7 +14,6 @@
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
-#include <math.h>
 #include <os/lock.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,7 +145,7 @@ static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
     return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
 }
 
-#pragma mark - UIScreen, UIWindowScene, UIWindow, UIStatusBarManager & UITouch
+#pragma mark - UIScreen, UIWindowScene, UIStatusBarManager & UITouch
 
 typedef struct {
     Class cls;
@@ -165,8 +164,6 @@ static IMP g_orig_scr_maxfps = NULL;
 static IMP g_orig_scr_coord = NULL;
 static IMP g_orig_scr_fcoord = NULL;
 static IMP g_orig_wscene_coord = NULL;
-static IMP g_orig_win_bounds = NULL;
-static IMP g_orig_win_frame = NULL;
 static IMP g_orig_sbm_frame = NULL;
 static IMP g_orig_app_sb_frame = NULL;
 static IMP g_orig_touch_loc = NULL;
@@ -176,8 +173,6 @@ static CDSCoordSpaceSlot g_cs_slots[8];
 static int g_cs_slot_cnt = 0;
 static os_unfair_lock g_cs_lock = OS_UNFAIR_LOCK_INIT;
 
-static Class g_cls_text_effects_win = Nil;
-static Class g_cls_remote_kb_win = Nil;
 static CGFloat g_cached_real_w = 0.0;
 static CGFloat g_cached_real_h = 0.0;
 
@@ -366,6 +361,8 @@ static CGRect imp_cs_slot_bounds(id self, SEL _cmd) {
 
 static void cds_hook_coord_space_cls(Class cls) {
     if (!cls || cls == [UIScreen class] || [cls isSubclassOfClass:[UIView class]]) return;
+    Class wsCS = NSClassFromString(@"_UIWindowSceneCoordinateSpace");
+    if (wsCS && (cls == wsCS || [cls isSubclassOfClass:wsCS])) return;
     os_unfair_lock_lock(&g_cs_lock);
     for (int i = 0; i < g_cs_slot_cnt; i++) {
         if (g_cs_slots[i].cls == cls) {
@@ -407,62 +404,7 @@ static id imp_scr_fcoord(id self, SEL _cmd) {
 }
 
 static id imp_wscene_coord(id self, SEL _cmd) {
-    id cs = g_orig_wscene_coord ? ((id (*)(id, SEL))g_orig_wscene_coord)(self, _cmd) : nil;
-    if (cs && g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize) {
-        cds_maybe_hook_coord_space_obj(cs);
-    }
-    return cs;
-}
-
-static bool cds_is_target_fullscreen_window(id self, CGRect orig, CGFloat realW, CGFloat realH) {
-    if (!self) return false;
-    bool isSysWin = (g_cls_text_effects_win && [self isKindOfClass:g_cls_text_effects_win]) ||
-                    (g_cls_remote_kb_win && [self isKindOfClass:g_cls_remote_kb_win]);
-    if (!isSysWin && !((UIWindow *)self).isKeyWindow) {
-        if (fabs(orig.origin.x) > 1.0 || fabs(orig.origin.y) > 1.0) {
-            return false;
-        }
-    }
-    if (orig.size.width < realW - 2.0 || orig.size.height < realH - 2.0) {
-        return false;
-    }
-    return true;
-}
-
-static CGRect imp_win_bounds(id self, SEL _cmd) {
-    CGRect orig = g_orig_win_bounds
-        ? ((CGRect (*)(id, SEL))g_orig_win_bounds)(self, _cmd)
-        : CGRectMake(0, 0, 0, 0);
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
-        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
-        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        CGFloat realW = 375.0, realH = 667.0;
-        cds_get_real_screen_size(&realW, &realH);
-        if (cds_is_target_fullscreen_window(self, orig, realW, realH)) {
-            return CGRectMake(orig.origin.x, orig.origin.y,
-                              (CGFloat)g_cds_cfg.fakeScreenWidth,
-                              (CGFloat)g_cds_cfg.fakeScreenHeight);
-        }
-    }
-    return orig;
-}
-
-static CGRect imp_win_frame(id self, SEL _cmd) {
-    CGRect orig = g_orig_win_frame
-        ? ((CGRect (*)(id, SEL))g_orig_win_frame)(self, _cmd)
-        : CGRectMake(0, 0, 0, 0);
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
-        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 &&
-        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        CGFloat realW = 375.0, realH = 667.0;
-        cds_get_real_screen_size(&realW, &realH);
-        if (cds_is_target_fullscreen_window(self, orig, realW, realH)) {
-            return CGRectMake(orig.origin.x, orig.origin.y,
-                              (CGFloat)g_cds_cfg.fakeScreenWidth,
-                              (CGFloat)g_cds_cfg.fakeScreenHeight);
-        }
-    }
-    return orig;
+    return g_orig_wscene_coord ? ((id (*)(id, SEL))g_orig_wscene_coord)(self, _cmd) : nil;
 }
 
 static CGRect imp_sbm_frame(id self, SEL _cmd) {
@@ -1448,7 +1390,7 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
 
-    /* UIScreen, UIWindowScene, UIWindow, UIStatusBarManager & UITouch (caller-aware: UIKitCore gets physical 375x667 geometry, app & MSSDK get virtual geometry) */
+    /* UIScreen, UIWindowScene, UIStatusBarManager & UITouch (caller-aware: UIKitCore & UIWindow/Scene layout keep physical 375x667 geometry, app screen queries & touch telemetry get virtual geometry) */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
         g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
@@ -1461,7 +1403,6 @@ void cds_install_objc_hooks(void) {
         g_orig_scr_fcoord   = cds_hook_inst(scrCls, @selector(fixedCoordinateSpace), (IMP)imp_scr_fcoord);
 
         cds_hook_coord_space_cls(NSClassFromString(@"_UIScreenFixedCoordinateSpace"));
-        cds_hook_coord_space_cls(NSClassFromString(@"_UIWindowSceneCoordinateSpace"));
 
         if (@available(iOS 13.0, *)) {
             Class wsceneCls = [UIWindowScene class];
@@ -1477,14 +1418,6 @@ void cds_install_objc_hooks(void) {
         Class appCls = [UIApplication class];
         if (appCls) {
             g_orig_app_sb_frame = cds_hook_inst(appCls, @selector(statusBarFrame), (IMP)imp_app_sb_frame);
-        }
-
-        g_cls_text_effects_win = NSClassFromString(@"UITextEffectsWindow");
-        g_cls_remote_kb_win    = NSClassFromString(@"UIRemoteKeyboardWindow");
-        Class winCls = [UIWindow class];
-        if (winCls) {
-            g_orig_win_bounds = cds_hook_inst(winCls, @selector(bounds), (IMP)imp_win_bounds);
-            g_orig_win_frame  = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
         }
 
         Class touchCls = [UITouch class];
