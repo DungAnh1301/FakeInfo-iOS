@@ -832,10 +832,10 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         if (notInj.count > 0 || missCfg.count > 0 || effDesync.count > 0) {
             NSMutableArray *parts = [NSMutableArray array];
             if (notInj.count > 0) {
-                [parts addObject:[NSString stringWithFormat:@"• Chưa tiêm XoaInfo.dylib: %@", [self formatBidArray:notInj]]];
+                [parts addObject:[NSString stringWithFormat:@"• Chưa tiêm CoreDeviceSupport/Dylib: %@", [self formatBidArray:notInj]]];
             }
             if (missCfg.count > 0) {
-                [parts addObject:[NSString stringWithFormat:@"• Thiếu file XoaInfoConfig trong container: %@", [self formatBidArray:missCfg]]];
+                [parts addObject:[NSString stringWithFormat:@"• Thiếu cấu hình (.cdscfg) trong container: %@", [self formatBidArray:missCfg]]];
             }
             if (effDesync.count > 0) {
                 [parts addObject:[NSString stringWithFormat:@"• Lệch/lỗi Key Packaged trong container: %@", [self formatBidArray:effDesync]]];
