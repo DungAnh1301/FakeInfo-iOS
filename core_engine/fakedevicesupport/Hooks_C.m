@@ -41,6 +41,7 @@ static void *(*cds_orig_lookup_symbol)(void *, const char *) = NULL;
 static uint32_t (*cds_orig_image_count)(void) = NULL;
 static const char *(*cds_orig_get_image_name)(uint32_t) = NULL;
 static const struct mach_header *(*cds_orig_get_image_header)(uint32_t) = NULL;
+static intptr_t (*cds_orig_get_image_slide)(uint32_t) = NULL;
 static int (*cds_orig_dladdr)(const void *, Dl_info *) = NULL;
 
 /* 2.1 uname wrapper */
@@ -99,7 +100,12 @@ static int cds_write_sysctl_i32(int32_t val, void *oldp, size_t *oldlenp) {
         errno = ENOMEM;
         return -1;
     }
-    memset(oldp, 0, *oldlenp);
+    if (*oldlenp == sizeof(int64_t)) {
+        int64_t v64 = (int64_t)val;
+        memcpy(oldp, &v64, sizeof(int64_t));
+        *oldlenp = sizeof(int32_t);
+        return 0;
+    }
     memcpy(oldp, &val, sizeof(int32_t));
     *oldlenp = sizeof(int32_t);
     return 0;
@@ -587,36 +593,71 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
     return cds_orig_lookup_symbol ? cds_orig_lookup_symbol(handle, symbol) : NULL;
 }
 
-/* 2.10 Image list filters */
+/* 2.10 Image list filters (consistent 4-way index remapping, never NULL or empty) */
 static bool cds_is_self_image_name(const char *name) {
     return (name != NULL && strstr(name, "CoreDeviceSupport") != NULL);
 }
 
+static uint32_t cds_map_visible_image_index(uint32_t virtual_idx) {
+    if (!cds_orig_image_count || !cds_orig_get_image_name) return virtual_idx;
+    uint32_t real_total = cds_orig_image_count();
+    if (!g_cds_cfg.enabled || real_total == 0) return virtual_idx;
+
+    uint32_t vis = 0;
+    for (uint32_t i = 0; i < real_total; i++) {
+        const char *nm = cds_orig_get_image_name(i);
+        if (cds_is_self_image_name(nm)) {
+            continue;
+        }
+        if (vis == virtual_idx) {
+            return i;
+        }
+        vis++;
+    }
+    return 0;
+}
+
 static uint32_t cds_wrap_image_count(void) {
-    return cds_orig_image_count ? cds_orig_image_count() : 0;
+    if (!cds_orig_image_count) return 0;
+    uint32_t real_total = cds_orig_image_count();
+    if (!g_cds_cfg.enabled || !cds_orig_get_image_name) return real_total;
+
+    uint32_t vis = 0;
+    for (uint32_t i = 0; i < real_total; i++) {
+        if (!cds_is_self_image_name(cds_orig_get_image_name(i))) {
+            vis++;
+        }
+    }
+    return vis;
 }
 
 static const char *cds_wrap_get_image_name(uint32_t idx) {
-    const char *name = cds_orig_get_image_name ? cds_orig_get_image_name(idx) : NULL;
-    if (g_cds_cfg.enabled && cds_is_self_image_name(name)) {
-        return "";
-    }
-    return name;
+    if (!cds_orig_get_image_name) return NULL;
+    return cds_orig_get_image_name(cds_map_visible_image_index(idx));
 }
 
 static const struct mach_header *cds_wrap_get_image_header(uint32_t idx) {
-    const char *name = cds_orig_get_image_name ? cds_orig_get_image_name(idx) : NULL;
-    if (g_cds_cfg.enabled && cds_is_self_image_name(name)) {
-        return NULL;
-    }
-    return cds_orig_get_image_header ? cds_orig_get_image_header(idx) : NULL;
+    if (!cds_orig_get_image_header) return NULL;
+    return cds_orig_get_image_header(cds_map_visible_image_index(idx));
+}
+
+static intptr_t cds_wrap_get_image_slide(uint32_t idx) {
+    if (!cds_orig_get_image_slide) return 0;
+    return cds_orig_get_image_slide(cds_map_visible_image_index(idx));
 }
 
 static int cds_wrap_dladdr(const void *addr, Dl_info *info) {
     int rc = cds_orig_dladdr ? cds_orig_dladdr(addr, info) : 0;
     if (rc != 0 && info != NULL && g_cds_cfg.enabled && cds_is_self_image_name(info->dli_fname)) {
-        memset(info, 0, sizeof(*info));
-        return 0;
+        const char *main_name = cds_orig_get_image_name ? cds_orig_get_image_name(0) : NULL;
+        const struct mach_header *main_hdr = cds_orig_get_image_header ? cds_orig_get_image_header(0) : NULL;
+        if (main_name && main_hdr) {
+            info->dli_fname = main_name;
+            info->dli_fbase = (void *)main_hdr;
+            info->dli_sname = NULL;
+            info->dli_saddr = NULL;
+            return 1;
+        }
     }
     return rc;
 }
@@ -642,6 +683,7 @@ void cds_patch_c_apis(void) {
     cds_orig_image_count        = _dyld_image_count;
     cds_orig_get_image_name     = _dyld_get_image_name;
     cds_orig_get_image_header   = _dyld_get_image_header;
+    cds_orig_get_image_slide    = _dyld_get_image_vmaddr_slide;
     cds_orig_dladdr             = dladdr;
 
     void *gestalt = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
@@ -669,6 +711,7 @@ void cds_patch_c_apis(void) {
         { "_dyld_image_count",                    (void *)cds_wrap_image_count,      (void **)&cds_orig_image_count },
         { "_dyld_get_image_name",                 (void *)cds_wrap_get_image_name,   (void **)&cds_orig_get_image_name },
         { "_dyld_get_image_header",               (void *)cds_wrap_get_image_header, (void **)&cds_orig_get_image_header },
+        { "_dyld_get_image_vmaddr_slide",         (void *)cds_wrap_get_image_slide,  (void **)&cds_orig_get_image_slide },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 

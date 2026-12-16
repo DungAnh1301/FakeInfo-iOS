@@ -367,16 +367,23 @@ static void cds_swizzle_class(Class cls, SEL origSel, SEL swizSel) {
 static NSString *cds_rewrite_cfnetwork_ua(NSString *ua) {
     if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeVersion || ![ua isKindOfClass:[NSString class]]) return ua;
     if ([ua rangeOfString:@"CFNetwork/"].location == NSNotFound) return ua;
+
+    static NSRegularExpression *reCFN = nil;
+    static NSRegularExpression *reDar = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        reCFN = [NSRegularExpression regularExpressionWithPattern:@"CFNetwork/[0-9.]+" options:0 error:nil];
+        reDar = [NSRegularExpression regularExpressionWithPattern:@"Darwin/[0-9.]+" options:0 error:nil];
+    });
+
     NSString *res = ua;
-    if (g_cds_cfg.fakeCFNetwork[0]) {
-        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"CFNetwork/[0-9.]+" options:0 error:nil];
+    if (reCFN && g_cds_cfg.fakeCFNetwork[0]) {
         NSString *rep = [NSString stringWithFormat:@"CFNetwork/%s", g_cds_cfg.fakeCFNetwork];
-        res = [re stringByReplacingMatchesInString:res options:0 range:NSMakeRange(0, res.length) withTemplate:rep];
+        res = [reCFN stringByReplacingMatchesInString:res options:0 range:NSMakeRange(0, res.length) withTemplate:rep];
     }
-    if (g_cds_cfg.fakeDarwinRel[0]) {
-        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"Darwin/[0-9.]+" options:0 error:nil];
+    if (reDar && g_cds_cfg.fakeDarwinRel[0]) {
         NSString *rep = [NSString stringWithFormat:@"Darwin/%s", g_cds_cfg.fakeDarwinRel];
-        res = [re stringByReplacingMatchesInString:res options:0 range:NSMakeRange(0, res.length) withTemplate:rep];
+        res = [reDar stringByReplacingMatchesInString:res options:0 range:NSMakeRange(0, res.length) withTemplate:rep];
     }
     return res;
 }

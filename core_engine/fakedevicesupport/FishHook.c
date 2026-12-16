@@ -148,6 +148,9 @@ static void rebind_symbols_for_image(struct cds_rebindings_entry *rebindings,
     if (dladdr(header, &info) == 0) {
         return;
     }
+    if (info.dli_fname && strstr(info.dli_fname, "CoreDeviceSupport") != NULL) {
+        return;
+    }
 
     segment_command_t *cur_seg_cmd = NULL;
     segment_command_t *linkedit_segment = NULL;
