@@ -170,6 +170,23 @@ static long long sysctlInt64Probe(const char *name, BOOL bypassHook) {
     return -1;
 }
 
+static BOOL sysctlUInt32Probe(const char *name, BOOL bypassHook, uint32_t *outVal) {
+    SysctlByNameFn fn = bypassHook ? (SysctlByNameFn)dlsym(RTLD_DEFAULT, "sysctlbyname") : NULL;
+    uint32_t v32 = 0;
+    size_t sz = sizeof(v32);
+    if ((fn ? fn(name, &v32, &sz, NULL, 0) : sysctlbyname(name, &v32, &sz, NULL, 0)) == 0) {
+        if (outVal) *outVal = v32;
+        return YES;
+    }
+    uint64_t v64 = 0;
+    sz = sizeof(v64);
+    if ((fn ? fn(name, &v64, &sz, NULL, 0) : sysctlbyname(name, &v64, &sz, NULL, 0)) == 0) {
+        if (outVal) *outVal = (uint32_t)v64;
+        return YES;
+    }
+    return NO;
+}
+
 static long long sysctlBootTimeProbe(BOOL bypassHook) {
     SysctlFn fn = bypassHook ? (SysctlFn)dlsym(RTLD_DEFAULT, "sysctl") : NULL;
     struct timeval bt = {0};
@@ -289,6 +306,7 @@ static NSString *probeIOKitAcceleratorAndModel(void) {
     void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (!h) return @"(no IOKit)";
     IOServiceMatchingFn fnMatch = (IOServiceMatchingFn)dlsym(h, "IOServiceMatching");
+    IOServiceMatchingFn fnNameMatch = (IOServiceMatchingFn)dlsym(h, "IOServiceNameMatching");
     IOServiceGetMatchingServiceFn fnGetSvc = (IOServiceGetMatchingServiceFn)dlsym(h, "IOServiceGetMatchingService");
     IOObjectCopyClassFn fnCopyCls = (IOObjectCopyClassFn)dlsym(h, "IOObjectCopyClass");
     IORegCreateCFPropFn fnProp = (IORegCreateCFPropFn)dlsym(h, "IORegistryEntryCreateCFProperty");
@@ -296,7 +314,19 @@ static NSString *probeIOKitAcceleratorAndModel(void) {
     if (!fnMatch || !fnGetSvc || !fnCopyCls || !fnProp || !fnRel) return @"(err)";
 
     NSString *agxClass = @"(none)";
-    io_object_t acc = fnGetSvc(0, fnMatch("IOAccelerator"));
+    io_object_t acc = 0;
+    const char * const kGpuClasses[] = { "IOGPU", "AGXAccelerator", "IOAcceleratorES", "IOAccelerator" };
+    for (size_t i = 0; i < sizeof(kGpuClasses) / sizeof(kGpuClasses[0]) && !acc; i++) {
+        CFMutableDictionaryRef m = fnMatch(kGpuClasses[i]);
+        if (m) acc = fnGetSvc(0, m);
+    }
+    if (!acc && fnNameMatch) {
+        const char * const kGpuNames[] = { "sgx", "gpu" };
+        for (size_t i = 0; i < sizeof(kGpuNames) / sizeof(kGpuNames[0]) && !acc; i++) {
+            CFMutableDictionaryRef m = fnNameMatch(kGpuNames[i]);
+            if (m) acc = fnGetSvc(0, m);
+        }
+    }
     if (acc) {
         CFStringRef clsRef = fnCopyCls(acc);
         if (clsRef) {
@@ -646,8 +676,9 @@ static NSString *evaluateFieldStatus(NSString *api, NSString *origVal, NSString 
     addField(@"sysctl hw.ncpu", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.ncpu", bypassHook)]);
     addField(@"sysctl hw.cputype", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.cputype", bypassHook)]);
     addField(@"sysctl hw.cpusubtype", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.cpusubtype", bypassHook)]);
-    long long cpuFam = sysctlInt64Probe("hw.cpufamily", bypassHook);
-    addField(@"sysctl hw.cpufamily (HEX)", cpuFam > 0 ? [NSString stringWithFormat:@"0x%08X", (uint32_t)cpuFam] : @"(err)");
+    uint32_t cpuFam = 0;
+    BOOL hasCpuFam = sysctlUInt32Probe("hw.cpufamily", bypassHook, &cpuFam);
+    addField(@"sysctl hw.cpufamily (HEX)", hasCpuFam ? [NSString stringWithFormat:@"0x%08X", cpuFam] : @"(err)");
     addField(@"sysctl hw.l2cachesize (MB)", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.l2cachesize", bypassHook) / (1024LL * 1024LL)]);
     addField(@"sysctl hw.l1dcachesize (KB)", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.l1dcachesize", bypassHook) / 1024LL]);
     addField(@"sysctl hw.l1icachesize (KB)", [NSString stringWithFormat:@"%lld", sysctlInt64Probe("hw.l1icachesize", bypassHook) / 1024LL]);
