@@ -2,16 +2,31 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.security.exception.files.absolute-path.read-write</key>
+	<array>
+		<string>/</string>
+	</array>
+	<key>com.apple.developer.networking.wifi-info</key>
+	<true/>
 	<key>com.apple.private.MobileGestalt.AllowedProtectedKeys</key>
 	<array>
 		<string>SerialNumber</string>
 		<string>UniqueDeviceID</string>
 		<string>InternationalMobileEquipmentIdentity</string>
+		<string>InternationalMobileEquipmentIdentity2</string>
+		<string>MobileEquipmentIdentifier</string>
 		<string>WifiAddress</string>
 		<string>BluetoothAddress</string>
 		<string>UniqueChipID</string>
 		<string>ProductType</string>
+		<string>MarketingName</string>
+		<string>HardwarePlatform</string>
 		<string>BuildVersion</string>
+		<string>PlatformUUID</string>
 	</array>
 </dict>
 </plist>

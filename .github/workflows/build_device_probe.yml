@@ -1,4 +1,4 @@
-name: Build DeviceProbe.ipa (iOS Info Checker)
+name: Build DeviceProbe.tipa (iOS Info Checker)
 
 on:
   push:
@@ -12,31 +12,50 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile DeviceProbe (arm64 iOS)
+      - name: Install ldid & Compile DeviceProbe (arm64 iOS, 68 fields)
         run: |
+          set -euo pipefail
+          if ! command -v ldid >/dev/null 2>&1; then
+            brew install ldid
+          fi
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          mkdir -p build_probe/Payload/DeviceProbe.app
-          clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 \
-            -fobjc-arc -O2 \
-            -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreTelephony \
-            -framework AdSupport -framework WebKit -framework SystemConfiguration \
+          rm -rf build_probe releases
+          mkdir -p build_probe/Payload/DeviceProbe.app releases
+
+          clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -O2 \
+            -isysroot "$SDK_PATH" \
+            -framework UIKit -framework CoreGraphics -framework CoreTelephony -framework AdSupport \
+            -framework WebKit -framework SystemConfiguration -framework CFNetwork -framework Metal \
+            -framework Foundation \
             device_probe/main.m -o build_probe/Payload/DeviceProbe.app/DeviceProbe
+
           cp device_probe/Info.plist build_probe/Payload/DeviceProbe.app/Info.plist
-          codesign -f -s - --entitlements device_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe
-          mkdir -p releases
+          printf 'APPL????' > build_probe/Payload/DeviceProbe.app/PkgInfo
+          chmod 0755 build_probe/Payload/DeviceProbe.app/DeviceProbe
+
+          ldid -Sdevice_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe
+          ldid -e build_probe/Payload/DeviceProbe.app/DeviceProbe
+
           cd build_probe && zip -r ../releases/DeviceProbe.tipa Payload
           cp ../releases/DeviceProbe.tipa ../releases/DeviceProbe.ipa
+          unzip -l ../releases/DeviceProbe.tipa
+          shasum -a 256 ../releases/DeviceProbe.tipa
 
       - name: Publish DeviceProbe.tipa to GitHub Release (probe)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if gh release view probe >/dev/null 2>&1; then
             gh release upload probe releases/DeviceProbe.tipa releases/DeviceProbe.ipa --clobber
           else
-            gh release create probe releases/DeviceProbe.tipa releases/DeviceProbe.ipa --prerelease --title "DeviceProbe.tipa" --notes "Standalone iOS API + MobileGestalt vs Plist comparison tool"
+            gh release create probe releases/DeviceProbe.tipa releases/DeviceProbe.ipa \
+              --prerelease \
+              --title "DeviceProbe.tipa" \
+              --notes "Standalone iOS Original vs Fake comparison tool (68 fields, auto-baseline + stealth checks)"
           fi
+          gh release view probe --json tagName,assets
