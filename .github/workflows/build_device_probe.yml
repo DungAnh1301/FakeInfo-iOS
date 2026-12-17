@@ -2,6 +2,8 @@ name: Build DeviceProbe.tipa (iOS Info Checker)
 
 on:
   push:
+    branches:
+      - device-probe
     paths:
       - 'device_probe/**'
       - '.github/workflows/build_device_probe.yml'
@@ -12,33 +14,30 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ldid & Compile DeviceProbe (arm64 iOS, 68 fields)
+      - name: Compile & Sign DeviceProbe (arm64 iOS, 68 fields)
         run: |
           set -euo pipefail
-          if ! command -v ldid >/dev/null 2>&1; then
-            brew install ldid
-          fi
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           rm -rf build_probe releases
           mkdir -p build_probe/Payload/DeviceProbe.app releases
 
-          clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -O2 \
-            -isysroot "$SDK_PATH" \
-            -framework UIKit -framework CoreGraphics -framework CoreTelephony -framework AdSupport \
-            -framework WebKit -framework SystemConfiguration -framework CFNetwork -framework Metal \
-            -framework Foundation \
+          xcrun -sdk iphoneos clang -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 -Wall -Wextra -Wno-deprecated-declarations \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreTelephony \
+            -framework AdSupport -framework WebKit -framework SystemConfiguration \
+            -framework CFNetwork -framework Metal \
             device_probe/main.m -o build_probe/Payload/DeviceProbe.app/DeviceProbe
 
           cp device_probe/Info.plist build_probe/Payload/DeviceProbe.app/Info.plist
           printf 'APPL????' > build_probe/Payload/DeviceProbe.app/PkgInfo
           chmod 0755 build_probe/Payload/DeviceProbe.app/DeviceProbe
 
-          ldid -Sdevice_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe
-          ldid -e build_probe/Payload/DeviceProbe.app/DeviceProbe
+          codesign -f -s - --entitlements device_probe/entitlements.plist build_probe/Payload/DeviceProbe.app/DeviceProbe
+          codesign -d --entitlements :- build_probe/Payload/DeviceProbe.app/DeviceProbe
 
           cd build_probe && zip -r ../releases/DeviceProbe.tipa Payload
           cp ../releases/DeviceProbe.tipa ../releases/DeviceProbe.ipa
