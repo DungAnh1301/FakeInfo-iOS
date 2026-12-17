@@ -34,6 +34,8 @@
 
 typedef void (*cds_dyld_image_cb_t)(const struct mach_header *, intptr_t);
 typedef void (*cds_objc_loadimg_cb_t)(const struct mach_header *);
+typedef mach_port_t cds_io_obj_t;
+typedef char cds_io_name_t[128];
 
 /* Original function pointers */
 static int (*cds_orig_uname)(struct utsname *) = NULL;
@@ -70,6 +72,10 @@ static int (*cds_orig_statfs)(const char *, struct statfs *) = NULL;
 static int (*cds_orig_fstatfs)(int, struct statfs *) = NULL;
 static int (*cds_orig_statvfs)(const char *, struct statvfs *) = NULL;
 static int (*cds_orig_fstatvfs)(int, struct statvfs *) = NULL;
+static kern_return_t (*cds_orig_io_get_cls)(cds_io_obj_t, cds_io_name_t) = NULL;
+static CFStringRef (*cds_orig_io_copy_cls)(cds_io_obj_t) = NULL;
+static CFTypeRef (*cds_orig_io_prop1)(cds_io_obj_t, CFStringRef, CFAllocatorRef, uint32_t) = NULL;
+static kern_return_t (*cds_orig_io_prop2)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
 
@@ -78,6 +84,10 @@ static char g_sym_mg1[32] = {0};
 static char g_sym_mg2[32] = {0};
 static char g_sym_objc_load[32] = {0};
 static char g_sym_os_avail[32] = {0};
+static char g_sym_io_getcls[24] = {0};
+static char g_sym_io_cpycls[24] = {0};
+static char g_sym_io_prop1[40] = {0};
+static char g_sym_io_prop2[40] = {0};
 
 static char g_mg_prodtype[24], g_mg_hwmodel[24], g_mg_hwplat[24], g_mg_mktname[24];
 static char g_mg_buildver[24], g_mg_prodbuild[24], g_mg_prodver[24];
@@ -91,6 +101,10 @@ static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_sym_mg2,       K_SYM_MG2);
     CDS_DEC_BUF(g_sym_objc_load, K_SYM_OBJC_LOADIMG);
     CDS_DEC_BUF(g_sym_os_avail,  K_SYM_OS_AVAIL_MEM);
+    CDS_DEC_BUF(g_sym_io_getcls, K_SYM_IO_GETCLS);
+    CDS_DEC_BUF(g_sym_io_cpycls, K_SYM_IO_CPYCLS);
+    CDS_DEC_BUF(g_sym_io_prop1,  K_SYM_IO_PROP1);
+    CDS_DEC_BUF(g_sym_io_prop2,  K_SYM_IO_PROP2);
 
     CDS_DEC_BUF(g_mg_prodtype,  K_MG_PRODTYPE);
     CDS_DEC_BUF(g_mg_hwmodel,   K_MG_HWMODEL);
@@ -949,6 +963,190 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
     return cds_orig_mg_get_err ? cds_orig_mg_get_err(key, err) : NULL;
 }
 
+/* 2.8b IOKit IOAccelerator & IOPlatformExpertDevice spoofing (dlopen/dlsym, 0 added LC_LOAD_DYLIB, app-caller only) */
+static const char *cds_fake_agx_class_for_profile(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+        return "AGXAcceleratorG16P";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
+        return "AGXAcceleratorG15P";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) || strncmp(model, "iPhone14,", 9) == 0) {
+        return "AGXAcceleratorG14P";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) || strncmp(model, "iPhone13,", 9) == 0) {
+        return "AGXAcceleratorG13P";
+    }
+    return "AGXAcceleratorG12P";
+}
+
+static const char *cds_fake_agx_metal_for_profile(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+        return "AGXMetalG16P";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
+        return "AGXMetalG15P";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) || strncmp(model, "iPhone14,", 9) == 0) {
+        return "AGXMetalA15";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) || strncmp(model, "iPhone13,", 9) == 0) {
+        return "AGXMetalA14";
+    }
+    return "AGXMetalA13";
+}
+
+static CFTypeRef cds_sanitize_iokit_value(CFStringRef key, CFTypeRef val) {
+    if (!val) return NULL;
+    char kbuf[128] = {0};
+    if (key) {
+        CFStringGetCString(key, kbuf, sizeof(kbuf), kCFStringEncodingUTF8);
+    }
+
+    if (strcmp(kbuf, "IOPlatformUUID") == 0 && g_cds_cfg.fakePlatformUUID[0]) {
+        CFStringRef rep = CFStringCreateWithCString(kCFAllocatorDefault, g_cds_cfg.fakePlatformUUID, kCFStringEncodingUTF8);
+        if (rep) {
+            CFRelease(val);
+            return rep;
+        }
+    }
+    if (strcmp(kbuf, "IOPlatformSerialNumber") == 0 && g_cds_cfg.fakeSerial[0]) {
+        CFStringRef rep = CFStringCreateWithCString(kCFAllocatorDefault, g_cds_cfg.fakeSerial, kCFStringEncodingUTF8);
+        if (rep) {
+            CFRelease(val);
+            return rep;
+        }
+    }
+    if (strcmp(kbuf, "serial-number") == 0 && g_cds_cfg.fakeSerial[0] && CFGetTypeID(val) == CFDataGetTypeID()) {
+        CFDataRef rep = CFDataCreate(kCFAllocatorDefault,
+                                     (const UInt8 *)g_cds_cfg.fakeSerial,
+                                     (CFIndex)(strlen(g_cds_cfg.fakeSerial) + 1));
+        if (rep) {
+            CFRelease(val);
+            return rep;
+        }
+    }
+    if (strcmp(kbuf, "model") == 0 && g_cds_cfg.fakeModel[0]) {
+        if (CFGetTypeID(val) == CFDataGetTypeID()) {
+            const UInt8 *ptr = CFDataGetBytePtr((CFDataRef)val);
+            CFIndex dlen = CFDataGetLength((CFDataRef)val);
+            if (ptr && dlen >= 6 && memcmp(ptr, "iPhone", 6) == 0) {
+                CFDataRef rep = CFDataCreate(kCFAllocatorDefault,
+                                             (const UInt8 *)g_cds_cfg.fakeModel,
+                                             (CFIndex)(strlen(g_cds_cfg.fakeModel) + 1));
+                if (rep) {
+                    CFRelease(val);
+                    return rep;
+                }
+            }
+        } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
+            NSString *ms = (__bridge NSString *)val;
+            if ([ms hasPrefix:@"iPhone"]) {
+                CFStringRef rep = CFStringCreateWithCString(kCFAllocatorDefault, g_cds_cfg.fakeModel, kCFStringEncodingUTF8);
+                if (rep) {
+                    CFRelease(val);
+                    return rep;
+                }
+            }
+        }
+    }
+    if (strcmp(kbuf, "target-type") == 0 && g_cds_cfg.fakeInterModel[0] && CFGetTypeID(val) == CFDataGetTypeID()) {
+        CFDataRef rep = CFDataCreate(kCFAllocatorDefault,
+                                     (const UInt8 *)g_cds_cfg.fakeInterModel,
+                                     (CFIndex)(strlen(g_cds_cfg.fakeInterModel) + 1));
+        if (rep) {
+            CFRelease(val);
+            return rep;
+        }
+    }
+
+    if (CFGetTypeID(val) == CFStringGetTypeID()) {
+        NSString *s = (__bridge NSString *)val;
+        NSString *out = s;
+        NSString *agxCls = [NSString stringWithUTF8String:cds_fake_agx_class_for_profile()];
+        NSString *agxMtl = [NSString stringWithUTF8String:cds_fake_agx_metal_for_profile()];
+        if (agxCls && [out rangeOfString:@"AGXAcceleratorG12"].location != NSNotFound) {
+            out = [out stringByReplacingOccurrencesOfString:@"AGXAcceleratorG12P" withString:agxCls];
+            out = [out stringByReplacingOccurrencesOfString:@"AGXAcceleratorG12"  withString:agxCls];
+        }
+        if (agxMtl && ([out rangeOfString:@"AGXMetalA13"].location != NSNotFound ||
+                       [out rangeOfString:@"AGXMetalG12"].location != NSNotFound)) {
+            out = [out stringByReplacingOccurrencesOfString:@"AGXMetalA13"  withString:agxMtl];
+            out = [out stringByReplacingOccurrencesOfString:@"AGXMetalG12P" withString:agxMtl];
+            out = [out stringByReplacingOccurrencesOfString:@"AGXMetalG12"  withString:agxMtl];
+        }
+        if (g_cds_cfg.fakeInterModel[0] && [out rangeOfString:@"D79AP"].location != NSNotFound) {
+            NSString *im = [NSString stringWithUTF8String:g_cds_cfg.fakeInterModel];
+            if (im) out = [out stringByReplacingOccurrencesOfString:@"D79AP" withString:im];
+        }
+        if (g_cds_cfg.fakeModel[0] && [out isEqualToString:@"iPhone12,8"]) {
+            NSString *fm = [NSString stringWithUTF8String:g_cds_cfg.fakeModel];
+            if (fm) out = fm;
+        }
+        if (out != s && ![out isEqualToString:s]) {
+            CFRelease(val);
+            return (__bridge_retained CFStringRef)out;
+        }
+    }
+    return val;
+}
+
+static kern_return_t cds_wrap_io_get_cls(cds_io_obj_t object, cds_io_name_t className) {
+    kern_return_t kr = cds_orig_io_get_cls ? cds_orig_io_get_cls(object, className) : KERN_FAILURE;
+    if (kr == KERN_SUCCESS && className && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if (strncmp(className, "AGXAcceleratorG12", 17) == 0) {
+            strlcpy(className, cds_fake_agx_class_for_profile(), sizeof(cds_io_name_t));
+        }
+    }
+    return kr;
+}
+
+static CFStringRef cds_wrap_io_copy_cls(cds_io_obj_t object) {
+    CFStringRef orig = cds_orig_io_copy_cls ? cds_orig_io_copy_cls(object) : NULL;
+    if (orig && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (CFStringRef)cds_sanitize_iokit_value(NULL, orig);
+    }
+    return orig;
+}
+
+static CFTypeRef cds_wrap_io_prop1(cds_io_obj_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
+    CFTypeRef orig = cds_orig_io_prop1 ? cds_orig_io_prop1(entry, key, allocator, options) : NULL;
+    if (orig && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_sanitize_iokit_value(key, orig);
+    }
+    return orig;
+}
+
+static kern_return_t cds_wrap_io_prop2(cds_io_obj_t entry, CFMutableDictionaryRef *properties, CFAllocatorRef allocator, uint32_t options) {
+    kern_return_t kr = cds_orig_io_prop2 ? cds_orig_io_prop2(entry, properties, allocator, options) : KERN_FAILURE;
+    if (kr == KERN_SUCCESS && properties && *properties && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSMutableDictionary *dict = (__bridge NSMutableDictionary *)(*properties);
+        NSArray *keys = [dict allKeys];
+        for (id k in keys) {
+            if (![k isKindOfClass:[NSString class]]) continue;
+            CFTypeRef rawVal = CFDictionaryGetValue(*properties, (__bridge const void *)k);
+            if (!rawVal) continue;
+            CFRetain(rawVal);
+            CFTypeRef cleanVal = cds_sanitize_iokit_value((__bridge CFStringRef)k, rawVal);
+            if (cleanVal) {
+                CFDictionarySetValue(*properties, (__bridge const void *)k, cleanVal);
+                CFRelease(cleanVal);
+            }
+        }
+    }
+    return kr;
+}
+
 extern void *cds_mtl_dlsym_intercept(const char *symbol);
 
 static size_t cds_wrap_os_proc_avail(void);
@@ -980,6 +1178,18 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_fstatvfs && strcmp(symbol, "fstatvfs") == 0) {
             return (void *)&cds_wrap_fstatvfs;
+        }
+        if (cds_orig_io_get_cls && g_sym_io_getcls[0] && strcmp(symbol, g_sym_io_getcls) == 0) {
+            return (void *)&cds_wrap_io_get_cls;
+        }
+        if (cds_orig_io_copy_cls && g_sym_io_cpycls[0] && strcmp(symbol, g_sym_io_cpycls) == 0) {
+            return (void *)&cds_wrap_io_copy_cls;
+        }
+        if (cds_orig_io_prop1 && g_sym_io_prop1[0] && strcmp(symbol, g_sym_io_prop1) == 0) {
+            return (void *)&cds_wrap_io_prop1;
+        }
+        if (cds_orig_io_prop2 && g_sym_io_prop2[0] && strcmp(symbol, g_sym_io_prop2) == 0) {
+            return (void *)&cds_wrap_io_prop2;
         }
         void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
         if (mtl_fn != NULL) {
@@ -1354,6 +1564,10 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_fstatfs,          (const void *)cds_orig_fstatfs },
         { (const void *)&cds_wrap_statvfs,          (const void *)cds_orig_statvfs },
         { (const void *)&cds_wrap_fstatvfs,         (const void *)cds_orig_fstatvfs },
+        { (const void *)&cds_wrap_io_get_cls,       (const void *)cds_orig_io_get_cls },
+        { (const void *)&cds_wrap_io_copy_cls,      (const void *)cds_orig_io_copy_cls },
+        { (const void *)&cds_wrap_io_prop1,         (const void *)cds_orig_io_prop1 },
+        { (const void *)&cds_wrap_io_prop2,         (const void *)cds_orig_io_prop2 },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1460,6 +1674,24 @@ void cds_patch_c_apis(void) {
         cds_orig_os_proc_avail = (size_t (*)(void))cds_orig_lookup_symbol(RTLD_DEFAULT, g_sym_os_avail);
     }
 
+    char iokit_lib_path[64] = {0};
+    CDS_DEC_BUF(iokit_lib_path, K_LIB_IOKIT);
+    void *iokit_h = dlopen(iokit_lib_path, RTLD_LAZY);
+    if (iokit_h) {
+        if (g_sym_io_getcls[0]) {
+            cds_orig_io_get_cls = (kern_return_t (*)(cds_io_obj_t, cds_io_name_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_getcls);
+        }
+        if (g_sym_io_cpycls[0]) {
+            cds_orig_io_copy_cls = (CFStringRef (*)(cds_io_obj_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_cpycls);
+        }
+        if (g_sym_io_prop1[0]) {
+            cds_orig_io_prop1 = (CFTypeRef (*)(cds_io_obj_t, CFStringRef, CFAllocatorRef, uint32_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_prop1);
+        }
+        if (g_sym_io_prop2[0]) {
+            cds_orig_io_prop2 = (kern_return_t (*)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_prop2);
+        }
+    }
+
     struct cds_rebinding rebinds[] = {
         { "uname",                                (void *)cds_wrap_uname,            (void **)&cds_orig_uname },
         { "sysctlbyname",                         (void *)cds_wrap_sysctlbyname,     (void **)&cds_orig_sysctlbyname },
@@ -1494,6 +1726,10 @@ void cds_patch_c_apis(void) {
         { "fstatfs",                              (void *)cds_wrap_fstatfs,          (void **)&cds_orig_fstatfs },
         { "statvfs",                              (void *)cds_wrap_statvfs,          (void **)&cds_orig_statvfs },
         { "fstatvfs",                             (void *)cds_wrap_fstatvfs,         (void **)&cds_orig_fstatvfs },
+        { g_sym_io_getcls,                        (void *)cds_wrap_io_get_cls,       (void **)&cds_orig_io_get_cls },
+        { g_sym_io_cpycls,                        (void *)cds_wrap_io_copy_cls,      (void **)&cds_orig_io_copy_cls },
+        { g_sym_io_prop1,                         (void *)cds_wrap_io_prop1,         (void **)&cds_orig_io_prop1 },
+        { g_sym_io_prop2,                         (void *)cds_wrap_io_prop2,         (void **)&cds_orig_io_prop2 },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 
