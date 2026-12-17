@@ -906,6 +906,8 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
     return cds_orig_mg_get_err ? cds_orig_mg_get_err(key, err) : NULL;
 }
 
+extern void *cds_mtl_dlsym_intercept(const char *symbol);
+
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
     if (symbol && g_cds_cfg.enabled) {
@@ -914,6 +916,10 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (g_sym_mg2[0] && strcmp(symbol, g_sym_mg2) == 0) {
             return (void *)&cds_wrap_mg_get_err;
+        }
+        void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
+        if (mtl_fn != NULL) {
+            return mtl_fn;
         }
     }
     return cds_orig_lookup_symbol ? cds_orig_lookup_symbol(handle, symbol) : NULL;

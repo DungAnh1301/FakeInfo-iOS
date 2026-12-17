@@ -9,11 +9,13 @@
 #import <objc/runtime.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
+#import "FishHook.h"
 #import "IDFV.h"
 #import "Hooks_C.h"
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <os/lock.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -143,6 +145,212 @@ static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
         if (up > 60.0) return up;
     }
     return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
+}
+
+#pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices — gated by optFakeModel)
+
+typedef void *(*mtl_create_def_fn)(void);
+typedef CFArrayRef (*mtl_copy_all_fn)(void);
+
+typedef struct {
+    Class cls;
+    IMP orig_name;
+    IMP orig_supp_fam;
+    IMP orig_workset;
+} CDSMtlClassSlot;
+
+static mtl_create_def_fn g_orig_mtl_default = NULL;
+static mtl_copy_all_fn   g_orig_mtl_all     = NULL;
+static CDSMtlClassSlot   g_mtl_slots[2];
+static int               g_mtl_slot_cnt     = 0;
+static os_unfair_lock    g_mtl_lock         = OS_UNFAIR_LOCK_INIT;
+static char              g_sym_mtl_def[36]  = {0};
+static char              g_sym_mtl_all[24]  = {0};
+
+static const CDSMtlClassSlot *cds_find_mtl_slot(id self) {
+    if (!self) return NULL;
+    Class c = object_getClass(self);
+    for (int i = 0; i < g_mtl_slot_cnt; i++) {
+        if (g_mtl_slots[i].cls == c || [c isSubclassOfClass:g_mtl_slots[i].cls]) {
+            return &g_mtl_slots[i];
+        }
+    }
+    return (g_mtl_slot_cnt > 0) ? &g_mtl_slots[0] : NULL;
+}
+
+static NSString *cds_fake_mtl_gpu_name(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && strncmp(chip, "T8140", 5) == 0) ||
+        strncmp(model, "iPhone17,1", 10) == 0 ||
+        strncmp(model, "iPhone17,2", 10) == 0) {
+        return @"Apple A18 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8142", 5) == 0) ||
+        strncmp(model, "iPhone17,", 9) == 0) {
+        return @"Apple A18 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) ||
+        strncmp(model, "iPhone16,", 9) == 0) {
+        return @"Apple A17 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) ||
+        strncmp(model, "iPhone15,", 9) == 0) {
+        return @"Apple A16 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) ||
+        strncmp(model, "iPhone14,", 9) == 0) {
+        return @"Apple A15 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) ||
+        strncmp(model, "iPhone13,", 9) == 0) {
+        return @"Apple A14 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8030", 5) == 0) ||
+        strncmp(model, "iPhone12,", 9) == 0) {
+        return @"Apple A13 GPU";
+    }
+    return nil;
+}
+
+static NSInteger cds_fake_mtl_max_apple_family(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 ||
+                     strncmp(chip, "T8142", 5) == 0 ||
+                     strncmp(chip, "T8130", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0 ||
+        strncmp(model, "iPhone16,", 9) == 0) {
+        return 1009; /* MTLGPUFamilyApple9 */
+    }
+    if ((chip[0] && (strncmp(chip, "T8120", 5) == 0 ||
+                     strncmp(chip, "T8110", 5) == 0)) ||
+        strncmp(model, "iPhone15,", 9) == 0 ||
+        strncmp(model, "iPhone14,", 9) == 0) {
+        return 1008; /* MTLGPUFamilyApple8 */
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) ||
+        strncmp(model, "iPhone13,", 9) == 0) {
+        return 1007; /* MTLGPUFamilyApple7 */
+    }
+    return 1006; /* MTLGPUFamilyApple6 */
+}
+
+static bool cds_is_ml_shader_caller(const void *ret_addr) {
+    if (!ret_addr) return false;
+    Dl_info dli;
+    memset(&dli, 0, sizeof(dli));
+    if (dladdr(ret_addr, &dli) != 0 && dli.dli_sname != NULL) {
+        if (strstr(dli.dli_sname, "BuildDecoderLayer") != NULL ||
+            strstr(dli.dli_sname, "MNNMetal") != NULL ||
+            strstr(dli.dli_sname, "ByteNN") != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static NSString *imp_mtl_name(id self, SEL _cmd) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSString *gpu = cds_fake_mtl_gpu_name();
+        if (gpu) return gpu;
+    }
+    return (slot && slot->orig_name) ? ((NSString *(*)(id, SEL))slot->orig_name)(self, _cmd) : nil;
+}
+
+static BOOL imp_mtl_supp_family(id self, SEL _cmd, NSInteger family) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    BOOL orig = (slot && slot->orig_supp_fam)
+        ? ((BOOL (*)(id, SEL, NSInteger))slot->orig_supp_fam)(self, _cmd, family)
+        : NO;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel) {
+        const void *ret = __builtin_extract_return_addr(__builtin_return_address(0));
+        if (cds_is_app_caller(ret) && !cds_is_ml_shader_caller(ret)) {
+            NSInteger maxFam = cds_fake_mtl_max_apple_family();
+            if (family >= 1001 && family <= maxFam) {
+                return YES;
+            }
+            if (family == 5001 && maxFam >= 1007 &&
+                (g_cds_cfg.majorVer == 0 || g_cds_cfg.majorVer >= 16)) {
+                return YES; /* MTLGPUFamilyMetal3 */
+            }
+        }
+    }
+    return orig;
+}
+
+static uint64_t imp_mtl_workingset(id self, SEL _cmd) {
+    const CDSMtlClassSlot *slot = cds_find_mtl_slot(self);
+    uint64_t orig = (slot && slot->orig_workset)
+        ? ((uint64_t (*)(id, SEL))slot->orig_workset)(self, _cmd)
+        : 0ULL;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        g_cds_cfg.fakeMemoryGB > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if (orig > 0ULL) {
+            double scaled = (double)orig * ((double)g_cds_cfg.fakeMemoryGB / 3.0);
+            if (scaled > 134217728.0) {
+                return ((uint64_t)scaled) & ~0x3FFFULL;
+            }
+        }
+        return (((uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL * 2ULL) / 3ULL) & ~0x3FFFULL;
+    }
+    return orig;
+}
+
+static void cds_hook_mtl_device_cls_once(Class cls) {
+    if (!cls) return;
+    os_unfair_lock_lock(&g_mtl_lock);
+    for (int i = 0; i < g_mtl_slot_cnt; i++) {
+        if (g_mtl_slots[i].cls == cls) {
+            os_unfair_lock_unlock(&g_mtl_lock);
+            return;
+        }
+    }
+    if (g_mtl_slot_cnt < 2) {
+        int idx = g_mtl_slot_cnt;
+        g_mtl_slots[idx].cls           = cls;
+        g_mtl_slots[idx].orig_name     = cds_hook_inst(cls, @selector(name), (IMP)imp_mtl_name);
+        g_mtl_slots[idx].orig_supp_fam = cds_hook_inst(cls, @selector(supportsFamily:), (IMP)imp_mtl_supp_family);
+        g_mtl_slots[idx].orig_workset  = cds_hook_inst(cls, @selector(recommendedMaxWorkingSetSize), (IMP)imp_mtl_workingset);
+        g_mtl_slot_cnt++;
+    }
+    os_unfair_lock_unlock(&g_mtl_lock);
+}
+
+static void *cds_wrap_mtl_default(void) {
+    void *raw = g_orig_mtl_default ? g_orig_mtl_default() : NULL;
+    if (raw && g_cds_cfg.enabled && g_cds_cfg.optFakeModel) {
+        cds_hook_mtl_device_cls_once(object_getClass((__bridge id)raw));
+    }
+    return raw;
+}
+
+static CFArrayRef cds_wrap_mtl_all(void) {
+    CFArrayRef raw = g_orig_mtl_all ? g_orig_mtl_all() : NULL;
+    if (raw && g_cds_cfg.enabled && g_cds_cfg.optFakeModel) {
+        CFIndex cnt = CFArrayGetCount(raw);
+        for (CFIndex i = 0; i < cnt; i++) {
+            const void *item = CFArrayGetValueAtIndex(raw, i);
+            if (item) {
+                cds_hook_mtl_device_cls_once(object_getClass((__bridge id)item));
+            }
+        }
+    }
+    return raw;
+}
+
+void *cds_mtl_dlsym_intercept(const char *symbol) {
+    if (!symbol || !g_cds_cfg.enabled || !g_cds_cfg.optFakeModel) return NULL;
+    if (g_orig_mtl_default && g_sym_mtl_def[0] && strcmp(symbol, g_sym_mtl_def) == 0) {
+        return (void *)&cds_wrap_mtl_default;
+    }
+    if (g_orig_mtl_all && g_sym_mtl_all[0] && strcmp(symbol, g_sym_mtl_all) == 0) {
+        return (void *)&cds_wrap_mtl_all;
+    }
+    return NULL;
 }
 
 #pragma mark - UIScreen
@@ -910,6 +1118,49 @@ void cds_install_objc_hooks(void) {
         if (@available(iOS 11.0, *)) {
             Class viewCls = [UIView class];
             g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
+        }
+    }
+
+    /* Metal GPU spoofing (active under optFakeModel even when optFakeScreenSize == NO) */
+    if (g_cds_cfg.optFakeModel) {
+        char mtl_lib[64] = {0};
+        CDS_DEC_BUF(mtl_lib, K_LIB_METAL);
+        CDS_DEC_BUF(g_sym_mtl_def, K_SYM_MTL_DEF);
+        CDS_DEC_BUF(g_sym_mtl_all, K_SYM_MTL_ALL);
+        void *mtl_h = dlopen(mtl_lib, RTLD_LAZY);
+        if (mtl_h) {
+            g_orig_mtl_default = (mtl_create_def_fn)dlsym(mtl_h, g_sym_mtl_def);
+            g_orig_mtl_all     = (mtl_copy_all_fn)dlsym(mtl_h, g_sym_mtl_all);
+            if (g_orig_mtl_default) {
+                cds_register_imp_pair((const void *)&cds_wrap_mtl_default, (const void *)g_orig_mtl_default);
+            }
+            if (g_orig_mtl_all) {
+                cds_register_imp_pair((const void *)&cds_wrap_mtl_all, (const void *)g_orig_mtl_all);
+            }
+            struct cds_rebinding mtl_rebinds[2];
+            size_t mtl_rcnt = 0;
+            if (g_sym_mtl_def[0]) {
+                mtl_rebinds[mtl_rcnt].name        = g_sym_mtl_def;
+                mtl_rebinds[mtl_rcnt].replacement = (void *)cds_wrap_mtl_default;
+                mtl_rebinds[mtl_rcnt].replaced    = (void **)&g_orig_mtl_default;
+                mtl_rcnt++;
+            }
+            if (g_sym_mtl_all[0]) {
+                mtl_rebinds[mtl_rcnt].name        = g_sym_mtl_all;
+                mtl_rebinds[mtl_rcnt].replacement = (void *)cds_wrap_mtl_all;
+                mtl_rebinds[mtl_rcnt].replaced    = (void **)&g_orig_mtl_all;
+                mtl_rcnt++;
+            }
+            if (mtl_rcnt > 0) {
+                cds_rebind_symbols(mtl_rebinds, mtl_rcnt);
+            }
+            if (g_orig_mtl_default) {
+                void *dev0 = g_orig_mtl_default();
+                if (dev0) {
+                    cds_hook_mtl_device_cls_once(object_getClass((__bridge id)dev0));
+                    CFRelease(dev0);
+                }
+            }
         }
     }
 
