@@ -76,6 +76,7 @@ static kern_return_t (*cds_orig_io_get_cls)(cds_io_obj_t, cds_io_name_t) = NULL;
 static CFStringRef (*cds_orig_io_copy_cls)(cds_io_obj_t) = NULL;
 static CFTypeRef (*cds_orig_io_prop1)(cds_io_obj_t, CFStringRef, CFAllocatorRef, uint32_t) = NULL;
 static kern_return_t (*cds_orig_io_prop2)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t) = NULL;
+static CFDictionaryRef (*cds_orig_cfnet_proxy)(void) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
 
@@ -88,6 +89,7 @@ static char g_sym_io_getcls[24] = {0};
 static char g_sym_io_cpycls[24] = {0};
 static char g_sym_io_prop1[40] = {0};
 static char g_sym_io_prop2[40] = {0};
+static char g_sym_cfnet_proxy[40] = {0};
 
 static char g_mg_prodtype[24], g_mg_hwmodel[24], g_mg_hwplat[24], g_mg_mktname[24];
 static char g_mg_buildver[24], g_mg_prodbuild[24], g_mg_prodver[24];
@@ -105,6 +107,7 @@ static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_sym_io_cpycls, K_SYM_IO_CPYCLS);
     CDS_DEC_BUF(g_sym_io_prop1,  K_SYM_IO_PROP1);
     CDS_DEC_BUF(g_sym_io_prop2,  K_SYM_IO_PROP2);
+    CDS_DEC_BUF(g_sym_cfnet_proxy, K_SYM_CFNET_PROXY);
 
     CDS_DEC_BUF(g_mg_prodtype,  K_MG_PRODTYPE);
     CDS_DEC_BUF(g_mg_hwmodel,   K_MG_HWMODEL);
@@ -485,11 +488,36 @@ static int cds_wrap_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp
     return cds_orig_sysctl ? cds_orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
 }
 
-/* 2.3 getifaddrs wrapper */
+/* 2.3 getifaddrs wrapper & VPN interface / proxy filter */
+static bool cds_is_vpn_ifname(const char *name) {
+    if (!name || !name[0]) return false;
+    return (strncmp(name, "utun", 4) == 0 ||
+            strncmp(name, "ppp", 3) == 0 ||
+            strncmp(name, "ipsec", 5) == 0 ||
+            strncmp(name, "tap", 3) == 0 ||
+            strncmp(name, "tun", 3) == 0 ||
+            strncmp(name, "wg", 2) == 0);
+}
+
 static int cds_wrap_getifaddrs(struct ifaddrs **ifap) {
     int rc = cds_orig_getifaddrs ? cds_orig_getifaddrs(ifap) : -1;
     if (rc != 0 || !ifap || !(*ifap) || !g_cds_cfg.enabled) {
         return rc;
+    }
+
+    if (cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        /* Preserve *ifap head node (lo0) so freeifaddrs(*ifap) frees the base allocation cleanly */
+        struct ifaddrs *prev = *ifap;
+        struct ifaddrs *cur = prev ? prev->ifa_next : NULL;
+        while (cur != NULL) {
+            if (cur->ifa_name && cds_is_vpn_ifname(cur->ifa_name)) {
+                prev->ifa_next = cur->ifa_next;
+                cur = prev->ifa_next;
+                continue;
+            }
+            prev = cur;
+            cur = cur->ifa_next;
+        }
     }
 
     for (struct ifaddrs *ifa = *ifap; ifa != NULL; ifa = ifa->ifa_next) {
@@ -561,6 +589,40 @@ static CFDictionaryRef cds_wrap_cn_copy(CFStringRef interfaceName) {
     }
 
     return (__bridge_retained CFDictionaryRef)dict;
+}
+
+static CFDictionaryRef cds_wrap_cfnet_proxy(void) {
+    CFDictionaryRef orig = cds_orig_cfnet_proxy ? cds_orig_cfnet_proxy() : NULL;
+    if (!orig || !g_cds_cfg.enabled ||
+        !cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return orig;
+    }
+    NSDictionary *nsOrig = (__bridge NSDictionary *)orig;
+    NSDictionary *scoped = nsOrig[@"__SCOPED__"];
+    if (![scoped isKindOfClass:[NSDictionary class]] || scoped.count == 0) {
+        return orig;
+    }
+    BOOL hasVpnKey = NO;
+    for (id k in scoped) {
+        if ([k isKindOfClass:[NSString class]] && cds_is_vpn_ifname([(NSString *)k UTF8String])) {
+            hasVpnKey = YES;
+            break;
+        }
+    }
+    if (!hasVpnKey) {
+        return orig;
+    }
+    NSMutableDictionary *mut = [nsOrig mutableCopy];
+    NSMutableDictionary *cleanScoped = [NSMutableDictionary dictionaryWithCapacity:scoped.count];
+    for (id k in scoped) {
+        if ([k isKindOfClass:[NSString class]] && cds_is_vpn_ifname([(NSString *)k UTF8String])) {
+            continue;
+        }
+        cleanScoped[k] = scoped[k];
+    }
+    mut[@"__SCOPED__"] = cleanScoped;
+    CFRelease(orig);
+    return (__bridge_retained CFDictionaryRef)mut;
 }
 
 /* 2.5 File path filters, SystemVersion.plist virtualization, container birthtime rotation, and readdir filter */
@@ -911,26 +973,44 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched, bool a
     }
 
     if (!strVal) {
-        if (strcmp(kbuf, g_mg_serial) == 0 || strcmp(kbuf, g_mg_ioserial) == 0) {
-            strVal = g_cds_cfg.fakeSerial;
-        } else if (strcmp(kbuf, g_mg_udid) == 0) {
-            strVal = g_cds_cfg.fakeUDID;
-        } else if (strcmp(kbuf, g_mg_imei) == 0) {
-            strVal = g_cds_cfg.fakeIMEIRaw[0] ? g_cds_cfg.fakeIMEIRaw : g_cds_cfg.fakeIMEI;
-        } else if (strcmp(kbuf, g_mg_imei2) == 0) {
-            strVal = g_cds_cfg.fakeIMEI2Raw[0] ? g_cds_cfg.fakeIMEI2Raw : g_cds_cfg.fakeIMEI2;
-        } else if (strcmp(kbuf, g_mg_meid) == 0) {
-            strVal = g_cds_cfg.fakeMEID;
-        } else if (strcmp(kbuf, g_mg_wifi) == 0) {
-            strVal = g_cds_cfg.fakeWifiMac;
-        } else if (strcmp(kbuf, g_mg_bt) == 0) {
-            strVal = g_cds_cfg.fakeBlueMac;
-        } else if (strcmp(kbuf, g_mg_iouuid) == 0 || strcmp(kbuf, g_mg_platuuid) == 0) {
-            strVal = g_cds_cfg.fakePlatformUUID;
-        } else if (strcmp(kbuf, g_mg_ecid) == 0 && g_cds_cfg.fakeECID > 0) {
-            *matched = true;
-            int64_t ecid = g_cds_cfg.fakeECID;
-            return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &ecid);
+        bool is_protected_mg =
+            (strcmp(kbuf, g_mg_serial) == 0 ||
+             strcmp(kbuf, g_mg_ioserial) == 0 ||
+             strcmp(kbuf, g_mg_udid) == 0 ||
+             strcmp(kbuf, g_mg_imei) == 0 ||
+             strcmp(kbuf, g_mg_imei2) == 0 ||
+             strcmp(kbuf, g_mg_meid) == 0 ||
+             strcmp(kbuf, g_mg_wifi) == 0 ||
+             strcmp(kbuf, g_mg_bt) == 0 ||
+             strcmp(kbuf, g_mg_iouuid) == 0 ||
+             strcmp(kbuf, g_mg_platuuid) == 0 ||
+             strcmp(kbuf, g_mg_ecid) == 0);
+        if (is_protected_mg) {
+            if (!g_cds_cfg.callerHasMGEntitlement) {
+                *matched = true;
+                return NULL;
+            }
+            if (strcmp(kbuf, g_mg_serial) == 0 || strcmp(kbuf, g_mg_ioserial) == 0) {
+                strVal = g_cds_cfg.fakeSerial;
+            } else if (strcmp(kbuf, g_mg_udid) == 0) {
+                strVal = g_cds_cfg.fakeUDID;
+            } else if (strcmp(kbuf, g_mg_imei) == 0) {
+                strVal = g_cds_cfg.fakeIMEIRaw[0] ? g_cds_cfg.fakeIMEIRaw : g_cds_cfg.fakeIMEI;
+            } else if (strcmp(kbuf, g_mg_imei2) == 0) {
+                strVal = g_cds_cfg.fakeIMEI2Raw[0] ? g_cds_cfg.fakeIMEI2Raw : g_cds_cfg.fakeIMEI2;
+            } else if (strcmp(kbuf, g_mg_meid) == 0) {
+                strVal = g_cds_cfg.fakeMEID;
+            } else if (strcmp(kbuf, g_mg_wifi) == 0) {
+                strVal = g_cds_cfg.fakeWifiMac;
+            } else if (strcmp(kbuf, g_mg_bt) == 0) {
+                strVal = g_cds_cfg.fakeBlueMac;
+            } else if (strcmp(kbuf, g_mg_iouuid) == 0 || strcmp(kbuf, g_mg_platuuid) == 0) {
+                strVal = g_cds_cfg.fakePlatformUUID;
+            } else if (strcmp(kbuf, g_mg_ecid) == 0 && g_cds_cfg.fakeECID > 0) {
+                *matched = true;
+                int64_t ecid = g_cds_cfg.fakeECID;
+                return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &ecid);
+            }
         }
     }
 
@@ -957,8 +1037,17 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
     bool app_caller = cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)));
     CFTypeRef val = cds_resolve_property_key(key, &matched, app_caller);
     if (matched) {
-        if (err) *err = 0;
-        return val;
+        if (val != NULL) {
+            if (err) *err = 0;
+            return val;
+        }
+        if (err) {
+            int real_err = 0;
+            CFTypeRef tmp = cds_orig_mg_get_err ? cds_orig_mg_get_err(key, &real_err) : NULL;
+            if (tmp) CFRelease(tmp);
+            *err = (real_err != 0) ? real_err : -5;
+        }
+        return NULL;
     }
     return cds_orig_mg_get_err ? cds_orig_mg_get_err(key, err) : NULL;
 }
@@ -1190,6 +1279,9 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_io_prop2 && g_sym_io_prop2[0] && strcmp(symbol, g_sym_io_prop2) == 0) {
             return (void *)&cds_wrap_io_prop2;
+        }
+        if (cds_orig_cfnet_proxy && g_sym_cfnet_proxy[0] && strcmp(symbol, g_sym_cfnet_proxy) == 0) {
+            return (void *)&cds_wrap_cfnet_proxy;
         }
         void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
         if (mtl_fn != NULL) {
@@ -1538,6 +1630,7 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_getifaddrs,       (const void *)cds_orig_getifaddrs },
         { (const void *)&cds_wrap_cn_copy,          (const void *)cds_orig_cn_copy },
         { (const void *)&cds_wrap_cn_ifs,           (const void *)cds_orig_cn_ifs },
+        { (const void *)&cds_wrap_cfnet_proxy,      (const void *)cds_orig_cfnet_proxy },
         { (const void *)&cds_wrap_lstat,            (const void *)cds_orig_lstat },
         { (const void *)&cds_wrap_stat,             (const void *)cds_orig_stat },
         { (const void *)&cds_wrap_access,           (const void *)cds_orig_access },
@@ -1662,6 +1755,22 @@ void cds_patch_c_apis(void) {
     if (gestalt) {
         cds_orig_mg_get     = (CFTypeRef (*)(CFStringRef))cds_orig_lookup_symbol(gestalt, g_sym_mg1);
         cds_orig_mg_get_err = (CFTypeRef (*)(CFStringRef, int *))cds_orig_lookup_symbol(gestalt, g_sym_mg2);
+        if (cds_orig_mg_get && g_mg_ecid[0]) {
+            CFStringRef probeKey = CFStringCreateWithCString(kCFAllocatorDefault, g_mg_ecid, kCFStringEncodingUTF8);
+            if (probeKey) {
+                CFTypeRef probeVal = cds_orig_mg_get(probeKey);
+                g_cds_cfg.callerHasMGEntitlement = (probeVal != NULL);
+                if (probeVal) CFRelease(probeVal);
+                CFRelease(probeKey);
+            }
+        }
+    }
+
+    char cfnet_lib_path[64] = {0};
+    CDS_DEC_BUF(cfnet_lib_path, K_LIB_CFNET);
+    void *cfnet_h = dlopen(cfnet_lib_path, RTLD_LAZY);
+    if (cfnet_h && g_sym_cfnet_proxy[0]) {
+        cds_orig_cfnet_proxy = (CFDictionaryRef (*)(void))cds_orig_lookup_symbol(cfnet_h, g_sym_cfnet_proxy);
     }
 
     char objc_lib_path[64] = {0};
@@ -1700,6 +1809,7 @@ void cds_patch_c_apis(void) {
         { "getifaddrs",                           (void *)cds_wrap_getifaddrs,       (void **)&cds_orig_getifaddrs },
         { "CNCopyCurrentNetworkInfo",             (void *)cds_wrap_cn_copy,          (void **)&cds_orig_cn_copy },
         { "CNCopySupportedInterfaces",            (void *)cds_wrap_cn_ifs,           (void **)&cds_orig_cn_ifs },
+        { g_sym_cfnet_proxy,                      (void *)cds_wrap_cfnet_proxy,      (void **)&cds_orig_cfnet_proxy },
         { "lstat",                                (void *)cds_wrap_lstat,            (void **)&cds_orig_lstat },
         { "stat",                                 (void *)cds_wrap_stat,             (void **)&cds_orig_stat },
         { "access",                               (void *)cds_wrap_access,           (void **)&cds_orig_access },
