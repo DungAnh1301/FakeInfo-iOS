@@ -644,6 +644,26 @@ void cds_load_config_once(void) {
             uint64_t raw_mem = (uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL;
             g_cds_cfg.fakeMemBytes = (raw_mem > carve_bytes) ? (raw_mem - carve_bytes) : raw_mem;
         }
+        {
+            const char *dseed = g_cds_cfg.fakeUDID[0]
+                ? g_cds_cfg.fakeUDID
+                : (g_cds_cfg.fakeSerial[0] ? g_cds_cfg.fakeSerial : "apfs_def");
+            uint64_t hd1 = cds_fnv1a64(dseed, "apfs_cap_v1");
+            uint64_t hd2 = cds_fnv1a64(dseed, "apfs_fsid_v1");
+            bool can_64gb = (strcmp(g_cds_cfg.fakeModel, "iPhone12,8") == 0 ||
+                             strcmp(g_cds_cfg.fakeModel, "iPhone14,6") == 0 ||
+                             strncmp(g_cds_cfg.fakeModel, "iPhone12,", 9) == 0 ||
+                             strcmp(g_cds_cfg.fakeModel, "iPhone13,1") == 0 ||
+                             strcmp(g_cds_cfg.fakeModel, "iPhone13,2") == 0);
+            uint64_t sku_bytes = can_64gb
+                ? (((hd1 & 1ULL) == 0) ? 63966400512ULL : 127932801024ULL)
+                : (((hd1 & 1ULL) == 0) ? 127932801024ULL : 255865602048ULL);
+            double free_pct = 0.25 + ((double)((hd1 >> 8) % 47001ULL) / 100000.0);
+            g_cds_cfg.fakeDiskTotalBytes = sku_bytes & ~4095ULL;
+            g_cds_cfg.fakeDiskFreeBytes  = ((uint64_t)((double)g_cds_cfg.fakeDiskTotalBytes * free_pct)) & ~4095ULL;
+            g_cds_cfg.fakeFsid0 = (int32_t)(((uint32_t)(hd2 & 0x7FFFFFFFULL)) | 0x01000000U);
+            g_cds_cfg.fakeFsid1 = (int32_t)(((uint32_t)((hd2 >> 32) & 0x7FFFFFFFULL)) | 0x00020000U);
+        }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);
         CDS_STR(g_cds_cfg.fakeMEID,         cfg, K_CFG_MEID);

@@ -1051,6 +1051,75 @@ static NSArray<NSString *> *imp_fm_subpaths_err(id self, SEL _cmd, NSString *pat
 }
 
 static IMP g_orig_fm_attrs = NULL;
+static IMP g_orig_fm_fs_attrs = NULL;
+static IMP g_orig_url_get_resval = NULL;
+static IMP g_orig_url_resvals = NULL;
+
+static NSDictionary<NSFileAttributeKey, id> *imp_fm_fs_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
+    if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+        }
+        return nil;
+    }
+    NSDictionary<NSFileAttributeKey, id> *res = g_orig_fm_fs_attrs
+        ? ((NSDictionary *(*)(id, SEL, NSString *, NSError **))g_orig_fm_fs_attrs)(self, _cmd, path, error)
+        : nil;
+    if (res && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSNumber *origSz = res[NSFileSystemSize];
+        if (![origSz isKindOfClass:[NSNumber class]] || [origSz unsignedLongLongValue] >= (8ULL << 30)) {
+            NSMutableDictionary<NSFileAttributeKey, id> *mut = [res mutableCopy];
+            mut[NSFileSystemSize]     = @(g_cds_cfg.fakeDiskTotalBytes);
+            mut[NSFileSystemFreeSize] = @(g_cds_cfg.fakeDiskFreeBytes);
+            mut[NSFileSystemNumber]   = @((NSInteger)(uint32_t)g_cds_cfg.fakeFsid0);
+            return mut;
+        }
+    }
+    return res;
+}
+
+static BOOL imp_url_get_resval(id self, SEL _cmd, id *value, NSURLResourceKey key, NSError **error) {
+    BOOL ok = g_orig_url_get_resval
+        ? ((BOOL (*)(id, SEL, id *, NSURLResourceKey, NSError **))g_orig_url_get_resval)(self, _cmd, value, key, error)
+        : NO;
+    if (ok && value && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        [self isKindOfClass:[NSURL class]] && [(NSURL *)self isFileURL] &&
+        [key isKindOfClass:[NSString class]] &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if ([key isEqualToString:NSURLVolumeTotalCapacityKey]) {
+            *value = @(g_cds_cfg.fakeDiskTotalBytes);
+        } else if ([key isEqualToString:NSURLVolumeAvailableCapacityKey] ||
+                   [key isEqualToString:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
+                   [key isEqualToString:NSURLVolumeAvailableCapacityForOpportunisticUsageKey]) {
+            *value = @(g_cds_cfg.fakeDiskFreeBytes);
+        }
+    }
+    return ok;
+}
+
+static NSDictionary<NSURLResourceKey, id> *imp_url_resvals(id self, SEL _cmd, NSArray<NSURLResourceKey> *keys, NSError **error) {
+    NSDictionary<NSURLResourceKey, id> *res = g_orig_url_resvals
+        ? ((NSDictionary *(*)(id, SEL, NSArray *, NSError **))g_orig_url_resvals)(self, _cmd, keys, error)
+        : nil;
+    if (res && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        [self isKindOfClass:[NSURL class]] && [(NSURL *)self isFileURL] &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        BOOL hasTot  = (res[NSURLVolumeTotalCapacityKey] != nil);
+        BOOL hasFree = (res[NSURLVolumeAvailableCapacityKey] != nil);
+        BOOL hasImp  = (res[NSURLVolumeAvailableCapacityForImportantUsageKey] != nil);
+        BOOL hasOpp  = (res[NSURLVolumeAvailableCapacityForOpportunisticUsageKey] != nil);
+        if (hasTot || hasFree || hasImp || hasOpp) {
+            NSMutableDictionary<NSURLResourceKey, id> *mut = [res mutableCopy];
+            if (hasTot)  mut[NSURLVolumeTotalCapacityKey] = @(g_cds_cfg.fakeDiskTotalBytes);
+            if (hasFree) mut[NSURLVolumeAvailableCapacityKey] = @(g_cds_cfg.fakeDiskFreeBytes);
+            if (hasImp)  mut[NSURLVolumeAvailableCapacityForImportantUsageKey] = @(g_cds_cfg.fakeDiskFreeBytes);
+            if (hasOpp)  mut[NSURLVolumeAvailableCapacityForOpportunisticUsageKey] = @(g_cds_cfg.fakeDiskFreeBytes);
+            return mut;
+        }
+    }
+    return res;
+}
 
 static NSDictionary<NSFileAttributeKey, id> *imp_fm_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
     if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
@@ -1281,4 +1350,10 @@ void cds_install_objc_hooks(void) {
     g_orig_fm_subpaths      = cds_hook_inst(fmCls, @selector(subpathsAtPath:), (IMP)imp_fm_subpaths);
     g_orig_fm_subpaths_err  = cds_hook_inst(fmCls, @selector(subpathsOfDirectoryAtPath:error:), (IMP)imp_fm_subpaths_err);
     g_orig_fm_attrs         = cds_hook_inst(fmCls, @selector(attributesOfItemAtPath:error:), (IMP)imp_fm_attrs);
+    g_orig_fm_fs_attrs      = cds_hook_inst(fmCls, @selector(attributesOfFileSystemForPath:error:), (IMP)imp_fm_fs_attrs);
+
+    /* NSURL volume capacity keys */
+    Class urlCls = [NSURL class];
+    g_orig_url_get_resval = cds_hook_inst(urlCls, @selector(getResourceValue:forKey:error:), (IMP)imp_url_get_resval);
+    g_orig_url_resvals    = cds_hook_inst(urlCls, @selector(resourceValuesForKeys:error:), (IMP)imp_url_resvals);
 }

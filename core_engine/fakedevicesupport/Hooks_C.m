@@ -23,7 +23,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -64,6 +66,10 @@ static int (*cds_orig_dladdr)(const void *, Dl_info *) = NULL;
 static kern_return_t (*cds_orig_host_stats64)(host_t, host_flavor_t, host_info64_t, mach_msg_type_number_t *) = NULL;
 static kern_return_t (*cds_orig_host_stats)(host_t, host_flavor_t, host_info_t, mach_msg_type_number_t *) = NULL;
 static size_t (*cds_orig_os_proc_avail)(void) = NULL;
+static int (*cds_orig_statfs)(const char *, struct statfs *) = NULL;
+static int (*cds_orig_fstatfs)(int, struct statfs *) = NULL;
+static int (*cds_orig_statvfs)(const char *, struct statvfs *) = NULL;
+static int (*cds_orig_fstatvfs)(int, struct statvfs *) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
 
@@ -912,6 +918,10 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
 extern void *cds_mtl_dlsym_intercept(const char *symbol);
 
 static size_t cds_wrap_os_proc_avail(void);
+static int cds_wrap_statfs(const char *path, struct statfs *buf);
+static int cds_wrap_fstatfs(int fd, struct statfs *buf);
+static int cds_wrap_statvfs(const char *path, struct statvfs *buf);
+static int cds_wrap_fstatvfs(int fd, struct statvfs *buf);
 
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
@@ -924,6 +934,18 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_os_proc_avail && g_sym_os_avail[0] && strcmp(symbol, g_sym_os_avail) == 0) {
             return (void *)&cds_wrap_os_proc_avail;
+        }
+        if (cds_orig_statfs && strcmp(symbol, "statfs") == 0) {
+            return (void *)&cds_wrap_statfs;
+        }
+        if (cds_orig_fstatfs && strcmp(symbol, "fstatfs") == 0) {
+            return (void *)&cds_wrap_fstatfs;
+        }
+        if (cds_orig_statvfs && strcmp(symbol, "statvfs") == 0) {
+            return (void *)&cds_wrap_statvfs;
+        }
+        if (cds_orig_fstatvfs && strcmp(symbol, "fstatvfs") == 0) {
+            return (void *)&cds_wrap_fstatvfs;
         }
         void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
         if (mtl_fn != NULL) {
@@ -1152,6 +1174,86 @@ static size_t cds_wrap_os_proc_avail(void) {
     return (size_t)scaled;
 }
 
+/* 2.11b statfs / fstatfs / statvfs / fstatvfs disk capacity & f_fsid virtualization */
+static void cds_apply_virtual_statfs(struct statfs *buf) {
+    if (!buf || buf->f_bsize == 0 || buf->f_blocks == 0) return;
+    uint64_t bsz = (uint64_t)buf->f_bsize;
+    uint64_t real_bytes = (uint64_t)buf->f_blocks * bsz;
+    if (real_bytes < (8ULL << 30)) return;
+    uint64_t tot = g_cds_cfg.fakeDiskTotalBytes / bsz;
+    uint64_t avail = g_cds_cfg.fakeDiskFreeBytes / bsz;
+    uint64_t rsv = (64ULL << 20) / bsz;
+    if (rsv == 0) rsv = 1;
+    if (avail == 0 || avail + rsv >= tot) avail = tot / 3;
+    buf->f_blocks      = tot;
+    buf->f_bavail      = avail;
+    buf->f_bfree       = avail + rsv;
+    buf->f_fsid.val[0] = g_cds_cfg.fakeFsid0;
+    buf->f_fsid.val[1] = g_cds_cfg.fakeFsid1;
+}
+
+static void cds_apply_virtual_statvfs(struct statvfs *buf) {
+    if (!buf || buf->f_blocks == 0) return;
+    uint64_t unit = (buf->f_frsize > 0) ? (uint64_t)buf->f_frsize : (uint64_t)buf->f_bsize;
+    if (unit == 0) return;
+    uint64_t real_bytes = (uint64_t)buf->f_blocks * unit;
+    if (real_bytes < (8ULL << 30)) return;
+    uint64_t tot = g_cds_cfg.fakeDiskTotalBytes / unit;
+    uint64_t avail = g_cds_cfg.fakeDiskFreeBytes / unit;
+    uint64_t rsv = (64ULL << 20) / unit;
+    if (rsv == 0) rsv = 1;
+    if (avail == 0 || avail + rsv >= tot) avail = tot / 3;
+    buf->f_blocks = (fsblkcnt_t)tot;
+    buf->f_bavail = (fsblkcnt_t)avail;
+    buf->f_bfree  = (fsblkcnt_t)(avail + rsv);
+    buf->f_fsid   = ((unsigned long)(uint32_t)g_cds_cfg.fakeFsid0) |
+                    (((unsigned long)(uint32_t)g_cds_cfg.fakeFsid1) << 32);
+}
+
+static int cds_wrap_statfs(const char *path, struct statfs *buf) {
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    int rc = cds_orig_statfs ? cds_orig_statfs(path, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_apply_virtual_statfs(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_fstatfs(int fd, struct statfs *buf) {
+    int rc = cds_orig_fstatfs ? cds_orig_fstatfs(fd, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_apply_virtual_statfs(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_statvfs(const char *path, struct statvfs *buf) {
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    int rc = cds_orig_statvfs ? cds_orig_statvfs(path, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_apply_virtual_statvfs(buf);
+    }
+    return rc;
+}
+
+static int cds_wrap_fstatvfs(int fd, struct statvfs *buf) {
+    int rc = cds_orig_fstatvfs ? cds_orig_fstatvfs(fd, buf) : -1;
+    if (rc == 0 && g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeDiskTotalBytes > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        cds_apply_virtual_statvfs(buf);
+    }
+    return rc;
+}
+
 /* 2.12 dladdr wrapper — maps wrapper pointers back to genuine Apple system dylibs, hides internal addresses */
 static int cds_wrap_dladdr(const void *addr, Dl_info *info);
 
@@ -1214,6 +1316,10 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_host_stats64,     (const void *)cds_orig_host_stats64 },
         { (const void *)&cds_wrap_host_stats,       (const void *)cds_orig_host_stats },
         { (const void *)&cds_wrap_os_proc_avail,    (const void *)cds_orig_os_proc_avail },
+        { (const void *)&cds_wrap_statfs,           (const void *)cds_orig_statfs },
+        { (const void *)&cds_wrap_fstatfs,          (const void *)cds_orig_fstatfs },
+        { (const void *)&cds_wrap_statvfs,          (const void *)cds_orig_statvfs },
+        { (const void *)&cds_wrap_fstatvfs,         (const void *)cds_orig_fstatvfs },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1288,6 +1394,10 @@ void cds_patch_c_apis(void) {
     cds_orig_dladdr           = dladdr;
     cds_orig_host_stats64     = host_statistics64;
     cds_orig_host_stats       = host_statistics;
+    cds_orig_statfs           = statfs;
+    cds_orig_fstatfs          = fstatfs;
+    cds_orig_statvfs          = statvfs;
+    cds_orig_fstatvfs         = fstatvfs;
 
     /* Capture genuine physical memory size before rebinding sysctlbyname */
     {
@@ -1346,6 +1456,10 @@ void cds_patch_c_apis(void) {
         { "host_statistics64",                    (void *)cds_wrap_host_stats64,     (void **)&cds_orig_host_stats64 },
         { "host_statistics",                      (void *)cds_wrap_host_stats,       (void **)&cds_orig_host_stats },
         { g_sym_os_avail,                         (void *)cds_wrap_os_proc_avail,    (void **)&cds_orig_os_proc_avail },
+        { "statfs",                               (void *)cds_wrap_statfs,           (void **)&cds_orig_statfs },
+        { "fstatfs",                              (void *)cds_wrap_fstatfs,          (void **)&cds_orig_fstatfs },
+        { "statvfs",                              (void *)cds_wrap_statvfs,          (void **)&cds_orig_statvfs },
+        { "fstatvfs",                             (void *)cds_wrap_fstatvfs,         (void **)&cds_orig_fstatvfs },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 

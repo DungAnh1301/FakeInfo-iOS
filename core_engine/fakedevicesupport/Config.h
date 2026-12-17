@@ -57,6 +57,12 @@ typedef struct {
     double fakeScreenHeight;
     double fakeScreenScale;
 
+    /* Virtual APFS disk capacity & f_fsid derived from fakeUDID */
+    uint64_t fakeDiskTotalBytes;
+    uint64_t fakeDiskFreeBytes;
+    int32_t fakeFsid0;
+    int32_t fakeFsid1;
+
     /* Battery / TimeZone / Location */
     float fakeBatteryLevel;
     int32_t fakeBatteryState;
