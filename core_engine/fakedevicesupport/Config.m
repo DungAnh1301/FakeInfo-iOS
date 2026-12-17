@@ -404,7 +404,7 @@ int32_t cds_cpufamily_for_profile(void) {
 #ifdef CPUFAMILY_ARM_LIGHTNING_THUNDER
     return (int32_t)CPUFAMILY_ARM_LIGHTNING_THUNDER;
 #else
-    return (int32_t)0x204526d0;
+    return (int32_t)0x462504d2;
 #endif
 }
 

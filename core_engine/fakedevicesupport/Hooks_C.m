@@ -76,6 +76,7 @@ static kern_return_t (*cds_orig_io_get_cls)(cds_io_obj_t, cds_io_name_t) = NULL;
 static CFStringRef (*cds_orig_io_copy_cls)(cds_io_obj_t) = NULL;
 static CFTypeRef (*cds_orig_io_prop1)(cds_io_obj_t, CFStringRef, CFAllocatorRef, uint32_t) = NULL;
 static kern_return_t (*cds_orig_io_prop2)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t) = NULL;
+static CFTypeRef (*cds_orig_io_srch)(cds_io_obj_t, const char *, CFStringRef, CFAllocatorRef, uint32_t) = NULL;
 static CFDictionaryRef (*cds_orig_cfnet_proxy)(void) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
@@ -89,6 +90,7 @@ static char g_sym_io_getcls[24] = {0};
 static char g_sym_io_cpycls[24] = {0};
 static char g_sym_io_prop1[40] = {0};
 static char g_sym_io_prop2[40] = {0};
+static char g_sym_io_srch[40] = {0};
 static char g_sym_cfnet_proxy[40] = {0};
 
 static char g_mg_prodtype[24], g_mg_hwmodel[24], g_mg_hwplat[24], g_mg_mktname[24];
@@ -107,6 +109,7 @@ static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_sym_io_cpycls, K_SYM_IO_CPYCLS);
     CDS_DEC_BUF(g_sym_io_prop1,  K_SYM_IO_PROP1);
     CDS_DEC_BUF(g_sym_io_prop2,  K_SYM_IO_PROP2);
+    CDS_DEC_BUF(g_sym_io_srch,   K_SYM_IO_SRCH);
     CDS_DEC_BUF(g_sym_cfnet_proxy, K_SYM_CFNET_PROXY);
 
     CDS_DEC_BUF(g_mg_prodtype,  K_MG_PRODTYPE);
@@ -189,14 +192,19 @@ static int cds_write_sysctl_i32(int32_t val, void *oldp, size_t *oldlenp) {
         return -1;
     }
     if (*oldlenp == sizeof(int64_t)) {
-        int64_t v64 = (int64_t)val;
-        memcpy(oldp, &v64, sizeof(int64_t));
+        /* Zero-extend lower 32 bits like XNU 4-byte CTLTYPE_INT write into zeroed 8-byte buffer */
+        uint64_t z64 = (uint64_t)(uint32_t)val;
+        memcpy(oldp, &z64, sizeof(uint64_t));
         *oldlenp = sizeof(int32_t);
         return 0;
     }
     memcpy(oldp, &val, sizeof(int32_t));
     *oldlenp = sizeof(int32_t);
     return 0;
+}
+
+static int cds_write_sysctl_u32(uint32_t val, void *oldp, size_t *oldlenp) {
+    return cds_write_sysctl_i32((int32_t)val, oldp, oldlenp);
 }
 
 static int cds_write_sysctl_u64(uint64_t val, void *oldp, size_t *oldlenp) {
@@ -273,7 +281,7 @@ static int cds_handle_sysctl_key(const char *name, void *oldp, size_t *oldlenp, 
         }
         if (strcmp(name, "hw.cpufamily") == 0) {
             *handled = true;
-            return cds_write_sysctl_i32(cds_cpufamily_for_profile(), oldp, oldlenp);
+            return cds_write_sysctl_u32((uint32_t)cds_cpufamily_for_profile(), oldp, oldlenp);
         }
         if (strcmp(name, "hw.cpu64bit_capable") == 0) {
             *handled = true;
@@ -1091,6 +1099,51 @@ static const char *cds_fake_agx_metal_for_profile(void) {
     return "AGXMetalA13";
 }
 
+static const char *cds_fake_gpu_display_for_profile(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && strncmp(chip, "T8140", 5) == 0) ||
+        strncmp(model, "iPhone17,1", 10) == 0 ||
+        strncmp(model, "iPhone17,2", 10) == 0) {
+        return "Apple A18 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8142", 5) == 0) || strncmp(model, "iPhone17,", 9) == 0) {
+        return "Apple A18 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) || strncmp(model, "iPhone16,", 9) == 0) {
+        return "Apple A17 Pro GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
+        return "Apple A16 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) || strncmp(model, "iPhone14,", 9) == 0) {
+        return "Apple A15 GPU";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) || strncmp(model, "iPhone13,", 9) == 0) {
+        return "Apple A14 GPU";
+    }
+    return "Apple A13 GPU";
+}
+
+static const char *cds_fake_agx_stats_for_profile(void) {
+    const char *chip = g_cds_cfg.fakeCPUPlatform;
+    const char *model = g_cds_cfg.fakeModel;
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+        return "AGXMetalStatisticsExternalG16P";
+    }
+    if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
+        return "AGXMetalStatisticsExternalG15P";
+    }
+    if ((chip[0] && strncmp(chip, "T8110", 5) == 0) || strncmp(model, "iPhone14,", 9) == 0) {
+        return "AGXMetalStatisticsExternalA15";
+    }
+    if ((chip[0] && strncmp(chip, "T8101", 5) == 0) || strncmp(model, "iPhone13,", 9) == 0) {
+        return "AGXMetalStatisticsExternalA14";
+    }
+    return "AGXMetalStatisticsExternalA13";
+}
+
 static CFTypeRef cds_sanitize_iokit_value(CFStringRef key, CFTypeRef val) {
     if (!val) return NULL;
     char kbuf[128] = {0};
@@ -1122,6 +1175,7 @@ static CFTypeRef cds_sanitize_iokit_value(CFStringRef key, CFTypeRef val) {
         }
     }
     if (strcmp(kbuf, "model") == 0 && g_cds_cfg.fakeModel[0]) {
+        const char *gpuDisp = cds_fake_gpu_display_for_profile();
         if (CFGetTypeID(val) == CFDataGetTypeID()) {
             const UInt8 *ptr = CFDataGetBytePtr((CFDataRef)val);
             CFIndex dlen = CFDataGetLength((CFDataRef)val);
@@ -1134,10 +1188,53 @@ static CFTypeRef cds_sanitize_iokit_value(CFStringRef key, CFTypeRef val) {
                     return rep;
                 }
             }
+            if (ptr && dlen >= 13 && memcmp(ptr, "Apple A13 GPU", 13) == 0) {
+                CFDataRef rep = CFDataCreate(kCFAllocatorDefault,
+                                             (const UInt8 *)gpuDisp,
+                                             (CFIndex)(strlen(gpuDisp) + 1));
+                if (rep) {
+                    CFRelease(val);
+                    return rep;
+                }
+            }
         } else if (CFGetTypeID(val) == CFStringGetTypeID()) {
             NSString *ms = (__bridge NSString *)val;
             if ([ms hasPrefix:@"iPhone"]) {
                 CFStringRef rep = CFStringCreateWithCString(kCFAllocatorDefault, g_cds_cfg.fakeModel, kCFStringEncodingUTF8);
+                if (rep) {
+                    CFRelease(val);
+                    return rep;
+                }
+            }
+            if ([ms isEqualToString:@"Apple A13 GPU"]) {
+                CFStringRef rep = CFStringCreateWithCString(kCFAllocatorDefault, gpuDisp, kCFStringEncodingUTF8);
+                if (rep) {
+                    CFRelease(val);
+                    return rep;
+                }
+            }
+        }
+    }
+    if (strcmp(kbuf, "compatible") == 0 && strlen(g_cds_cfg.fakeCPUPlatform) == 5 && CFGetTypeID(val) == CFDataGetTypeID()) {
+        const UInt8 *ptr = CFDataGetBytePtr((CFDataRef)val);
+        CFIndex dlen = CFDataGetLength((CFDataRef)val);
+        if (ptr && dlen >= 5 && dlen <= 512) {
+            UInt8 tmp[512];
+            memcpy(tmp, ptr, (size_t)dlen);
+            char lowPlat[8] = {0};
+            for (int i = 0; i < 5; i++) {
+                char c = g_cds_cfg.fakeCPUPlatform[i];
+                lowPlat[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+            }
+            bool patched = false;
+            for (CFIndex i = 0; i + 5 <= dlen; i++) {
+                if (memcmp(tmp + i, "t8030", 5) == 0) {
+                    memcpy(tmp + i, lowPlat, 5);
+                    patched = true;
+                }
+            }
+            if (patched) {
+                CFDataRef rep = CFDataCreate(kCFAllocatorDefault, tmp, dlen);
                 if (rep) {
                     CFRelease(val);
                     return rep;
@@ -1160,15 +1257,33 @@ static CFTypeRef cds_sanitize_iokit_value(CFStringRef key, CFTypeRef val) {
         NSString *out = s;
         NSString *agxCls = [NSString stringWithUTF8String:cds_fake_agx_class_for_profile()];
         NSString *agxMtl = [NSString stringWithUTF8String:cds_fake_agx_metal_for_profile()];
+        NSString *agxSt  = [NSString stringWithUTF8String:cds_fake_agx_stats_for_profile()];
+        NSString *gpuDsp = [NSString stringWithUTF8String:cds_fake_gpu_display_for_profile()];
         if (agxCls && [out rangeOfString:@"AGXAcceleratorG12"].location != NSNotFound) {
             out = [out stringByReplacingOccurrencesOfString:@"AGXAcceleratorG12P" withString:agxCls];
             out = [out stringByReplacingOccurrencesOfString:@"AGXAcceleratorG12"  withString:agxCls];
+        }
+        if (agxSt && [out rangeOfString:@"AGXMetalStatisticsExternalA13"].location != NSNotFound) {
+            out = [out stringByReplacingOccurrencesOfString:@"AGXMetalStatisticsExternalA13" withString:agxSt];
         }
         if (agxMtl && ([out rangeOfString:@"AGXMetalA13"].location != NSNotFound ||
                        [out rangeOfString:@"AGXMetalG12"].location != NSNotFound)) {
             out = [out stringByReplacingOccurrencesOfString:@"AGXMetalA13"  withString:agxMtl];
             out = [out stringByReplacingOccurrencesOfString:@"AGXMetalG12P" withString:agxMtl];
             out = [out stringByReplacingOccurrencesOfString:@"AGXMetalG12"  withString:agxMtl];
+        }
+        if (gpuDsp && [out rangeOfString:@"Apple A13 GPU"].location != NSNotFound) {
+            out = [out stringByReplacingOccurrencesOfString:@"Apple A13 GPU" withString:gpuDsp];
+        }
+        if (g_cds_cfg.fakeCPUPlatform[0]) {
+            NSString *upPlat = [[NSString stringWithUTF8String:g_cds_cfg.fakeCPUPlatform] uppercaseString];
+            NSString *loPlat = [upPlat lowercaseString];
+            if (upPlat && [out rangeOfString:@"T8030"].location != NSNotFound) {
+                out = [out stringByReplacingOccurrencesOfString:@"T8030" withString:upPlat];
+            }
+            if (loPlat && [out rangeOfString:@"t8030"].location != NSNotFound) {
+                out = [out stringByReplacingOccurrencesOfString:@"t8030" withString:loPlat];
+            }
         }
         if (g_cds_cfg.fakeInterModel[0] && [out rangeOfString:@"D79AP"].location != NSNotFound) {
             NSString *im = [NSString stringWithUTF8String:g_cds_cfg.fakeInterModel];
@@ -1236,6 +1351,15 @@ static kern_return_t cds_wrap_io_prop2(cds_io_obj_t entry, CFMutableDictionaryRe
     return kr;
 }
 
+static CFTypeRef cds_wrap_io_srch(cds_io_obj_t entry, const char *plane, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
+    CFTypeRef orig = cds_orig_io_srch ? cds_orig_io_srch(entry, plane, key, allocator, options) : NULL;
+    if (orig && g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_sanitize_iokit_value(key, orig);
+    }
+    return orig;
+}
+
 extern void *cds_mtl_dlsym_intercept(const char *symbol);
 
 static size_t cds_wrap_os_proc_avail(void);
@@ -1279,6 +1403,9 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_io_prop2 && g_sym_io_prop2[0] && strcmp(symbol, g_sym_io_prop2) == 0) {
             return (void *)&cds_wrap_io_prop2;
+        }
+        if (cds_orig_io_srch && g_sym_io_srch[0] && strcmp(symbol, g_sym_io_srch) == 0) {
+            return (void *)&cds_wrap_io_srch;
         }
         if (cds_orig_cfnet_proxy && g_sym_cfnet_proxy[0] && strcmp(symbol, g_sym_cfnet_proxy) == 0) {
             return (void *)&cds_wrap_cfnet_proxy;
@@ -1661,6 +1788,7 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_io_copy_cls,      (const void *)cds_orig_io_copy_cls },
         { (const void *)&cds_wrap_io_prop1,         (const void *)cds_orig_io_prop1 },
         { (const void *)&cds_wrap_io_prop2,         (const void *)cds_orig_io_prop2 },
+        { (const void *)&cds_wrap_io_srch,          (const void *)cds_orig_io_srch },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1799,6 +1927,9 @@ void cds_patch_c_apis(void) {
         if (g_sym_io_prop2[0]) {
             cds_orig_io_prop2 = (kern_return_t (*)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_prop2);
         }
+        if (g_sym_io_srch[0]) {
+            cds_orig_io_srch = (CFTypeRef (*)(cds_io_obj_t, const char *, CFStringRef, CFAllocatorRef, uint32_t))cds_orig_lookup_symbol(iokit_h, g_sym_io_srch);
+        }
     }
 
     struct cds_rebinding rebinds[] = {
@@ -1840,6 +1971,7 @@ void cds_patch_c_apis(void) {
         { g_sym_io_cpycls,                        (void *)cds_wrap_io_copy_cls,      (void **)&cds_orig_io_copy_cls },
         { g_sym_io_prop1,                         (void *)cds_wrap_io_prop1,         (void **)&cds_orig_io_prop1 },
         { g_sym_io_prop2,                         (void *)cds_wrap_io_prop2,         (void **)&cds_orig_io_prop2 },
+        { g_sym_io_srch,                          (void *)cds_wrap_io_srch,          (void **)&cds_orig_io_srch },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 
