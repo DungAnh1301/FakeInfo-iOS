@@ -1,29 +1,32 @@
-name: Build FakeInfo WebKit Test (webkit-fix branch)
+name: Build FakeInfo WebKit Hardened (8fbeaf8-hardened branch)
 
 on:
   workflow_dispatch:
   push:
-    branches: [ webkit-fix ]
+    branches: [ 8fbeaf8-hardened ]
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Strict -fsyntax-only -Wall -Wextra check (0 warnings / 0 errors)
+      - name: Strict -fsyntax-only -Wall -Wextra -Werror check (0 warnings / 0 errors)
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
             core_engine/loader_universal.c
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
-            -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
-            -Icore_engine/fakedevicesupport \
-            core_engine/fakedevicesupport/Hooks_ObjC.m
+          for f in Config.m IDFV.m WebKitUA.m Hooks_C.m Hooks_ObjC.m CoreDeviceSupport.m; do
+            echo "Checking core_engine/fakedevicesupport/$f ..."
+            xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+              -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+              -Icore_engine/fakedevicesupport \
+              "core_engine/fakedevicesupport/$f"
+          done
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
             core_engine/DelInfoKC.m
@@ -85,7 +88,7 @@ jobs:
           cp core_engine/ProbeHelperInfo.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/Info.plist
           codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
 
-      - name: Bundle resources, weak-link WebKitUAHook.dylib & set isolated BundleID
+      - name: Bundle resources, build & verify CoreDeviceSupport, package IPA
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fakeinfo.pro.app" build/Payload/FakeInfoWK.app/Info.plist
@@ -102,6 +105,10 @@ jobs:
           cp -R core_engine/fakedevicesupport/build/CoreDeviceSupport.framework build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/Info.plist)" = "com.apple.CoreDeviceSupport"
           codesign -f -s - build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
+          echo "=== CoreDeviceSupport LC_UUID & LC_LOAD_DYLIB count ==="
+          otool -l build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport | grep -A2 "LC_UUID"
+          otool -L build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
+          shasum -a 256 build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
           cp -R build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/CoreDeviceSupport.framework
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfoWK.app/Frameworks/
           codesign -f -s - build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
@@ -120,13 +127,17 @@ jobs:
           chmod 0755 build/Payload/FakeInfoWK.app/FakeInfo build/Payload/FakeInfoWK.app/FakeInfoCore build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper build/Payload/FakeInfoWK.app/DelInfoKC build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport build/Payload/FakeInfoWK.app/bin/* build/Payload/FakeInfoWK.app/bins/bin/*
           mkdir -p releases
           cd build && zip -r ../releases/FakeInfo_WebKit.ipa Payload
+          shasum -a 256 ../releases/FakeInfo_WebKit.ipa
+          ls -la ../releases/FakeInfo_WebKit.ipa
 
-      - name: Publish FakeInfo_WebKit.ipa to isolated Release (webkit-test)
+      - name: Publish FakeInfo_WebKit.ipa to isolated Release (webkit-hardened)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view webkit-test >/dev/null 2>&1; then
-            gh release upload webkit-test releases/FakeInfo_WebKit.ipa --clobber
+          if gh release view webkit-hardened >/dev/null 2>&1; then
+            gh release upload webkit-hardened releases/FakeInfo_WebKit.ipa --clobber
           else
-            gh release create webkit-test releases/FakeInfo_WebKit.ipa --prerelease --title "FakeInfo WK (iOS 16+ WebKit UA Fix)" --notes "Isolated test build with weak-linked WebKitUAHook.dylib (Bundle ID: com.ienthach.fakeinfo.webkit). Does not overwrite FakeInfo_Test.ipa."
+            gh release create webkit-hardened releases/FakeInfo_WebKit.ipa --prerelease \
+              --title "FakeInfo WK Hardened (8fbeaf8 + P1..P7 + MG Fixes)" \
+              --notes "Hardened build branched directly from baseline-8fbeaf8 (8fbeaf89500bfc3fecd917977b0c69ec5b8ae50a). Original 8fbeaf8 IPA remains untouched on release tag webkit-test."
           fi
