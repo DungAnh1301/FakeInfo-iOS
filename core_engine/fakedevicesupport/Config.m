@@ -478,6 +478,19 @@ bool cds_is_path_denied(const char *path) {
     return false;
 }
 
+static void cds_strip_digits_only(char *dst, size_t dst_sz, const char *src) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (!src || !src[0]) return;
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < dst_sz; i++) {
+        if (src[i] >= '0' && src[i] <= '9') {
+            dst[j++] = src[i];
+        }
+    }
+    dst[j] = '\0';
+}
+
 void cds_load_config_once(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -666,6 +679,8 @@ void cds_load_config_once(void) {
         }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);
+        cds_strip_digits_only(g_cds_cfg.fakeIMEIRaw,  sizeof(g_cds_cfg.fakeIMEIRaw),  g_cds_cfg.fakeIMEI);
+        cds_strip_digits_only(g_cds_cfg.fakeIMEI2Raw, sizeof(g_cds_cfg.fakeIMEI2Raw), g_cds_cfg.fakeIMEI2);
         CDS_STR(g_cds_cfg.fakeMEID,         cfg, K_CFG_MEID);
         g_cds_cfg.fakeECID = CDS_I64(cfg, K_CFG_ECID, 0);
         CDS_STR(g_cds_cfg.fakeECIDHEX,      cfg, K_CFG_ECIDHEX);

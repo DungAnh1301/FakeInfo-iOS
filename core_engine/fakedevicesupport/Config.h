@@ -89,6 +89,8 @@ typedef struct {
     char fakeUDID[64];
     char fakeIMEI[64];
     char fakeIMEI2[64];
+    char fakeIMEIRaw[32];
+    char fakeIMEI2Raw[32];
     char fakeMEID[64];
     int64_t fakeECID;
     char fakeECIDHEX[32];

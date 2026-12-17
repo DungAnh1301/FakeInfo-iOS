@@ -868,9 +868,9 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched, bool a
         } else if (strcmp(kbuf, g_mg_udid) == 0) {
             strVal = g_cds_cfg.fakeUDID;
         } else if (strcmp(kbuf, g_mg_imei) == 0) {
-            strVal = g_cds_cfg.fakeIMEI;
+            strVal = g_cds_cfg.fakeIMEIRaw[0] ? g_cds_cfg.fakeIMEIRaw : g_cds_cfg.fakeIMEI;
         } else if (strcmp(kbuf, g_mg_imei2) == 0) {
-            strVal = g_cds_cfg.fakeIMEI2;
+            strVal = g_cds_cfg.fakeIMEI2Raw[0] ? g_cds_cfg.fakeIMEI2Raw : g_cds_cfg.fakeIMEI2;
         } else if (strcmp(kbuf, g_mg_meid) == 0) {
             strVal = g_cds_cfg.fakeMEID;
         } else if (strcmp(kbuf, g_mg_wifi) == 0) {
