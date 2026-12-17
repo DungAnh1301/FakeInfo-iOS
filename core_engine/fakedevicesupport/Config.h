@@ -51,6 +51,7 @@ typedef struct {
     int64_t fakeCPUldKB;
     int64_t fakeCPUliKB;
     int64_t fakeMemoryGB;
+    uint64_t fakeMemBytes;
     char fakeCPUPlatform[32];   /* e.g. T8140 */
     double fakeScreenWidth;
     double fakeScreenHeight;
@@ -125,6 +126,7 @@ bool cds_is_system_version_plist_path(const char *path);
 const char *cds_ensure_virtual_sysver_plist(void);
 bool cds_is_app_container_or_bundle_path(const char *path);
 int32_t cds_cpufamily_for_profile(void);
+uint64_t cds_fnv1a64(const char *seed, const char *salt);
 
 #ifdef __cplusplus
 }

@@ -132,8 +132,8 @@ static NSUInteger imp_pi_actprocs(id self, SEL _cmd) {
 }
 
 static unsigned long long imp_pi_physmem(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeMemoryGB > 0) {
-        return (unsigned long long)g_cds_cfg.fakeMemoryGB * 1024ULL * 1024ULL * 1024ULL;
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeMemBytes > 0) {
+        return (unsigned long long)g_cds_cfg.fakeMemBytes;
     }
     return g_orig_pi_physmem ? ((unsigned long long (*)(id, SEL))g_orig_pi_physmem)(self, _cmd) : 0ULL;
 }
@@ -287,15 +287,18 @@ static uint64_t imp_mtl_workingset(id self, SEL _cmd) {
         ? ((uint64_t (*)(id, SEL))slot->orig_workset)(self, _cmd)
         : 0ULL;
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
-        g_cds_cfg.fakeMemoryGB > 0 &&
+        (g_cds_cfg.fakeMemBytes > 0 || g_cds_cfg.fakeMemoryGB > 0) &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        uint64_t target_mem = (g_cds_cfg.fakeMemBytes > 0)
+            ? g_cds_cfg.fakeMemBytes
+            : ((uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL);
         if (orig > 0ULL) {
-            double scaled = (double)orig * ((double)g_cds_cfg.fakeMemoryGB / 3.0);
+            double scaled = (double)orig * ((double)target_mem / 3093299200.0);
             if (scaled > 134217728.0) {
                 return ((uint64_t)scaled) & ~0x3FFFULL;
             }
         }
-        return (((uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL * 2ULL) / 3ULL) & ~0x3FFFULL;
+        return ((target_mem * 2ULL) / 3ULL) & ~0x3FFFULL;
     }
     return orig;
 }

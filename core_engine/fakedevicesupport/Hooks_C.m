@@ -63,6 +63,7 @@ static void (*cds_orig_objc_add_loadimg)(cds_objc_loadimg_cb_t) = NULL;
 static int (*cds_orig_dladdr)(const void *, Dl_info *) = NULL;
 static kern_return_t (*cds_orig_host_stats64)(host_t, host_flavor_t, host_info64_t, mach_msg_type_number_t *) = NULL;
 static kern_return_t (*cds_orig_host_stats)(host_t, host_flavor_t, host_info_t, mach_msg_type_number_t *) = NULL;
+static size_t (*cds_orig_os_proc_avail)(void) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
 
@@ -70,6 +71,7 @@ static uint64_t g_real_memsize_bytes = 0;
 static char g_sym_mg1[32] = {0};
 static char g_sym_mg2[32] = {0};
 static char g_sym_objc_load[32] = {0};
+static char g_sym_os_avail[32] = {0};
 
 static char g_mg_prodtype[24], g_mg_hwmodel[24], g_mg_hwplat[24], g_mg_mktname[24];
 static char g_mg_buildver[24], g_mg_prodbuild[24], g_mg_prodver[24];
@@ -82,6 +84,7 @@ static void cds_decode_c_hook_tokens(void) {
     CDS_DEC_BUF(g_sym_mg1,       K_SYM_MG1);
     CDS_DEC_BUF(g_sym_mg2,       K_SYM_MG2);
     CDS_DEC_BUF(g_sym_objc_load, K_SYM_OBJC_LOADIMG);
+    CDS_DEC_BUF(g_sym_os_avail,  K_SYM_OS_AVAIL_MEM);
 
     CDS_DEC_BUF(g_mg_prodtype,  K_MG_PRODTYPE);
     CDS_DEC_BUF(g_mg_hwmodel,   K_MG_HWMODEL);
@@ -284,9 +287,9 @@ static int cds_handle_sysctl_key(const char *name, void *oldp, size_t *oldlenp, 
             *handled = true;
             return cds_write_sysctl_u64((uint64_t)g_cds_cfg.fakeCPUliKB * 1024ULL, oldp, oldlenp);
         }
-        if (strcmp(name, "hw.memsize") == 0 && g_cds_cfg.fakeMemoryGB > 0) {
+        if (strcmp(name, "hw.memsize") == 0 && g_cds_cfg.fakeMemBytes > 0) {
             *handled = true;
-            return cds_write_sysctl_u64((uint64_t)g_cds_cfg.fakeMemoryGB * 1024ULL * 1024ULL * 1024ULL, oldp, oldlenp);
+            return cds_write_sysctl_u64(g_cds_cfg.fakeMemBytes, oldp, oldlenp);
         }
     }
 
@@ -908,6 +911,8 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
 
 extern void *cds_mtl_dlsym_intercept(const char *symbol);
 
+static size_t cds_wrap_os_proc_avail(void);
+
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
     if (symbol && g_cds_cfg.enabled) {
@@ -916,6 +921,9 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (g_sym_mg2[0] && strcmp(symbol, g_sym_mg2) == 0) {
             return (void *)&cds_wrap_mg_get_err;
+        }
+        if (cds_orig_os_proc_avail && g_sym_os_avail[0] && strcmp(symbol, g_sym_os_avail) == 0) {
+            return (void *)&cds_wrap_os_proc_avail;
         }
         void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
         if (mtl_fn != NULL) {
@@ -1084,8 +1092,8 @@ static kern_return_t cds_wrap_host_stats64(host_t host_priv,
         : KERN_FAILURE;
     if (kr == KERN_SUCCESS && flavor == HOST_VM_INFO64 && host_info64_out != NULL &&
         g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
-        g_cds_cfg.fakeMemoryGB > 0 && g_real_memsize_bytes > 0) {
-        double fake_bytes = (double)g_cds_cfg.fakeMemoryGB * 1073741824.0;
+        g_cds_cfg.fakeMemBytes > 0 && g_real_memsize_bytes > 0) {
+        double fake_bytes = (double)g_cds_cfg.fakeMemBytes;
         double ratio = fake_bytes / (double)g_real_memsize_bytes;
         if (ratio > 0.25 && ratio < 16.0) {
             vm_statistics64_t st = (vm_statistics64_t)host_info64_out;
@@ -1112,8 +1120,8 @@ static kern_return_t cds_wrap_host_stats(host_t host_priv,
         : KERN_FAILURE;
     if (kr == KERN_SUCCESS && flavor == HOST_VM_INFO && host_info_out != NULL &&
         g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
-        g_cds_cfg.fakeMemoryGB > 0 && g_real_memsize_bytes > 0) {
-        double fake_bytes = (double)g_cds_cfg.fakeMemoryGB * 1073741824.0;
+        g_cds_cfg.fakeMemBytes > 0 && g_real_memsize_bytes > 0) {
+        double fake_bytes = (double)g_cds_cfg.fakeMemBytes;
         double ratio = fake_bytes / (double)g_real_memsize_bytes;
         if (ratio > 0.25 && ratio < 16.0) {
             vm_statistics_t st = (vm_statistics_t)host_info_out;
@@ -1126,6 +1134,22 @@ static kern_return_t cds_wrap_host_stats(host_t host_priv,
         }
     }
     return kr;
+}
+
+static size_t cds_wrap_os_proc_avail(void) {
+    size_t orig = cds_orig_os_proc_avail ? cds_orig_os_proc_avail() : 0;
+    if (orig == 0 || !g_cds_cfg.enabled || !g_cds_cfg.optFakeModel ||
+        g_cds_cfg.fakeMemBytes == 0 || g_real_memsize_bytes == 0 ||
+        !cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return orig;
+    }
+    double ratio = (double)g_cds_cfg.fakeMemBytes / (double)g_real_memsize_bytes;
+    if (ratio <= 0.25 || ratio >= 16.0) return orig;
+    uint64_t scaled = ((uint64_t)((double)orig * ratio)) & ~16383ULL;
+    uint64_t cap = ((g_cds_cfg.fakeMemBytes * 62ULL) / 100ULL) & ~16383ULL;
+    if (scaled > cap) scaled = cap;
+    if (scaled < (128ULL << 20)) return orig;
+    return (size_t)scaled;
 }
 
 /* 2.12 dladdr wrapper — maps wrapper pointers back to genuine Apple system dylibs, hides internal addresses */
@@ -1189,6 +1213,7 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_objc_add_loadimg, (const void *)cds_orig_objc_add_loadimg },
         { (const void *)&cds_wrap_host_stats64,     (const void *)cds_orig_host_stats64 },
         { (const void *)&cds_wrap_host_stats,       (const void *)cds_orig_host_stats },
+        { (const void *)&cds_wrap_os_proc_avail,    (const void *)cds_orig_os_proc_avail },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1287,6 +1312,9 @@ void cds_patch_c_apis(void) {
     if (objc_h && g_sym_objc_load[0]) {
         cds_orig_objc_add_loadimg = (void (*)(cds_objc_loadimg_cb_t))cds_orig_lookup_symbol(objc_h, g_sym_objc_load);
     }
+    if (g_sym_os_avail[0]) {
+        cds_orig_os_proc_avail = (size_t (*)(void))cds_orig_lookup_symbol(RTLD_DEFAULT, g_sym_os_avail);
+    }
 
     struct cds_rebinding rebinds[] = {
         { "uname",                                (void *)cds_wrap_uname,            (void **)&cds_orig_uname },
@@ -1317,6 +1345,7 @@ void cds_patch_c_apis(void) {
         { g_sym_objc_load,                        (void *)cds_wrap_objc_add_loadimg, (void **)&cds_orig_objc_add_loadimg },
         { "host_statistics64",                    (void *)cds_wrap_host_stats64,     (void **)&cds_orig_host_stats64 },
         { "host_statistics",                      (void *)cds_wrap_host_stats,       (void **)&cds_orig_host_stats },
+        { g_sym_os_avail,                         (void *)cds_wrap_os_proc_avail,    (void **)&cds_orig_os_proc_avail },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 

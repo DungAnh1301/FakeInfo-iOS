@@ -373,6 +373,25 @@ int32_t cds_cpufamily_for_profile(void) {
 #endif
 }
 
+uint64_t cds_fnv1a64(const char *seed, const char *salt) {
+    uint64_t h = 14695981039346656037ULL;
+    if (seed) {
+        for (const unsigned char *p = (const unsigned char *)seed; *p; p++) {
+            h ^= (uint64_t)(*p);
+            h *= 1099511628211ULL;
+        }
+    }
+    h ^= 0xFFULL;
+    h *= 1099511628211ULL;
+    if (salt) {
+        for (const unsigned char *p = (const unsigned char *)salt; *p; p++) {
+            h ^= (uint64_t)(*p);
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
 static bool cds_flag_x(NSDictionary *d, const uint8_t *enc, size_t len, bool defVal) {
     id v = d[cds_ns_tok(enc, len)];
     if (!v) return defVal;
@@ -613,6 +632,17 @@ void cds_load_config_once(void) {
             if (g_cds_cfg.fakeInstallTime > 60) {
                 g_cds_cfg.fakeInstallTime -= (int64_t)(5 + (h % 45u));
             }
+        }
+        if (g_cds_cfg.fakeMemoryGB > 0) {
+            const char *mseed = g_cds_cfg.fakeUDID[0]
+                ? g_cds_cfg.fakeUDID
+                : (g_cds_cfg.fakeSerial[0] ? g_cds_cfg.fakeSerial : g_cds_cfg.fakeModel);
+            uint64_t h_mem = cds_fnv1a64(mseed, "xnu_mem_v1");
+            uint64_t base_pages = (g_cds_cfg.fakeMemoryGB <= 3) ? 13312ULL : 15360ULL;
+            uint64_t span_pages = (g_cds_cfg.fakeMemoryGB <= 3) ? 1537ULL  : 2049ULL;
+            uint64_t carve_bytes = (base_pages + (h_mem % span_pages)) * 16384ULL;
+            uint64_t raw_mem = (uint64_t)g_cds_cfg.fakeMemoryGB * 1073741824ULL;
+            g_cds_cfg.fakeMemBytes = (raw_mem > carve_bytes) ? (raw_mem - carve_bytes) : raw_mem;
         }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);

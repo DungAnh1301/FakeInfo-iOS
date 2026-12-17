@@ -223,7 +223,7 @@ int main(int argc, char *argv[]) {
         addRow(rows, gKernel, @"sysctl hw.l2cachesize (MB)", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.l2cachesize") / (1024LL * 1024LL)], E(@"fakeCPUl2"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.l1dcachesize (KB)", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.l1dcachesize") / 1024LL], E(@"fakeCPUld"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.l1icachesize (KB)", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.l1icachesize") / 1024LL], E(@"fakeCPUli"), @"exact");
-        long long memGB = sysctlInt64("hw.memsize") / (1024LL * 1024LL * 1024LL);
+        long long memGB = (sysctlInt64("hw.memsize") + (512LL * 1024LL * 1024LL)) >> 30;
         addRow(rows, gKernel, @"sysctl hw.memsize (GB)", [NSString stringWithFormat:@"%lld", memGB], E(@"fakeMemorySize"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.boottime", [NSString stringWithFormat:@"%lld", sysctlBootTime()], E(@"fakeBootTimeInterval"), @"int_near");
 
