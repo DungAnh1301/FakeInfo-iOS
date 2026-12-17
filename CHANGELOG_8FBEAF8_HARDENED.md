@@ -19,16 +19,17 @@
 | **6** | Batch 2 | `dbad823` | **`P5`** (Bundle Mach-O read-only redirect -> `.troll-fools.bak`) | `Config.h/.m` (`cds_resolve_clean_macho_backup`, TLS `g_cds_bak_read_depth`), `Hooks_C.m` (`cds_wrap_open` `O_RDONLY`, `openat`, `fopen` `"r"`, `stat`, `lstat` — no `cds_is_app_caller`), `Hooks_ObjC.m` (`imp_data_file/_opt`, `imp_data_url/_opt` extracted out of `if (optFakeVersion)`) | `DeviceProbe #68`: `CLEAN (0 injected LC_LOAD_DYLIB on disk)` (`STEALTH OK`); direct `.troll-fools.bak` probes remain `ENOENT` |
 | **7** | Batch 2 | `0206797` | **`P6`** (`IOKit` `IOAccelerator` & `IOPlatformExpertDevice`) | `CDSXorStrings.h` (`K_LIB_IOKIT`, `K_SYM_IO_*`), `Hooks_C.m` (`cds_wrap_io_get_cls`, `cds_wrap_io_copy_cls`, `cds_wrap_io_prop1`, `cds_wrap_io_prop2` via `dlopen+dlsym`, **0** added `LC_LOAD_DYLIB`, strict `cds_is_app_caller`) | `DeviceProbe #66`: `AGXAcceleratorG14P \| iPhone14,6` (`FAKE OK`); 60fps Feed video playback clean |
 | **8** | Batch 2 | `175f4f3` | **`P7` + `Phụ B`** (VPN `utun*`/`__SCOPED__` filter + Protected MG Honeypot Guard) | `CDSXorStrings.h` (`K_LIB_CFNET`, `K_SYM_CFNET_PROXY`), `Config.h` (`callerHasMGEntitlement`), `Hooks_C.m` (`cds_wrap_getifaddrs` non-head `utun*/ppp*/ipsec*/tap*/tun*/wg*` filter, `cds_wrap_cfnet_proxy` `__SCOPED__` filter, `UniqueChipID` entitlement probe + `NULL` for unentitled callers) | `DeviceProbe #65`: `none (0) \| scoped=0` (`STEALTH OK`); `heimdallr.db`: `is_vpn_on == false`; unentitled sandbox gets `NULL` on protected MG keys |
+| **9** | Fix 3-Fields | `2fbf4da` | **`hw.cpufamily` u32 + `P6` IOKit Search/GPU Hardening** | `Config.m` (`0x462504d2` A13 fallback), `CDSXorStrings.h` (`K_SYM_IO_SRCH`), `Hooks_C.m` (`cds_write_sysctl_i32` zero-extend on 8-byte buffer + `cds_write_sysctl_u32` for `hw.cpufamily`, `cds_wrap_io_srch` `IORegistryEntrySearchCFProperty`, `Apple A13 GPU` / `AGXMetalStatisticsExternalA13` / `t8030` sanitization; **0** touch on screen hooks) | `DeviceProbe #59`: `0xDA33D83D` (`FAKE OK`); `#63`: `Apple A15 GPU \| Apple8:YES` (`FAKE OK`); `#66`: `AGXAcceleratorG14P \| iPhone14,6` (`FAKE OK`) |
 
 ---
 
-## Build & Binary Integrity Record (`webkit-hardened` — CI Run `50029918046`)
+## Build & Binary Integrity Record (`webkit-hardened` — CI Run `50035871936`)
 
 - **Compiler Gate (`-fsyntax-only -Wall -Wextra -Werror`)**: **PASS (`0` warnings, `0` errors)** across `Config.m`, `IDFV.m`, `WebKitUA.m`, `Hooks_C.m`, `Hooks_ObjC.m`, `CoreDeviceSupport.m`, `loader_universal.c`, `DelInfoKC.m`
 - **Static Security Gate (`make -C core_engine/fakedevicesupport clean all verify`)**: **`STATIC VERIFY PASS`** (`0` `cds_*` symbols/strings, `0` substrate/hook/config plaintext tokens)
-- **`CoreDeviceSupport` Mach-O Size & SHA-256**: `194,528` B — `a113cc0b509315b82fcab9e19854765044b693dbfaac7d94cf3c07cf1a2fe118`
-- **`CoreDeviceSupport` `LC_UUID`**: **`B8D09F65-6DA7-36F4-9EA5-F8C3928EC671`**
+- **`CoreDeviceSupport` Mach-O Size & SHA-256**: `194,528` B — `572464ed79f8bfb70615c701267443cc53f6f8cb923a256dced3c1940d188876`
+- **`CoreDeviceSupport` `LC_UUID`**: **`85B9455A-D4CF-31CA-876F-E90EEE8DB926`** *(previous Batch 1+2 build `c81d265`: `B8D09F65-6DA7-36F4-9EA5-F8C3928EC671`)*
 - **`CoreDeviceSupport` `LC_LOAD_DYLIB` Count**: **`11`** Apple system frameworks/dylibs (`0` added `LC_LOAD_DYLIB`; `Metal` & `IOKit` bound purely via `dlopen + dlsym`)
-- **`FakeInfo_WebKit.ipa` (`webkit-hardened`) Size & SHA-256**: `18,147,211` B — **`767509de5de2e295ab826b54596f1582b6d1be5c0455d9aa36b3f8e7ce164fa3`**
-- **`DeviceProbe.tipa` (`probe`, 68 fields, CI Run `50029976984`) Size & SHA-256**: `35,300` B — **`2d7569b0ff67107aefd1defec3a45c128f11c3d5c0ab613585916d65c8a648a1`**
-- **Runtime SE 2 Verification Status**: Ready for Operator SE 2 TrollStore install -> 68-field `DeviceProbe` baseline & fake check -> 85s TikTok Warm-up -> `python tools/verify_6_leaks_webdav.py` -> 1-shot real signup session.
+- **`FakeInfo_WebKit.ipa` (`webkit-hardened`) Size & SHA-256**: `18,148,769` B — **`6ab77db8ec19d33261b73f4578daed6b2929cb9a6698ac8e8e9c2ee0c7c07cf2`**
+- **`DeviceProbe.tipa` (`probe`, 68 fields + AGX GPU user-client + `u32` `cpufamily` + `IOGPU`, Commit `34ed6dc`, CI Run `50036097342`) Size & SHA-256**: `35,608` B — **`51c1ea53e2be8123f9ed663a3355efadcf7819d975dde0e6b607a1ce28711927`**
+- **Runtime SE 2 Verification Status**: Ready for Operator SE 2 TrollStore install -> re-baseline `original_latest.json` (`TrollFake = OFF`) -> `TrollFake = ON` + `RESET DATA` (`Fake Screen Size = OFF`, `iPhone14,6`) -> verify `41 FAKE OK / 3 STEALTH OK`.
