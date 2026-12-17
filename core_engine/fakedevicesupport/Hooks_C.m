@@ -573,6 +573,14 @@ static int cds_wrap_lstat(const char *path, struct stat *buf) {
             return cds_orig_stat(virt, buf);
         }
     }
+    {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            int brc = cds_orig_lstat ? cds_orig_lstat(bak_path, buf) : -1;
+            if (brc == 0) cds_adjust_stat_timestamps(path, buf);
+            return brc;
+        }
+    }
     if (cds_is_path_denied(path)) {
         errno = ENOENT;
         return -1;
@@ -587,6 +595,14 @@ static int cds_wrap_stat(const char *path, struct stat *buf) {
         const char *virt = cds_ensure_virtual_sysver_plist();
         if (virt && cds_orig_stat) {
             return cds_orig_stat(virt, buf);
+        }
+    }
+    {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            int brc = cds_orig_stat ? cds_orig_stat(bak_path, buf) : -1;
+            if (brc == 0) cds_adjust_stat_timestamps(path, buf);
+            return brc;
         }
     }
     if (cds_is_path_denied(path)) {
@@ -630,6 +646,12 @@ static int cds_wrap_open(const char *path, int flags, ...) {
             return cds_orig_open(virt, O_RDONLY);
         }
     }
+    if ((flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0) {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            return cds_orig_open(bak_path, flags);
+        }
+    }
     if (cds_is_path_denied(path)) {
         errno = ENOENT;
         return -1;
@@ -658,6 +680,12 @@ static int cds_wrap_openat(int dirfd, const char *path, int flags, ...) {
             return cds_orig_open(virt, O_RDONLY);
         }
     }
+    if ((flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0) {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            return cds_orig_openat(dirfd, bak_path, flags);
+        }
+    }
     if (cds_is_path_denied(path)) {
         errno = ENOENT;
         return -1;
@@ -674,6 +702,12 @@ static FILE *cds_wrap_fopen(const char *path, const char *mode) {
         const char *virt = cds_ensure_virtual_sysver_plist();
         if (virt) {
             return cds_orig_fopen(virt, mode);
+        }
+    }
+    if (mode && mode[0] == 'r' && strchr(mode, '+') == NULL) {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            return cds_orig_fopen(bak_path, mode);
         }
     }
     if (cds_is_path_denied(path)) {

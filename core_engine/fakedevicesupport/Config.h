@@ -132,6 +132,9 @@ bool cds_is_hidden_path(const char *path);
 
 bool cds_is_system_version_plist_path(const char *path);
 const char *cds_ensure_virtual_sysver_plist(void);
+bool cds_resolve_clean_macho_backup(const char *path, char *out_bak, size_t out_sz);
+void cds_begin_internal_bak_read(void);
+void cds_end_internal_bak_read(void);
 bool cds_is_app_container_or_bundle_path(const char *path);
 int32_t cds_cpufamily_for_profile(void);
 uint64_t cds_fnv1a64(const char *seed, const char *salt);

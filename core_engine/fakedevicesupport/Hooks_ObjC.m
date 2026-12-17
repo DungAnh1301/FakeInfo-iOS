@@ -846,21 +846,93 @@ static id imp_dict_url(id self, SEL _cmd, NSURL *url) {
 
 static id imp_data_file(id self, SEL _cmd, NSString *path) {
     path = cds_redirect_sysver_ns(path);
+    if ([path isKindOfClass:[NSString class]] && path.length > 0) {
+        const char *cp = [path UTF8String];
+        char bak[1024];
+        if (cds_resolve_clean_macho_backup(cp, bak, sizeof(bak))) {
+            NSString *bakNs = [NSString stringWithUTF8String:bak];
+            if (bakNs && g_orig_data_file) {
+                cds_begin_internal_bak_read();
+                id res = ((id (*)(id, SEL, NSString *))g_orig_data_file)(self, _cmd, bakNs);
+                cds_end_internal_bak_read();
+                return res;
+            }
+        }
+        if (cds_is_path_denied(cp)) {
+            return nil;
+        }
+    }
     return g_orig_data_file ? ((id (*)(id, SEL, NSString *))g_orig_data_file)(self, _cmd, path) : nil;
 }
 
 static id imp_data_file_opt(id self, SEL _cmd, NSString *path, NSDataReadingOptions opt, NSError **err) {
     path = cds_redirect_sysver_ns(path);
+    if ([path isKindOfClass:[NSString class]] && path.length > 0) {
+        const char *cp = [path UTF8String];
+        char bak[1024];
+        if (cds_resolve_clean_macho_backup(cp, bak, sizeof(bak))) {
+            NSString *bakNs = [NSString stringWithUTF8String:bak];
+            if (bakNs && g_orig_data_file_opt) {
+                cds_begin_internal_bak_read();
+                id res = ((id (*)(id, SEL, NSString *, NSDataReadingOptions, NSError **))g_orig_data_file_opt)(self, _cmd, bakNs, opt, err);
+                cds_end_internal_bak_read();
+                return res;
+            }
+        }
+        if (cds_is_path_denied(cp)) {
+            if (err) {
+                *err = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+            }
+            return nil;
+        }
+    }
     return g_orig_data_file_opt ? ((id (*)(id, SEL, NSString *, NSDataReadingOptions, NSError **))g_orig_data_file_opt)(self, _cmd, path, opt, err) : nil;
 }
 
 static id imp_data_url(id self, SEL _cmd, NSURL *url) {
     url = cds_redirect_sysver_url(url);
+    if ([url isKindOfClass:[NSURL class]] && url.isFileURL && url.path.length > 0) {
+        const char *cp = [url.path UTF8String];
+        char bak[1024];
+        if (cds_resolve_clean_macho_backup(cp, bak, sizeof(bak))) {
+            NSString *bakNs = [NSString stringWithUTF8String:bak];
+            if (bakNs && g_orig_data_url) {
+                NSURL *bakUrl = [NSURL fileURLWithPath:bakNs];
+                cds_begin_internal_bak_read();
+                id res = ((id (*)(id, SEL, NSURL *))g_orig_data_url)(self, _cmd, bakUrl);
+                cds_end_internal_bak_read();
+                return res;
+            }
+        }
+        if (cds_is_path_denied(cp)) {
+            return nil;
+        }
+    }
     return g_orig_data_url ? ((id (*)(id, SEL, NSURL *))g_orig_data_url)(self, _cmd, url) : nil;
 }
 
 static id imp_data_url_opt(id self, SEL _cmd, NSURL *url, NSDataReadingOptions opt, NSError **err) {
     url = cds_redirect_sysver_url(url);
+    if ([url isKindOfClass:[NSURL class]] && url.isFileURL && url.path.length > 0) {
+        const char *cp = [url.path UTF8String];
+        char bak[1024];
+        if (cds_resolve_clean_macho_backup(cp, bak, sizeof(bak))) {
+            NSString *bakNs = [NSString stringWithUTF8String:bak];
+            if (bakNs && g_orig_data_url_opt) {
+                NSURL *bakUrl = [NSURL fileURLWithPath:bakNs];
+                cds_begin_internal_bak_read();
+                id res = ((id (*)(id, SEL, NSURL *, NSDataReadingOptions, NSError **))g_orig_data_url_opt)(self, _cmd, bakUrl, opt, err);
+                cds_end_internal_bak_read();
+                return res;
+            }
+        }
+        if (cds_is_path_denied(cp)) {
+            if (err) {
+                *err = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+            }
+            return nil;
+        }
+    }
     return g_orig_data_url_opt ? ((id (*)(id, SEL, NSURL *, NSDataReadingOptions, NSError **))g_orig_data_url_opt)(self, _cmd, url, opt, err) : nil;
 }
 
@@ -1311,12 +1383,15 @@ void cds_install_objc_hooks(void) {
     g_orig_bnd_objkey = cds_hook_inst(bndCls, @selector(objectForInfoDictionaryKey:), (IMP)imp_bnd_objkey);
     g_orig_bnd_allfw  = cds_hook_cls(bndCls, @selector(allFrameworks), (IMP)imp_bnd_allfw);
 
-    /* NSDictionary & NSData (SystemVersion.plist) */
+    /* NSDictionary (SystemVersion.plist) */
     if (g_cds_cfg.optFakeVersion) {
         Class dictCls = [NSDictionary class];
         g_orig_dict_file = cds_hook_cls(dictCls, @selector(dictionaryWithContentsOfFile:), (IMP)imp_dict_file);
         g_orig_dict_url  = cds_hook_cls(dictCls, @selector(dictionaryWithContentsOfURL:), (IMP)imp_dict_url);
+    }
 
+    /* NSData (always active when enabled: redirects injected bundle Mach-O -> .troll-fools.bak & SystemVersion.plist) */
+    {
         Class dataCls = [NSData class];
         g_orig_data_file     = cds_hook_cls(dataCls, @selector(dataWithContentsOfFile:), (IMP)imp_data_file);
         g_orig_data_file_opt = cds_hook_cls(dataCls, @selector(dataWithContentsOfFile:options:error:), (IMP)imp_data_file_opt);

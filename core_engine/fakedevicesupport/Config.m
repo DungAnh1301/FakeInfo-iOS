@@ -33,6 +33,17 @@ static char g_hid_idfv1[12] = {0};
 static char g_hid_idfv2[12] = {0};
 static char g_hid_txt[8] = {0};
 static char g_hid_bak[24] = {0};
+static _Thread_local int g_cds_bak_read_depth = 0;
+
+void cds_begin_internal_bak_read(void) {
+    g_cds_bak_read_depth++;
+}
+
+void cds_end_internal_bak_read(void) {
+    if (g_cds_bak_read_depth > 0) {
+        g_cds_bak_read_depth--;
+    }
+}
 
 static void cds_init_runtime_tokens_once(void) {
     static dispatch_once_t once;
@@ -305,6 +316,30 @@ const char *cds_ensure_virtual_sysver_plist(void) {
     return NULL;
 }
 
+bool cds_resolve_clean_macho_backup(const char *path, char *out_bak, size_t out_sz) {
+    if (!path || !path[0] || !out_bak || out_sz < 32 || !g_cds_cfg.enabled) {
+        return false;
+    }
+    if (strstr(path, "/containers/Bundle/Application/") == NULL) {
+        return false;
+    }
+    cds_init_runtime_tokens_once();
+    size_t blen = strlen(g_hid_bak);
+    size_t plen = strlen(path);
+    if (blen == 0 || plen <= blen || path[plen - 1] == '/') {
+        return false;
+    }
+    if (cds_has_suffix(path, plen, g_hid_bak)) {
+        return false;
+    }
+    if (plen + blen + 1 > out_sz) {
+        return false;
+    }
+    memcpy(out_bak, path, plen);
+    memcpy(out_bak + plen, g_hid_bak, blen + 1);
+    return (access(out_bak, R_OK) == 0);
+}
+
 int32_t cds_cpufamily_for_profile(void) {
     const char *chip = g_cds_cfg.fakeCPUPlatform;
     const char *model = g_cds_cfg.fakeModel;
@@ -469,6 +504,12 @@ static void cds_load_deny_paths(NSString *primaryDir, NSString *legacyDir) {
 
 bool cds_is_path_denied(const char *path) {
     if (!path || !path[0] || !g_cds_cfg.enabled) return false;
+    if (g_cds_bak_read_depth > 0 && g_hid_bak[0]) {
+        size_t plen = strlen(path);
+        if (cds_has_suffix(path, plen, g_hid_bak)) {
+            return false;
+        }
+    }
     if (cds_is_hidden_path(path)) return true;
     for (int i = 0; i < g_cds_cfg.denyPathCount; i++) {
         if (strcmp(path, g_cds_cfg.denyPaths[i]) == 0) {
