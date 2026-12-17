@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
+#import "Hooks_C.h"
 #import "WebKitUA.h"
 
 static IMP cds_wk_hook_inst(Class cls, SEL sel, IMP newImp) {
@@ -13,6 +14,9 @@ static IMP cds_wk_hook_inst(Class cls, SEL sel, IMP newImp) {
     IMP orig = method_getImplementation(m);
     if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
         orig = method_setImplementation(m, newImp);
+    }
+    if (orig && orig != newImp) {
+        cds_register_imp_pair((const void *)newImp, (const void *)orig);
     }
     return orig;
 }

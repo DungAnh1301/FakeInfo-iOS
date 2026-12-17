@@ -1125,6 +1125,29 @@ static kern_return_t cds_wrap_host_stats(host_t host_priv,
 /* 2.12 dladdr wrapper — maps wrapper pointers back to genuine Apple system dylibs, hides internal addresses */
 static int cds_wrap_dladdr(const void *addr, Dl_info *info);
 
+#define CDS_MAX_OBJC_IMP_PAIRS 256
+typedef struct {
+    uintptr_t wrap_stripped;
+    const void *orig_imp;
+} CDSObjCImpMapEntry;
+
+static CDSObjCImpMapEntry g_objc_imp_table[CDS_MAX_OBJC_IMP_PAIRS];
+static uint32_t g_objc_imp_count = 0;
+
+void cds_register_imp_pair(const void *new_imp, const void *orig_imp) {
+    if (!new_imp || !orig_imp || new_imp == orig_imp) return;
+    uintptr_t w = ((uintptr_t)new_imp) & 0x0000007fffffffffULL;
+    uint32_t n = __atomic_load_n(&g_objc_imp_count, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < n; i++) {
+        if (g_objc_imp_table[i].wrap_stripped == w) return;
+    }
+    if (n < CDS_MAX_OBJC_IMP_PAIRS) {
+        g_objc_imp_table[n].wrap_stripped = w;
+        g_objc_imp_table[n].orig_imp = orig_imp;
+        __atomic_store_n(&g_objc_imp_count, n + 1, __ATOMIC_RELEASE);
+    }
+}
+
 static const void *cds_map_wrapper_to_orig(const void *addr) {
     if (!addr) return NULL;
     uintptr_t needle = ((uintptr_t)addr) & 0x0000007fffffffffULL;
@@ -1166,6 +1189,12 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         uintptr_t w = ((uintptr_t)table[i].wrap) & 0x0000007fffffffffULL;
         if (w == needle && table[i].orig != NULL) {
             return table[i].orig;
+        }
+    }
+    uint32_t imp_n = __atomic_load_n(&g_objc_imp_count, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0; i < imp_n; i++) {
+        if (g_objc_imp_table[i].wrap_stripped == needle && g_objc_imp_table[i].orig_imp != NULL) {
+            return g_objc_imp_table[i].orig_imp;
         }
     }
     return NULL;

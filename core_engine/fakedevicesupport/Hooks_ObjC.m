@@ -10,6 +10,7 @@
 #import "Config.h"
 #import "CDSXorStrings.h"
 #import "IDFV.h"
+#import "Hooks_C.h"
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -24,6 +25,9 @@ static IMP cds_hook_inst(Class cls, SEL sel, IMP newImp) {
     IMP orig = method_getImplementation(m);
     if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
         orig = method_setImplementation(m, newImp);
+    }
+    if (orig && orig != newImp) {
+        cds_register_imp_pair((const void *)newImp, (const void *)orig);
     }
     return orig;
 }
