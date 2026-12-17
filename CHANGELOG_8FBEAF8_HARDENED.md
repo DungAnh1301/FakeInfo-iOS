@@ -22,9 +22,13 @@
 
 ---
 
-## Build & Binary Integrity Record (`webkit-hardened`)
+## Build & Binary Integrity Record (`webkit-hardened` — CI Run `50029918046`)
 
-- **Static Verification (`make -C core_engine/fakedevicesupport clean all verify`)**: Pending CI Run stamp (updated post-build)
-- **`CoreDeviceSupport` `LC_LOAD_DYLIB` Count**: `11` Apple system frameworks/dylibs (`0` added `LC_LOAD_DYLIB` from `Metal` or `IOKit`)
-- **`CoreDeviceSupport` `LC_UUID`**: *(recorded from `webkit-hardened` CI build)*
-- **`FakeInfo_WebKit.ipa` (`webkit-hardened`) SHA-256**: *(recorded from `webkit-hardened` CI build)*
+- **Compiler Gate (`-fsyntax-only -Wall -Wextra -Werror`)**: **PASS (`0` warnings, `0` errors)** across `Config.m`, `IDFV.m`, `WebKitUA.m`, `Hooks_C.m`, `Hooks_ObjC.m`, `CoreDeviceSupport.m`, `loader_universal.c`, `DelInfoKC.m`
+- **Static Security Gate (`make -C core_engine/fakedevicesupport clean all verify`)**: **`STATIC VERIFY PASS`** (`0` `cds_*` symbols/strings, `0` substrate/hook/config plaintext tokens)
+- **`CoreDeviceSupport` Mach-O Size & SHA-256**: `194,528` B — `a113cc0b509315b82fcab9e19854765044b693dbfaac7d94cf3c07cf1a2fe118`
+- **`CoreDeviceSupport` `LC_UUID`**: **`B8D09F65-6DA7-36F4-9EA5-F8C3928EC671`**
+- **`CoreDeviceSupport` `LC_LOAD_DYLIB` Count**: **`11`** Apple system frameworks/dylibs (`0` added `LC_LOAD_DYLIB`; `Metal` & `IOKit` bound purely via `dlopen + dlsym`)
+- **`FakeInfo_WebKit.ipa` (`webkit-hardened`) Size & SHA-256**: `18,147,211` B — **`767509de5de2e295ab826b54596f1582b6d1be5c0455d9aa36b3f8e7ce164fa3`**
+- **`DeviceProbe.tipa` (`probe`, 68 fields, CI Run `50029976984`) Size & SHA-256**: `35,300` B — **`2d7569b0ff67107aefd1defec3a45c128f11c3d5c0ab613585916d65c8a648a1`**
+- **Runtime SE 2 Verification Status**: Ready for Operator SE 2 TrollStore install -> 68-field `DeviceProbe` baseline & fake check -> 85s TikTok Warm-up -> `python tools/verify_6_leaks_webdav.py` -> 1-shot real signup session.
