@@ -22,6 +22,7 @@
 static NSString *const kMasterPlistPath    = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
 static NSString *const kProbeOutputDir     = @"/var/mobile/Media/DelInfo/DeviceProbe";
 static NSString *const kOriginalLatestPath = @"/var/mobile/Media/DelInfo/DeviceProbe/original_latest.json";
+static NSString *const kFakeLatestPath     = @"/private/var/mobile/Media/DelInfo/DeviceProbe/fake_latest.json";
 
 typedef CFTypeRef (*MGCopyAnswerFn)(CFStringRef);
 typedef int (*OpenFn)(const char *, int, ...);
@@ -481,6 +482,8 @@ static NSString *evaluateFieldStatus(NSString *api, NSString *origVal, NSString 
 @property (nonatomic, assign) BOOL hookDetectedOnFirstLaunch;
 @property (nonatomic, assign) BOOL didShowHookAlert;
 @property (nonatomic, assign) BOOL viewHasAppeared;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *lastFakeFields;
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *lastFakeCounts;
 @end
 
 @implementation ProbeViewController
@@ -549,6 +552,64 @@ static NSString *evaluateFieldStatus(NSString *api, NSString *origVal, NSString 
     return [jsonData writeToFile:kOriginalLatestPath options:NSDataWritingWithoutOverwriting error:nil];
 }
 
+- (BOOL)saveFakeSnapshotJSON:(NSDictionary<NSString *, NSString *> *)fields
+                        rows:(NSArray<NSDictionary *> *)rows
+                      counts:(NSDictionary<NSString *, NSNumber *> *)counts {
+    if (self.isFirstLaunchSession || rows.count == 0) {
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kProbeOutputDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSDictionary *masterCfg = loadMasterConfigPlist();
+    long long ts = (long long)[[NSDate date] timeIntervalSince1970];
+    CGFloat brt = [UIScreen mainScreen].brightness;
+    NSDictionary *payload = @{
+        @"mode": @"fake",
+        @"timestamp": @(ts),
+        @"hook_active_on_capture": @(cdsIsHookActiveInProcess()),
+        @"plist_readable": @(masterCfg.count > 0),
+        @"plist_option_trollfake": @([masterCfg[@"optionTrollFake"] boolValue]),
+        @"field_count": @(rows.count),
+        @"status_counts": counts ?: @{},
+        @"screen_brightness_extra": [NSString stringWithFormat:@"%.6f", (double)brt],
+        @"fields": fields ?: @{},
+        @"rows": rows ?: @[]
+    };
+
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingPrettyPrinted error:nil];
+    if (!jsonData || jsonData.length == 0) return NO;
+
+    OpenFn realOpen = cdsRealOpen();
+    if (realOpen) {
+        int fd = realOpen([kFakeLatestPath fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            const uint8_t *bytes = (const uint8_t *)jsonData.bytes;
+            NSUInteger rem = jsonData.length;
+            NSUInteger off = 0;
+            while (rem > 0) {
+                ssize_t w = write(fd, bytes + off, rem);
+                if (w <= 0) break;
+                off += (NSUInteger)w;
+                rem -= (NSUInteger)w;
+            }
+            close(fd);
+            if (rem == 0) return YES;
+        }
+    }
+    return [jsonData writeToFile:kFakeLatestPath options:NSDataWritingAtomic error:nil];
+}
+
+- (void)onAppDidEnterBackground {
+    if (!self.isFirstLaunchSession && self.rows.count > 0) {
+        [self saveFakeSnapshotJSON:self.lastFakeFields rows:self.rows counts:self.lastFakeCounts];
+    }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"DeviceProbe (68)";
@@ -606,11 +667,24 @@ static NSString *evaluateFieldStatus(NSString *api, NSString *origVal, NSString 
 
     [self runProbeAllowBaselineSave:NO];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppDidEnterBackground)
+                                                 name:UIApplicationDidEnterBackgroundNotification
+                                               object:nil];
+
     if (self.isFirstLaunchSession) {
         __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf && strongSelf.isFirstLaunchSession && !strongSelf.baselineSavedThisLaunch) {
+                [strongSelf runProbeAllowBaselineSave:YES];
+            }
+        });
+    } else {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf && !strongSelf.isFirstLaunchSession) {
                 [strongSelf runProbeAllowBaselineSave:YES];
             }
         });
@@ -842,12 +916,26 @@ static NSString *evaluateFieldStatus(NSString *api, NSString *origVal, NSString 
         }];
     }
 
+    NSDictionary<NSString *, NSNumber *> *countsDict = @{
+        @"FAKE_OK": @(cntOK),
+        @"STEALTH_OK": @(cntStealthOK),
+        @"FAKE_MISSING": @(cntMissing),
+        @"DETECTABLE": @(cntDetectable),
+        @"NA": @(cntNA)
+    };
+    self.lastFakeFields = currMap;
+    self.lastFakeCounts = countsDict;
+
     self.summaryLabel.text = [NSString stringWithFormat:@"✅ OK: %ld  |  🛡️ STEALTH: %ld  |  ❌ MISS: %ld (🚨%ld)  |  ⚪ N/A: %ld",
                               (long)cntOK, (long)cntStealthOK, (long)(cntMissing + cntDetectable), (long)cntDetectable, (long)cntNA];
     self.summaryLabel.textColor = (cntDetectable == 0 && cntOK > 0)
         ? [UIColor systemGreenColor]
         : (cntDetectable > 0 ? [UIColor systemRedColor] : [UIColor systemYellowColor]);
     [self.tableView reloadData];
+
+    if (allowSave) {
+        [self saveFakeSnapshotJSON:self.lastFakeFields rows:self.rows counts:countsDict];
+    }
 }
 
 - (void)onCopy {
