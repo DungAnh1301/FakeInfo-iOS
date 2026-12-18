@@ -114,6 +114,7 @@ typedef struct {
     char fakeBlueMac[32];
     char fakePlatformUUID[64];
     char fakeSession[64];
+    char restoredIDFV[64];
     bool callerHasMGEntitlement;
 
     /* CFNetwork / WebKit */

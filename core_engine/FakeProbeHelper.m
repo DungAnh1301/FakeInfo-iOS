@@ -138,6 +138,9 @@ int main(int argc, char *argv[]) {
             ? refDict[@"lsd_idfa"] : @"00000000-0000-0000-0000-000000000000";
         NSString *liveLsdIDFV = ([refDict isKindOfClass:[NSDictionary class]] && [refDict[@"lsd_idfv"] isKindOfClass:[NSString class]])
             ? refDict[@"lsd_idfv"] : @"(chưa mở app / sẵn sàng cấp mới)";
+        if ([cfg[@"restoredIDFV"] isKindOfClass:[NSString class]] && [(NSString *)cfg[@"restoredIDFV"] length] >= 32) {
+            liveLsdIDFV = [NSString stringWithFormat:@"%@ (RRS)", cfg[@"restoredIDFV"]];
+        }
 
         NSString *(^E)(NSString *) = ^NSString *(NSString *k) {
             id v = cfg[k];

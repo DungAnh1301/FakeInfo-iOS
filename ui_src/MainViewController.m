@@ -1321,23 +1321,31 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         [self onOpenVaultRRS];
         return;
     }
-    NSString *msg = [NSString stringWithFormat:@"Khôi phục bản \"%@\" (%@) và Respring máy?", self.selectedRRSNote ?: self.selectedRRSFolder, self.selectedRRSFolder];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Restore + Spring" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    NSString *msg = [NSString stringWithFormat:@"Khôi phục bản RRS \"%@\" (%@)?", self.selectedRRSNote ?: self.selectedRRSFolder, self.selectedRRSFolder];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Restore RRS" message:msg preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"Chọn bản khác" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self onOpenVaultRRS];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Restore + Spring" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        NSString *cmd = [NSString stringWithFormat:@"restore_rrs_spring:%@", self.selectedRRSFolder];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Restore ngay" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSString *cmd = [NSString stringWithFormat:@"restore_rrs:%@", self.selectedRRSFolder];
         [self setBusy:YES];
-        [self appendLog:[NSString stringWithFormat:@"[RESTORE + SPRING] %@...", self.selectedRRSFolder]];
+        [self appendLog:[NSString stringWithFormat:@"[RESTORE RRS] %@...", self.selectedRRSFolder]];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             [self setBusy:NO];
+            [self refreshDashboard];
             if (error || ![result[@"status"] isEqualToString:@"success"]) {
                 NSString *errMsg = result[@"message"] ?: (error.localizedDescription ?: (raw ?: @"Lỗi Restore"));
                 [self appendLog:[NSString stringWithFormat:@"[RESTORE ERR] %@", errMsg]];
                 UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Lỗi Restore RRS" message:errMsg preferredStyle:UIAlertControllerStyleAlert];
                 [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:errAc animated:YES completion:nil];
+            } else {
+                [self appendLog:[NSString stringWithFormat:@"[RESTORE OK] %@ (%@)", result[@"note_name"] ?: self.selectedRRSFolder, result[@"fakeSaleName"] ?: @""]];
+                UIAlertController *okAc = [UIAlertController alertControllerWithTitle:@"✅ Restore RRS thành công"
+                    message:@"Đã khôi phục xong dữ liệu, Keychain & cấu hình máy (không cần Respring). Bạn có thể mở thẳng TikTok / App ngay."
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [okAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:okAc animated:YES completion:nil];
             }
         }];
     }]];

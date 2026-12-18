@@ -840,6 +840,12 @@ void cds_load_config_once(void) {
             strlcpy(g_cds_cfg.fakeAppleWebKit, hv->webkit_bundle_ver, sizeof(g_cds_cfg.fakeAppleWebKit));
         }
         CDS_STR(g_cds_cfg.fakeUserAgent,   cfg, K_CFG_UA);
+        {
+            id rIdfv = cfg[@"restoredIDFV"];
+            if ([rIdfv isKindOfClass:[NSString class]] && [(NSString *)rIdfv length] >= 32) {
+                strlcpy(g_cds_cfg.restoredIDFV, [(NSString *)rIdfv UTF8String], sizeof(g_cds_cfg.restoredIDFV));
+            }
+        }
 
         cds_load_deny_paths(primaryCfgDir, legacyCfgDir);
         (void)cds_ensure_virtual_sysver_plist();

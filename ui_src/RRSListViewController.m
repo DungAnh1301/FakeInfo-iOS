@@ -1043,7 +1043,7 @@
     self.btnRestoreSpring.alpha = 0.6;
     [self.spinner startAnimating];
     [self.btnRestoreSpring setTitle:@"⏳ Đang Restore..." forState:UIControlStateNormal];
-    NSString *cmd = [NSString stringWithFormat:@"restore_rrs_spring:%@", folder];
+    NSString *cmd = [NSString stringWithFormat:@"restore_rrs:%@", folder];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
         [self.spinner stopAnimating];
         self.btnRestoreSpring.enabled = YES;
@@ -1055,7 +1055,10 @@
             [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:err animated:YES completion:nil];
         } else {
-            UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"Restore thành công" message:@"Đang Respring máy..." preferredStyle:UIAlertControllerStyleAlert];
+            [self reloadRRS];
+            UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"✅ Restore thành công"
+                message:@"Đã khôi phục xong dữ liệu, Keychain & cấu hình máy (không cần Respring). Bạn có thể mở thẳng TikTok / App ngay."
+                preferredStyle:UIAlertControllerStyleAlert];
             [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:ok animated:YES completion:nil];
         }

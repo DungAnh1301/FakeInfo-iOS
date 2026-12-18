@@ -1762,54 +1762,7 @@ static void rrs_rotate_lsd_identifiers(const char *apps_csv) {
     if (xpc_ok) {
         // Give lsd 50ms to flush its clean XPC update to com.apple.lsdidentifiers.plist without killing lsd!
         usleep(50000);
-        return;
     }
-
-    // Fallback only if LSApplicationWorkspace XPC was unavailable
-    char lsd_p[512];
-    rrs_find_lsd_plist_path(lsd_p, sizeof(lsd_p));
-    if (access(lsd_p, R_OK) != 0 || !init_foundation_objc()) return;
-    kill_process_by_name("lsd");
-    usleep(30000);
-    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
-    fg_id d = load_or_create_mutable_plist(lsd_p, NULL);
-    if (d) {
-        char new_idfa[48];
-        generate_uuid_upper(new_idfa);
-        nsdict_set_str(d, "LSAdvertiserIdentifier", new_idfa);
-
-        int has_tiktok = (!apps_csv || !apps_csv[0] || strstr(apps_csv, "musically") || strstr(apps_csv, "tiktok") || strstr(apps_csv, "ss.iphone")) ? 1 : 0;
-        fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
-
-        fg_id vendors = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(d, g_fg_objc.selObjKey, fg_nsstr("LSVendors"));
-        if (vendors && selAllKeys) {
-            fg_id mut_v = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictWithDict, vendors);
-            fg_id keys_arr = mut_v ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(vendors, selAllKeys) : NULL;
-            if (mut_v && keys_arr) {
-                unsigned long kcnt = ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keys_arr, g_fg_objc.selCount);
-                for (unsigned long ki = 0; ki < kcnt; ki++) {
-                    fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keys_arr, g_fg_objc.selObjAtIdx, ki);
-                    const char *ks = kobj ? fg_cstr(kobj) : NULL;
-                    int is_util = 0;
-                    if (!rrs_should_clear_lsd_vendor_key(ks, has_tiktok, apps_csv, &is_util)) continue;
-                    if (g_fg_objc.selRemKey) {
-                        ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(mut_v, g_fg_objc.selRemKey, kobj);
-                    }
-                }
-                nsdict_set_obj(d, "LSVendors", mut_v);
-            }
-        }
-        fg_id nsData = ((fg_id (*)(fg_id, fg_SEL, fg_id, unsigned long, unsigned long, void **))g_fg_objc.msg)(
-            g_fg_objc.clsPropSer, g_fg_objc.selDataWithPlist, d, 200UL, 0UL, NULL);
-        fg_id nsP = fg_nsstr(lsd_p);
-        if (nsData && nsP) {
-            ((signed char (*)(fg_id, fg_SEL, fg_id, signed char))g_fg_objc.msg)(nsData, g_fg_objc.selWriteFile, nsP, (signed char)1);
-            chmod(lsd_p, 0644);
-            chown(lsd_p, 501, 501);
-        }
-    }
-    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
-    kill_process_by_name("lsd");
 }
 
 static void rrs_format_ghichu_app_label(const char *bid, char *out_lbl, size_t max_sz) {
@@ -2281,6 +2234,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
     uint8_t *zbuf = rrs_read_file_bytes(sytem_p, &zlen);
     int restored_cfg = 0;
     int restored_gp = 0;
+    char restored_lsd_idfv[64] = {0};
 
     if (zbuf && zlen > 22 && init_foundation_objc()) {
         uint8_t *list_b = NULL;
@@ -2381,14 +2335,36 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                                 }
                             }
                         } else if (strstr(line, "com.apple.lsdidentifiers.plist") != NULL) {
-                            kill_process_by_name("lsd");
-                            usleep(30000);
-                            char lsd_dst[512];
-                            rrs_find_lsd_plist_path(lsd_dst, sizeof(lsd_dst));
-                            FILE *flsd = fopen(lsd_dst, "wb");
-                            if (flsd) { fwrite(mbuf, 1, mlen, flsd); fclose(flsd); chmod(lsd_dst, 0644); chown(lsd_dst, 501, 501); }
-                            kill_process_by_name("lsd");
-                            usleep(20000);
+                            // Never SIGKILL lsd on TrollStore iOS 15/16 (preserves TrollStore System app registrations on SpringBoard).
+                            // Extract saved LSVendorIdentifier from archived lsdidentifiers.plist into restored_lsd_idfv instead.
+                            const char *tmp_lsd = "/private/var/mobile/Library/Preferences/.tmp_restore_lsd.plist";
+                            FILE *flsd = fopen(tmp_lsd, "wb");
+                            if (flsd) { fwrite(mbuf, 1, mlen, flsd); fclose(flsd); }
+                            void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+                            fg_id lsd_d = load_or_create_mutable_plist(tmp_lsd, NULL);
+                            unlink(tmp_lsd);
+                            if (lsd_d) {
+                                fg_id vendors = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(lsd_d, g_fg_objc.selObjKey, fg_nsstr("LSVendors"));
+                                fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
+                                fg_id keys_arr = (vendors && selAllKeys &&
+                                                  ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vendors, g_fg_objc.selIsKind, g_fg_objc.clsDict))
+                                                 ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(vendors, selAllKeys) : NULL;
+                                unsigned long kcnt = keys_arr ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keys_arr, g_fg_objc.selCount) : 0;
+                                for (unsigned long ki = 0; ki < kcnt; ki++) {
+                                    fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keys_arr, g_fg_objc.selObjAtIdx, ki);
+                                    const char *ks = kobj ? fg_cstr(kobj) : NULL;
+                                    if (!ks) continue;
+                                    if (strstr(ks, "zhiliaoapp") || strstr(ks, "musically") ||
+                                        strstr(ks, "MJ797D8U6F") || strstr(ks, "TQ62GSZBBR") || strstr(ks, "ss.iphone")) {
+                                        fg_id vd = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vendors, g_fg_objc.selObjKey, kobj);
+                                        if (vd && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vd, g_fg_objc.selIsKind, g_fg_objc.clsDict)) {
+                                            nsdict_get_cstr(vd, "LSVendorIdentifier", restored_lsd_idfv, sizeof(restored_lsd_idfv));
+                                            if (restored_lsd_idfv[0]) break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
                         } else if (strstr(line, "com.apple.Pasteboard") != NULL) {
                             kill_process_by_name("pasted");
                             char pb_parent[512];
@@ -2451,6 +2427,8 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         fg_id rmd = load_or_create_mutable_plist(master_plist, NULL);
         char r_tz[64] = {0}, r_opt_tz[16] = {0};
         if (rmd) {
+            nsdict_set_str(rmd, "restoredIDFV", restored_lsd_idfv);
+            save_nsdict_as_binary_plist(rmd, master_plist);
             nsdict_get_cstr(rmd, "fakeTimeZoneID", r_tz, sizeof(r_tz));
             nsdict_get_cstr(rmd, "optionFakeTimeZone", r_opt_tz, sizeof(r_opt_tz));
         }

@@ -48,6 +48,18 @@ static IMP g_orig_dev_name = NULL;
 static IMP g_orig_dev_sysver = NULL;
 static IMP g_orig_dev_batlvl = NULL;
 static IMP g_orig_dev_batst = NULL;
+static IMP g_orig_dev_idfv = NULL;
+
+static NSUUID *imp_dev_idfv(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.restoredIDFV[0] != '\0') {
+        NSString *uStr = [NSString stringWithUTF8String:g_cds_cfg.restoredIDFV];
+        if (uStr.length > 0) {
+            NSUUID *u = [[NSUUID alloc] initWithUUIDString:uStr];
+            if (u) return u;
+        }
+    }
+    return g_orig_dev_idfv ? ((NSUUID *(*)(id, SEL))g_orig_dev_idfv)(self, _cmd) : nil;
+}
 
 static NSString *imp_dev_name(id self, SEL _cmd) {
     if (g_cds_cfg.enabled) {
@@ -2933,12 +2945,15 @@ static BOOL imp_url_reachable(id self, SEL _cmd, NSError **error) {
 void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
-    /* UIDevice (identifierForVendor is 100% unhooked native lsd like XoaInfo.dylib) */
+    /* UIDevice (identifierForVendor stays 100% unhooked native lsd unless restoredIDFV is set by Restore RRS) */
     Class devCls = objc_getClass("UIDevice");
     g_orig_dev_name   = cds_hook_inst(devCls, @selector(name), (IMP)imp_dev_name);
     g_orig_dev_sysver = cds_hook_inst(devCls, @selector(systemVersion), (IMP)imp_dev_sysver);
     g_orig_dev_batlvl = cds_hook_inst(devCls, @selector(batteryLevel), (IMP)imp_dev_batlvl);
     g_orig_dev_batst  = cds_hook_inst(devCls, @selector(batteryState), (IMP)imp_dev_batst);
+    if (g_cds_cfg.restoredIDFV[0] != '\0') {
+        g_orig_dev_idfv = cds_hook_inst(devCls, @selector(identifierForVendor), (IMP)imp_dev_idfv);
+    }
 
     /* NSProcessInfo */
     Class piCls = objc_getClass("NSProcessInfo");

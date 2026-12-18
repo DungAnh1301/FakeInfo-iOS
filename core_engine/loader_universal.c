@@ -2733,11 +2733,6 @@ static void *tcp_server_worker(void *arg) {
             send(client, "\n", 1, 0);
         }
         close(client);
-        if (strncmp(in_buf, "restore_rrs_spring:", 19) == 0) {
-            usleep(200000);
-            char sp_out[256] = {0};
-            execute_delinfo_command("respring", sp_out, sizeof(sp_out));
-        }
     }
     return NULL;
 }
@@ -2868,11 +2863,6 @@ int main(int argc, char *argv[]) {
             execute_delinfo_command(full_c, root_resp, sizeof(root_resp));
             printf("%s\n", root_resp);
             fflush(stdout);
-            if (strncmp(full_c, "restore_rrs_spring:", 19) == 0 && strstr(root_resp, "\"status\":\"success\"") != NULL) {
-                usleep(150000);
-                kill_process_by_name("SpringBoard");
-                kill_process_by_name("backboardd");
-            }
             return 0;
         } else if (strcmp(argv[1], "clean_keychain") == 0) {
             char buf[1024] = {0};

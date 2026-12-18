@@ -2149,6 +2149,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_str(dict, "RePlaceIdfa", "{idfa}");
     nsdict_set_str(dict, "fakePlatFormUUID", plat_uuid);
     nsdict_set_str(dict, "fakeSession", sess_id);
+    nsdict_set_str(dict, "restoredIDFV", "");
     nsdict_set_str(dict, "fakeName", dev_name);
     nsdict_set_ll(dict,  "fakeBootTimeInterval", boot_time);
     nsdict_set_double(dict, "fakeBatteryLevel", battery_lvl);
