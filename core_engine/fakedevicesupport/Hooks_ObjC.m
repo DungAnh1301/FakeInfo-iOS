@@ -1774,24 +1774,48 @@ static CTCarrier *cds_shared_carrier_instance(void) {
 static NSDictionary<NSString *, NSString *> *imp_net_svctech(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierAccTech[0]) {
         NSString *tech = [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierAccTech];
-        return @{ @"0000000100000001": tech };
+        if (tech) {
+            NSDictionary *orig = (self && g_orig_net_svctech)
+                ? ((NSDictionary *(*)(id, SEL))g_orig_net_svctech)(self, _cmd)
+                : nil;
+            if ([orig isKindOfClass:[NSDictionary class]] && orig.count >= 2) {
+                NSMutableDictionary<NSString *, NSString *> *res = [NSMutableDictionary dictionaryWithCapacity:orig.count];
+                for (id k in orig) {
+                    if ([k isKindOfClass:[NSString class]]) res[k] = tech;
+                }
+                if (res.count > 0) return res;
+            }
+            return @{ @"0000000100000001": tech, @"0000000100000002": tech };
+        }
     }
-    return g_orig_net_svctech ? ((NSDictionary *(*)(id, SEL))g_orig_net_svctech)(self, _cmd) : nil;
+    return (self && g_orig_net_svctech) ? ((NSDictionary *(*)(id, SEL))g_orig_net_svctech)(self, _cmd) : nil;
 }
 
 static NSString *imp_net_curtech(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrierAccTech[0]) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeCarrierAccTech];
     }
-    return g_orig_net_curtech ? ((NSString *(*)(id, SEL))g_orig_net_curtech)(self, _cmd) : nil;
+    return (self && g_orig_net_curtech) ? ((NSString *(*)(id, SEL))g_orig_net_curtech)(self, _cmd) : nil;
 }
 
 static NSDictionary<NSString *, CTCarrier *> *imp_net_svcprov(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeCarrier && g_cds_cfg.fakeCarrier[0]) {
         CTCarrier *c = cds_shared_carrier_instance();
-        if (c) return @{ @"0000000100000001": c };
+        if (c) {
+            NSDictionary *orig = (self && g_orig_net_svcprov)
+                ? ((NSDictionary *(*)(id, SEL))g_orig_net_svcprov)(self, _cmd)
+                : nil;
+            if ([orig isKindOfClass:[NSDictionary class]] && orig.count >= 2) {
+                NSMutableDictionary<NSString *, CTCarrier *> *res = [NSMutableDictionary dictionaryWithCapacity:orig.count];
+                for (id k in orig) {
+                    if ([k isKindOfClass:[NSString class]]) res[k] = c;
+                }
+                if (res.count > 0) return res;
+            }
+            return @{ @"0000000100000001": c, @"0000000100000002": c };
+        }
     }
-    return g_orig_net_svcprov ? ((NSDictionary *(*)(id, SEL))g_orig_net_svcprov)(self, _cmd) : nil;
+    return (self && g_orig_net_svcprov) ? ((NSDictionary *(*)(id, SEL))g_orig_net_svcprov)(self, _cmd) : nil;
 }
 
 static CTCarrier *imp_net_subprov(id self, SEL _cmd) {
@@ -1845,112 +1869,7 @@ static NSString *imp_sf_ident(id self, SEL _cmd) {
     return g_orig_sf_ident ? ((NSString *(*)(id, SEL))g_orig_sf_ident)(self, _cmd) : nil;
 }
 
-#pragma mark - DeviceCheck & AppAttest (DCAppAttestService / DCDevice unsupported state)
-
-static IMP g_orig_dca_cls_supp = NULL;
-static IMP g_orig_dca_inst_supp = NULL;
-static IMP g_orig_dca_genkey = NULL;
-static IMP g_orig_dca_attest = NULL;
-static IMP g_orig_dca_assert = NULL;
-static IMP g_orig_dcd_cls_supp = NULL;
-static IMP g_orig_dcd_inst_supp = NULL;
-static IMP g_orig_dcd_gentok = NULL;
-
-static const char k_dc_err_unsupp_str[] __attribute__((used)) = "DCErrorFeatureUnsupported";
-
-static NSError *imp_dc_unsupported_error(void) {
-    return [NSError errorWithDomain:(DCErrorDomain ?: @"com.apple.devicecheck.error")
-                               code:DCErrorFeatureUnsupported
-                           userInfo:nil];
-}
-
-static BOOL imp_dca_cls_supp(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled) {
-        return NO;
-    }
-    return g_orig_dca_cls_supp ? ((BOOL (*)(id, SEL))g_orig_dca_cls_supp)(self, _cmd) : NO;
-}
-
-static BOOL imp_dca_inst_supp(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled) {
-        return NO;
-    }
-    return g_orig_dca_inst_supp ? ((BOOL (*)(id, SEL))g_orig_dca_inst_supp)(self, _cmd) : NO;
-}
-
-static void imp_dca_genkey(id self, SEL _cmd, void (^completionHandler)(NSString *, NSError *)) {
-    if (g_cds_cfg.enabled) {
-        if (completionHandler) {
-            NSError *err = imp_dc_unsupported_error();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_genkey) {
-        ((void (*)(id, SEL, void (^)(NSString *, NSError *)))g_orig_dca_genkey)(self, _cmd, completionHandler);
-    }
-}
-
-static void imp_dca_attest(id self, SEL _cmd, NSString *keyId, NSData *clientDataHash, void (^completionHandler)(NSData *, NSError *)) {
-    if (g_cds_cfg.enabled) {
-        if (completionHandler) {
-            NSError *err = imp_dc_unsupported_error();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_attest) {
-        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_attest)(self, _cmd, keyId, clientDataHash, completionHandler);
-    }
-}
-
-static void imp_dca_assert(id self, SEL _cmd, NSString *keyId, NSData *clientDataHash, void (^completionHandler)(NSData *, NSError *)) {
-    if (g_cds_cfg.enabled) {
-        if (completionHandler) {
-            NSError *err = imp_dc_unsupported_error();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dca_assert) {
-        ((void (*)(id, SEL, NSString *, NSData *, void (^)(NSData *, NSError *)))g_orig_dca_assert)(self, _cmd, keyId, clientDataHash, completionHandler);
-    }
-}
-
-static BOOL imp_dcd_cls_supp(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled) {
-        return NO;
-    }
-    return g_orig_dcd_cls_supp ? ((BOOL (*)(id, SEL))g_orig_dcd_cls_supp)(self, _cmd) : NO;
-}
-
-static BOOL imp_dcd_inst_supp(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled) {
-        return NO;
-    }
-    return g_orig_dcd_inst_supp ? ((BOOL (*)(id, SEL))g_orig_dcd_inst_supp)(self, _cmd) : NO;
-}
-
-static void imp_dcd_gentok(id self, SEL _cmd, void (^completionHandler)(NSData *, NSError *)) {
-    if (g_cds_cfg.enabled) {
-        if (completionHandler) {
-            NSError *err = imp_dc_unsupported_error();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                completionHandler(nil, err);
-            });
-        }
-        return;
-    }
-    if (g_orig_dcd_gentok) {
-        ((void (*)(id, SEL, void (^)(NSData *, NSError *)))g_orig_dcd_gentok)(self, _cmd, completionHandler);
-    }
-}
+#pragma mark - DeviceCheck & AppAttest (left unhooked to match XoaInfo.dylib)
 
 #pragma mark - PushKit (Per-profile VoIP credential token derivation)
 
@@ -3147,8 +3066,9 @@ void cds_install_objc_hooks(void) {
         }
     }
 
-    /* CoreTelephony */
+    /* CoreTelephony (ensure framework is loaded before class lookup) */
     if (g_cds_cfg.optFakeCarrier) {
+        dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY);
         Class carCls = objc_getClass("CTCarrier");
         g_orig_car_name = cds_hook_inst(carCls, @selector(carrierName), (IMP)imp_car_name);
         g_orig_car_mcc  = cds_hook_inst(carCls, @selector(mobileCountryCode), (IMP)imp_car_mcc);
@@ -3175,24 +3095,9 @@ void cds_install_objc_hooks(void) {
         }
     }
 
-    /* DeviceCheck & AppAttest (DCAppAttestService / DCDevice unsupported state) */
-    if (g_cds_cfg.enabled) {
-        dlopen("/System/Library/Frameworks/DeviceCheck.framework/DeviceCheck", RTLD_LAZY);
-        Class dcaCls = NSClassFromString(@"DCAppAttestService");
-        if (dcaCls) {
-            g_orig_dca_cls_supp  = cds_hook_cls(dcaCls, @selector(isSupported), (IMP)imp_dca_cls_supp);
-            g_orig_dca_inst_supp = cds_hook_inst(dcaCls, @selector(isSupported), (IMP)imp_dca_inst_supp);
-            g_orig_dca_genkey    = cds_hook_inst(dcaCls, @selector(generateKeyWithCompletionHandler:), (IMP)imp_dca_genkey);
-            g_orig_dca_attest    = cds_hook_inst(dcaCls, @selector(attestKey:clientDataHash:completionHandler:), (IMP)imp_dca_attest);
-            g_orig_dca_assert    = cds_hook_inst(dcaCls, @selector(generateAssertion:clientDataHash:completionHandler:), (IMP)imp_dca_assert);
-        }
-        Class dcdCls = NSClassFromString(@"DCDevice");
-        if (dcdCls) {
-            g_orig_dcd_cls_supp  = cds_hook_cls(dcdCls, @selector(isSupported), (IMP)imp_dcd_cls_supp);
-            g_orig_dcd_inst_supp = cds_hook_inst(dcdCls, @selector(isSupported), (IMP)imp_dcd_inst_supp);
-            g_orig_dcd_gentok    = cds_hook_inst(dcdCls, @selector(generateTokenWithCompletionHandler:), (IMP)imp_dcd_gentok);
-        }
-    }
+    /* DeviceCheck & AppAttest: intentionally left unhooked (matching XoaInfo.dylib)
+       so iOS 17+ devices do not report DCAppAttestService.isSupported == NO
+       (which triggers BDTicketGuard "empty tee tssign" anomaly). */
 
     /* PushKit PKPushCredentials token rotation per profile */
     if (g_cds_cfg.enabled) {

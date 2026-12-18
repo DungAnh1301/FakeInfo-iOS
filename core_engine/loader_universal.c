@@ -2468,9 +2468,13 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             if (access(d0_bin, F_OK) == 0 || access(d1, F_OK) == 0 || access(d2, F_OK) == 0) {
                 char tool_path[1024];
                 snprintf(tool_path, sizeof(tool_path), "%s/bin/FakeInjector", g_app_dir);
-                char *args[] = {tool_path, "eject", target_bundle, "--all", NULL};
                 char log_out[2048] = {0};
-                rc = run_tool_spawn("FakeInjector", args, log_out, sizeof(log_out));
+                char d_wk[1200];
+                snprintf(d_wk, sizeof(d_wk), "%s/WebKitUAHook.dylib", fw_p);
+
+                /* Strictly eject ONLY files that FakeInfo/XoaInfo itself injected (never --all),
+                   so pre-existing tweaks inside cloned IPAs (e.g. bhplusfix.dylib, BHTikTokPlus.dylib)
+                   are never touched. */
                 if (access(d0_bin, F_OK) == 0) {
                     char *args_cds[] = {tool_path, "eject", target_bundle, "--path", d0_fw, NULL};
                     memset(log_out, 0, sizeof(log_out));
@@ -2480,6 +2484,16 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                     char *args2[] = {tool_path, "eject", target_bundle, "--path", d1, NULL};
                     memset(log_out, 0, sizeof(log_out));
                     rc = run_tool_spawn("FakeInjector", args2, log_out, sizeof(log_out));
+                }
+                if (access(d2, F_OK) == 0) {
+                    char *args3[] = {tool_path, "eject", target_bundle, "--path", d2, NULL};
+                    memset(log_out, 0, sizeof(log_out));
+                    rc = run_tool_spawn("FakeInjector", args3, log_out, sizeof(log_out));
+                }
+                if (access(d_wk, F_OK) == 0) {
+                    char *args_wk[] = {tool_path, "eject", target_bundle, "--path", d_wk, NULL};
+                    memset(log_out, 0, sizeof(log_out));
+                    run_tool_spawn("FakeInjector", args_wk, log_out, sizeof(log_out));
                 }
                 if (access(d0_fw, F_OK) == 0) {
                     remove_dir_contents_recursive(d0_fw, NULL, NULL);
@@ -2491,8 +2505,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 if (access(d2, F_OK) == 0) {
                     if (unlink(d2) == 0) rc = 0;
                 }
-                char d_wk[1200];
-                snprintf(d_wk, sizeof(d_wk), "%s/WebKitUAHook.dylib", fw_p);
                 if (access(d_wk, F_OK) == 0) {
                     unlink(d_wk);
                 }

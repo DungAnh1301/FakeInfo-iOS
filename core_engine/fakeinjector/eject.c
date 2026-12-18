@@ -247,11 +247,15 @@ int fi_cmd_eject_all(const char *bundle_id) {
     free(entries);
     macho_free_string_list(heuristic_plugins, hcount);
 
-    /* 3. Remove CydiaSubstrate.framework if present */
-    char sub_fw[1024];
-    if (fi_path_join(sub_fw, sizeof(sub_fw), fw_dir, "CydiaSubstrate.framework") == 0 && fi_path_exists(sub_fw)) {
-        fi_log("Removing CydiaSubstrate.framework");
-        fi_remove_recursive(sub_fw);
+    /* 3. Remove CydiaSubstrate.framework ONLY when no manifest existed (legacy XoaInfocmd);
+          when manifest exists, CydiaSubstrate.framework is removed in Step 2 ONLY if we deployed it,
+          preserving any pre-existing CydiaSubstrate.framework bundled by cloned IPAs. */
+    if (!has_manifest) {
+        char sub_fw[1024];
+        if (fi_path_join(sub_fw, sizeof(sub_fw), fw_dir, "CydiaSubstrate.framework") == 0 && fi_path_exists(sub_fw)) {
+            fi_log("Removing legacy CydiaSubstrate.framework");
+            fi_remove_recursive(sub_fw);
+        }
     }
 
     /* 4. Remove manifest */
@@ -340,8 +344,18 @@ int fi_cmd_eject_path(const char *bundle_id, const char *plugin_path) {
 
     int remaining = -1;
     manifest_remove_by_name(app.app_dir, base_name, &remaining);
+    if (remaining == 1) {
+        /* If only our own deployed CydiaSubstrate.framework remains in manifest, treat as 0 plugins left */
+        ManifestEntry *rem_entries = NULL;
+        int rem_count = 0;
+        if (manifest_load(app.app_dir, &rem_entries, &rem_count) == 0 &&
+            rem_count == 1 && strcmp(rem_entries[0].name, "CydiaSubstrate.framework") == 0) {
+            remaining = 0;
+        }
+        free(rem_entries);
+    }
     if (remaining == 0) {
-        /* Last plugin removed -> restore original .troll-fools.bak & clean Substrate */
+        /* Last plugin removed -> restore original .troll-fools.bak & clean only our manifest entries */
         return fi_cmd_eject_all(bundle_id);
     }
 
