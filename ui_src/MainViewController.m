@@ -1321,12 +1321,15 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         [self onOpenVaultRRS];
         return;
     }
-    NSString *msg = [NSString stringWithFormat:@"Khôi phục bản RRS \"%@\" (%@)?", self.selectedRRSNote ?: self.selectedRRSFolder, self.selectedRRSFolder];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Restore RRS" message:msg preferredStyle:UIAlertControllerStyleAlert];
-    void (^runRestore)(BOOL) = ^(BOOL doRespring) {
+    NSString *msg = [NSString stringWithFormat:@"Khôi phục bản \"%@\" (%@) và Respring máy?", self.selectedRRSNote ?: self.selectedRRSFolder, self.selectedRRSFolder];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Restore + Respring" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Chọn bản khác" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [self onOpenVaultRRS];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Restore + Respring" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         NSString *cmd = [NSString stringWithFormat:@"restore_rrs:%@", self.selectedRRSFolder];
         [self setBusy:YES];
-        [self appendLog:[NSString stringWithFormat:@"[%@] %@...", doRespring ? @"RESTORE + RESPRING" : @"RESTORE", self.selectedRRSFolder]];
+        [self appendLog:[NSString stringWithFormat:@"[RESTORE + RESPRING] %@...", self.selectedRRSFolder]];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
             [self setBusy:NO];
             [self refreshDashboard];
@@ -1336,29 +1339,13 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
                 UIAlertController *errAc = [UIAlertController alertControllerWithTitle:@"❌ Lỗi Restore RRS" message:errMsg preferredStyle:UIAlertControllerStyleAlert];
                 [errAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:errAc animated:YES completion:nil];
-            } else if (doRespring) {
-                [self appendLog:@"[RESTORE OK] Đang Respring sạch qua FrontBoardServices..."];
+            } else {
+                [self appendLog:@"[RESTORE OK] Đang Respring sạch..."];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                     [FakeInfoBridge performCleanRespring];
                 });
-            } else {
-                [self appendLog:[NSString stringWithFormat:@"[RESTORE OK] %@ (%@)", result[@"note_name"] ?: self.selectedRRSFolder, result[@"fakeSaleName"] ?: @""]];
-                UIAlertController *okAc = [UIAlertController alertControllerWithTitle:@"✅ Restore thành công"
-                    message:@"Đã khôi phục xong dữ liệu, Keychain & cấu hình máy. Bạn có thể mở thẳng TikTok / App ngay."
-                    preferredStyle:UIAlertControllerStyleAlert];
-                [okAc addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:okAc animated:YES completion:nil];
             }
         }];
-    };
-    [ac addAction:[UIAlertAction actionWithTitle:@"Restore" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        runRestore(NO);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Restore + Respring" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        runRestore(YES);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Chọn bản khác" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        [self onOpenVaultRRS];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];

@@ -410,6 +410,7 @@ extern char **environ;
     SEL selAction = NSSelectorFromString(@"actionWithReason:options:targetURL:");
     SEL selShared = NSSelectorFromString(@"sharedService");
     SEL selSend   = NSSelectorFromString(@"sendActions:withResult:");
+    BOOL sentFBS = NO;
     if (clsRelaunch && clsFBS &&
         [(id)clsRelaunch respondsToSelector:selAction] &&
         [(id)clsFBS respondsToSelector:selShared]) {
@@ -419,14 +420,18 @@ extern char **environ;
         if (action && fbs && [fbs respondsToSelector:selSend]) {
             NSSet *actions = [NSSet setWithObject:action];
             ((void (*)(id, SEL, id, id))objc_msgSend)(fbs, selSend, actions, nil);
-            return;
+            sentFBS = YES;
         }
     }
-    [self runCoreCommand:@"respring" completion:^(NSDictionary * _Nullable r, NSString * _Nullable s, NSError * _Nullable e) {
-        (void)r;
-        (void)s;
-        (void)e;
-    }];
+    // 1.0s fallback to clean SpringBoard-only restart (0 lsd kill, 0 backboardd kill) if FrontBoard did not relaunch yet
+    NSTimeInterval delaySec = sentFBS ? 1.0 : 0.05;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self runCoreCommand:@"respring" completion:^(NSDictionary * _Nullable r, NSString * _Nullable s, NSError * _Nullable e) {
+            (void)r;
+            (void)s;
+            (void)e;
+        }];
+    });
 }
 
 @end

@@ -20,6 +20,8 @@
 	<true/>
 	<key>com.apple.authkit.writer.internal</key>
 	<true/>
+	<key>com.apple.backboardd.launchapplications</key>
+	<true/>
 	<key>com.apple.coreservices.lsd</key>
 	<true/>
 	<key>com.apple.coretelephony.Identity.get</key>
@@ -28,6 +30,8 @@
 	<true/>
 	<key>com.apple.developer.networking.networkextension</key>
 	<array/>
+	<key>com.apple.frontboard.launchapplications</key>
+	<true/>
 	<key>com.apple.frontboardservices.display-layout-monitor</key>
 	<true/>
 	<key>com.apple.keystore.access-keychain-keys</key>
