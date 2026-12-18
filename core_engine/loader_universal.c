@@ -2532,7 +2532,6 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
 
     } else if (strstr(cmd, "respring")) {
         kill_process_by_name("SpringBoard");
-        kill_process_by_name("backboardd");
         snprintf(resp_out, max_resp, "{\"status\":\"success\"}");
 
     } else if (strncmp(cmd, "write_file_mv:", 14) == 0) {

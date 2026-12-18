@@ -1037,32 +1037,50 @@
         return;
     }
     NSString *folder = [self.selectedFolders anyObject];
-    self.btnRestoreSpring.enabled = NO;
-    self.btnMoveFolder.enabled = NO;
-    self.btnDelete.enabled = NO;
-    self.btnRestoreSpring.alpha = 0.6;
-    [self.spinner startAnimating];
-    [self.btnRestoreSpring setTitle:@"⏳ Đang Restore..." forState:UIControlStateNormal];
-    NSString *cmd = [NSString stringWithFormat:@"restore_rrs:%@", folder];
-    [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
-        [self.spinner stopAnimating];
-        self.btnRestoreSpring.enabled = YES;
-        self.btnMoveFolder.enabled = YES;
-        self.btnDelete.enabled = YES;
-        [self updateActionButtons];
-        if (error || ![result[@"status"] isEqualToString:@"success"]) {
-            UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Lỗi Restore" message:(error.localizedDescription ?: raw) preferredStyle:UIAlertControllerStyleAlert];
-            [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:err animated:YES completion:nil];
-        } else {
-            [self reloadRRS];
-            UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"✅ Restore thành công"
-                message:@"Đã khôi phục xong dữ liệu, Keychain & cấu hình máy (không cần Respring). Bạn có thể mở thẳng TikTok / App ngay."
-                preferredStyle:UIAlertControllerStyleAlert];
-            [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-            [self presentViewController:ok animated:YES completion:nil];
-        }
-    }];
+    void (^executeVaultRestore)(BOOL) = ^(BOOL doRespring) {
+        self.btnRestoreSpring.enabled = NO;
+        self.btnMoveFolder.enabled = NO;
+        self.btnDelete.enabled = NO;
+        self.btnRestoreSpring.alpha = 0.6;
+        [self.spinner startAnimating];
+        [self.btnRestoreSpring setTitle:@"⏳ Đang Restore..." forState:UIControlStateNormal];
+        NSString *cmd = [NSString stringWithFormat:@"restore_rrs:%@", folder];
+        [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
+            [self.spinner stopAnimating];
+            self.btnRestoreSpring.enabled = YES;
+            self.btnMoveFolder.enabled = YES;
+            self.btnDelete.enabled = YES;
+            [self updateActionButtons];
+            if (error || ![result[@"status"] isEqualToString:@"success"]) {
+                UIAlertController *err = [UIAlertController alertControllerWithTitle:@"Lỗi Restore" message:(error.localizedDescription ?: raw) preferredStyle:UIAlertControllerStyleAlert];
+                [err addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:err animated:YES completion:nil];
+            } else if (doRespring) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    [FakeInfoBridge performCleanRespring];
+                });
+            } else {
+                [self reloadRRS];
+                UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"✅ Restore thành công"
+                    message:@"Đã khôi phục xong dữ liệu, Keychain & cấu hình máy. Bạn có thể mở thẳng TikTok / App ngay."
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [ok addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:ok animated:YES completion:nil];
+            }
+        }];
+    };
+
+    UIAlertController *ask = [UIAlertController alertControllerWithTitle:@"Chọn chế độ Restore"
+        message:[NSString stringWithFormat:@"Khôi phục bản RRS: %@", folder]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Restore" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        executeVaultRestore(NO);
+    }]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Restore + Respring" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        executeVaultRestore(YES);
+    }]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ask animated:YES completion:nil];
 }
 
 - (void)deleteFoldersSequentially:(NSArray<NSString *> *)folders index:(NSUInteger)idx {

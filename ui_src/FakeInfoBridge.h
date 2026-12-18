@@ -14,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
                             expiryText:(NSString * _Nullable * _Nullable)outExpText;
 + (BOOL)validateMasterKeyWithReason:(NSString * _Nullable * _Nullable)outReason
                          expiryText:(NSString * _Nullable * _Nullable)outExpText;
++ (void)performCleanRespring;
 
 @end
 

@@ -1,4 +1,7 @@
 #import "FakeInfoBridge.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <dlfcn.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
@@ -396,6 +399,30 @@ extern char **environ;
             if (completion) completion(parsed, raw, finalErr);
         });
     });
+}
+
++ (void)performCleanRespring {
+    // Official TrollStore / iOS 15-17 clean FrontBoardServices respring (never touches lsd or kills backboardd)
+    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
+    dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    Class clsRelaunch = objc_getClass("SBSRelaunchAction");
+    Class clsFBS = objc_getClass("FBSSystemService");
+    SEL selAction = NSSelectorFromString(@"actionWithReason:options:targetURL:");
+    SEL selShared = NSSelectorFromString(@"sharedService");
+    SEL selSend   = NSSelectorFromString(@"sendActions:withResult:");
+    if (clsRelaunch && clsFBS &&
+        [(id)clsRelaunch respondsToSelector:selAction] &&
+        [(id)clsFBS respondsToSelector:selShared]) {
+        id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
+            (id)clsRelaunch, selAction, @"respring", (NSUInteger)1, nil);
+        id fbs = ((id (*)(id, SEL))objc_msgSend)((id)clsFBS, selShared);
+        if (action && fbs && [fbs respondsToSelector:selSend]) {
+            NSSet *actions = [NSSet setWithObject:action];
+            ((void (*)(id, SEL, id, id))objc_msgSend)(fbs, selSend, actions, nil);
+            return;
+        }
+    }
+    [self runCoreCommand:@"respring" completion:nil];
 }
 
 @end
