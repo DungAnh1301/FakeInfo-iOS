@@ -216,8 +216,9 @@ extern char **environ;
         [fm createDirectoryAtPath:cfgDir withIntermediateDirectories:YES attributes:nil error:nil];
 
         NSDictionary *masterCfg = [self readMasterConfigPlist];
-        if ([masterCfg isKindOfClass:[NSDictionary class]] && masterCfg.count > 0) {
-            NSMutableDictionary *tmpCfg = [masterCfg mutableCopy];
+        NSMutableDictionary *tmpCfg = ([masterCfg isKindOfClass:[NSDictionary class]] && masterCfg.count > 0)
+            ? [masterCfg mutableCopy] : [NSMutableDictionary dictionary];
+        if (tmpCfg.count > 0) {
             NSMutableArray *rList = [tmpCfg[@"ListAppReset"] isKindOfClass:[NSArray class]]
                 ? [tmpCfg[@"ListAppReset"] mutableCopy] : [NSMutableArray array];
             if (![rList containsObject:@"com.local.fakeprobehelper"]) {
@@ -228,6 +229,48 @@ extern char **environ;
             if (binPlist) {
                 [binPlist writeToFile:[cfgDir stringByAppendingPathComponent:@"com.ienthach.XoaInfoConfig.plist"] atomically:YES];
             }
+        }
+
+        // Read live lsdidentifiers.plist (IDFA & TikTok IDFV) in unhooked parent process
+        NSString *liveLsdIDFA = @"00000000-0000-0000-0000-000000000000";
+        NSString *liveLsdIDFV = @"(chưa mở app / sẵn sàng cấp mới)";
+        NSString *sysGrpRoot = @"/private/var/containers/Shared/SystemGroup";
+        NSArray *grps = [fm contentsOfDirectoryAtPath:sysGrpRoot error:nil];
+        for (NSString *g in grps) {
+            NSString *cand = [[sysGrpRoot stringByAppendingPathComponent:g] stringByAppendingPathComponent:@"Library/Caches/com.apple.lsdidentifiers.plist"];
+            if ([fm isReadableFileAtPath:cand]) {
+                NSDictionary *lsd = [NSDictionary dictionaryWithContentsOfFile:cand];
+                if ([lsd isKindOfClass:[NSDictionary class]]) {
+                    if ([lsd[@"LSAdvertiserIdentifier"] isKindOfClass:[NSString class]]) {
+                        liveLsdIDFA = lsd[@"LSAdvertiserIdentifier"];
+                    }
+                    NSDictionary *vendors = lsd[@"LSVendors"];
+                    if ([vendors isKindOfClass:[NSDictionary class]]) {
+                        for (NSString *vk in vendors) {
+                            if ([vk rangeOfString:@"zhiliaoapp"].location != NSNotFound ||
+                                [vk rangeOfString:@"musically"].location != NSNotFound ||
+                                [vk rangeOfString:@"MJ797D8U6F"].location != NSNotFound ||
+                                [vk rangeOfString:@"ss.iphone"].location != NSNotFound) {
+                                NSDictionary *vd = vendors[vk];
+                                if ([vd isKindOfClass:[NSDictionary class]] && [vd[@"LSVendorIdentifier"] isKindOfClass:[NSString class]]) {
+                                    liveLsdIDFV = vd[@"LSVendorIdentifier"];
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        NSDictionary *probeRef = @{
+            @"cfg": tmpCfg,
+            @"lsd_idfa": liveLsdIDFA,
+            @"lsd_idfv": liveLsdIDFV
+        };
+        NSData *refData = [NSPropertyListSerialization dataWithPropertyList:probeRef format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        if (refData) {
+            [refData writeToFile:[probeHome stringByAppendingPathComponent:@"Library/Caches/probe_expected.plist"] atomically:YES];
         }
         NSString *tplDir = [bundleDir stringByAppendingPathComponent:@"XoainfoConfig"];
         for (NSString *fn in @[@"paths-deny", @"AppsCrash.plist", @"RemoteClasses.plist"]) {

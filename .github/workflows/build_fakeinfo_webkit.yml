@@ -30,6 +30,12 @@ jobs:
           xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
             -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
             core_engine/DelInfoKC.m
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            core_engine/FakeProbeHelper.m
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 -isysroot "$SDK" \
+            -fobjc-arc -fsyntax-only -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            ui_src/FakeInfoBridge.m
 
       - name: Compile FakeInfo WK UIKit binary (isolated test app)
         run: |
@@ -75,20 +81,7 @@ jobs:
             core_engine/WebKitUAHook.m \
             -o build/Payload/FakeInfoWK.app/WebKitUAHook.dylib
 
-      - name: Compile FakeProbeHelper (Hook Verification Helper)
-        run: |
-          mkdir -p build/Payload/FakeInfoWK.app/ProbeHelper.app
-          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
-            -fobjc-arc -O2 \
-            -Wl,-rpath,@executable_path/../Frameworks -Wl,-rpath,@executable_path/.. \
-            -framework UIKit -framework Foundation -framework CoreGraphics \
-            -framework CoreTelephony -framework AdSupport -framework SystemConfiguration \
-            core_engine/FakeProbeHelper.m \
-            -o build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
-          cp core_engine/ProbeHelperInfo.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/Info.plist
-          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
-
-      - name: Bundle resources, build & verify CoreDeviceSupport, package IPA
+      - name: Build & verify CoreDeviceSupport, compile FakeProbeHelper, bundle IPA
         run: |
           cp resources/Info_FakeInfo.plist build/Payload/FakeInfoWK.app/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fakeinfo.pro.app" build/Payload/FakeInfoWK.app/Info.plist
@@ -110,11 +103,19 @@ jobs:
           otool -L build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
           shasum -a 256 build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport
           cp -R build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/CoreDeviceSupport.framework
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -O2 \
+            -Wl,-rpath,@executable_path/Frameworks -Wl,-rpath,@executable_path/.. \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            -framework CoreTelephony -framework SystemConfiguration \
+            build/Payload/FakeInfoWK.app/CoreDeviceSupport.framework/CoreDeviceSupport \
+            core_engine/FakeProbeHelper.m \
+            -o build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
+          cp core_engine/ProbeHelperInfo.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/Info.plist
+          codesign -f -s - --entitlements core_engine/entitlements.plist build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
+          otool -L build/Payload/FakeInfoWK.app/ProbeHelper.app/FakeProbeHelper
           unzip -oq resources/bin/CydiaSubstrate.framework.zip -d build/Payload/FakeInfoWK.app/Frameworks/
           codesign -f -s - build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
-          cp -R build/Payload/FakeInfoWK.app/Frameworks/CydiaSubstrate.framework build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/
-          cp build/Payload/FakeInfoWK.app/XoaInfo.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/XoaInfo.dylib
-          cp build/Payload/FakeInfoWK.app/WebKitUAHook.dylib build/Payload/FakeInfoWK.app/ProbeHelper.app/Frameworks/WebKitUAHook.dylib
           cp -R resources/bin build/Payload/FakeInfoWK.app/
           make -C core_engine/fakeinjector clean all
           cp resources/bin/FakeInjector build/Payload/FakeInfoWK.app/bin/FakeInjector

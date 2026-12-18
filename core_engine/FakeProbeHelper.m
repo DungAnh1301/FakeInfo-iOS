@@ -1,7 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreTelephony/CTCarrier.h>
-#import <AdSupport/AdSupport.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
 #import <objc/runtime.h>
 #include <sys/utsname.h>
@@ -10,8 +9,6 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <dlfcn.h>
-#include <mach-o/dyld.h>
-#include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -127,109 +124,20 @@ static void addRow(NSMutableArray *rows, NSString *group, NSString *api, NSStrin
 }
 
 int main(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    fprintf(stderr, "[probe:start]\n");
+
     @autoreleasepool {
-        // Resolve bundle directory of FakeProbeHelper
-        char exeBuf[4096] = {0};
-        uint32_t exeSz = sizeof(exeBuf);
-        NSString *exeDir = [[NSBundle mainBundle] bundlePath] ?: @".";
-        if (_NSGetExecutablePath(exeBuf, &exeSz) == 0) {
-            char *realP = realpath(exeBuf, NULL);
-            if (realP) {
-                char *dir = dirname(realP);
-                if (dir) exeDir = [NSString stringWithUTF8String:dir];
-                free(realP);
-            }
-        }
-
-        NSString *parentDir = [exeDir stringByDeletingLastPathComponent];
-        NSArray *dylibCandidates = @[
-            [exeDir stringByAppendingPathComponent:@"Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport"],
-            [parentDir stringByAppendingPathComponent:@"CoreDeviceSupport.framework/CoreDeviceSupport"],
-            [exeDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"],
-            [exeDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
-            [parentDir stringByAppendingPathComponent:@"XoaInfo.dylib"],
-            [parentDir stringByAppendingPathComponent:@"Frameworks/XoaInfo.dylib"]
-        ];
-        NSString *dylibPath = nil;
-        for (NSString *cand in dylibCandidates) {
-            if ([[NSFileManager defaultManager] fileExistsAtPath:cand]) {
-                dylibPath = cand;
-                break;
-            }
-        }
-        if (dylibPath && [dylibPath rangeOfString:@"CoreDeviceSupport"].location == NSNotFound) {
-            NSArray *subCandidates = @[
-                [exeDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"],
-                [parentDir stringByAppendingPathComponent:@"Frameworks/CydiaSubstrate.framework/CydiaSubstrate"]
-            ];
-            for (NSString *subPath in subCandidates) {
-                if ([[NSFileManager defaultManager] fileExistsAtPath:subPath]) {
-                    dlopen([subPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
-                    break;
-                }
-            }
-        }
-        // 2. Load expected Plist BEFORE dlopen(CoreDeviceSupport) activates file-filter hooks
-        NSString *homePlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/.cdscfg/com.ienthach.XoaInfoConfig.plist"];
-        NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:homePlist];
-        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
-            NSString *legacyPlist = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/XoainfoConfig/com.ienthach.XoaInfoConfig.plist"];
-            cfg = [NSDictionary dictionaryWithContentsOfFile:legacyPlist];
-        }
-        if (![cfg isKindOfClass:[NSDictionary class]] || cfg.count == 0) {
-            cfg = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist"];
-        }
-        if (![cfg isKindOfClass:[NSDictionary class]]) cfg = @{};
-
-        // Read live lsdidentifiers.plist (IDFA & TikTok IDFV) before dlopen activates sandbox filters
-        NSString *liveLsdIDFA = @"00000000-0000-0000-0000-000000000000";
-        NSString *liveLsdIDFV = @"(chưa mở app / sẵn sàng cấp mới)";
-        {
-            NSFileManager *fm = [NSFileManager defaultManager];
-            NSString *sysGrpRoot = @"/private/var/containers/Shared/SystemGroup";
-            NSArray *grps = [fm contentsOfDirectoryAtPath:sysGrpRoot error:nil];
-            for (NSString *g in grps) {
-                NSString *cand = [[sysGrpRoot stringByAppendingPathComponent:g] stringByAppendingPathComponent:@"Library/Caches/com.apple.lsdidentifiers.plist"];
-                if ([fm isReadableFileAtPath:cand]) {
-                    NSDictionary *lsd = [NSDictionary dictionaryWithContentsOfFile:cand];
-                    if ([lsd isKindOfClass:[NSDictionary class]]) {
-                        if ([lsd[@"LSAdvertiserIdentifier"] isKindOfClass:[NSString class]]) {
-                            liveLsdIDFA = lsd[@"LSAdvertiserIdentifier"];
-                        }
-                        NSDictionary *vendors = lsd[@"LSVendors"];
-                        if ([vendors isKindOfClass:[NSDictionary class]]) {
-                            for (NSString *vk in vendors) {
-                                if ([vk rangeOfString:@"zhiliaoapp"].location != NSNotFound ||
-                                    [vk rangeOfString:@"musically"].location != NSNotFound ||
-                                    [vk rangeOfString:@"MJ797D8U6F"].location != NSNotFound ||
-                                    [vk rangeOfString:@"ss.iphone"].location != NSNotFound) {
-                                    NSDictionary *vd = vendors[vk];
-                                    if ([vd isKindOfClass:[NSDictionary class]] && [vd[@"LSVendorIdentifier"] isKindOfClass:[NSString class]]) {
-                                        liveLsdIDFV = vd[@"LSVendorIdentifier"];
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-
-        BOOL dylibLoaded = NO;
-        NSString *dylibErr = @"";
-        if (dylibPath) {
-            void *h = dlopen([dylibPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
-            if (h) {
-                dylibLoaded = YES;
-            } else {
-                const char *e = dlerror();
-                dylibErr = e ? [NSString stringWithUTF8String:e] : @"dlopen failed";
-            }
-        } else {
-            dylibErr = @"XoaInfo.dylib not found";
-        }
+        NSString *refPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/probe_expected.plist"];
+        NSDictionary *refDict = [NSDictionary dictionaryWithContentsOfFile:refPath];
+        NSDictionary *cfg = ([refDict isKindOfClass:[NSDictionary class]] && [refDict[@"cfg"] isKindOfClass:[NSDictionary class]])
+            ? refDict[@"cfg"] : @{};
+        NSString *liveLsdIDFA = ([refDict isKindOfClass:[NSDictionary class]] && [refDict[@"lsd_idfa"] isKindOfClass:[NSString class]])
+            ? refDict[@"lsd_idfa"] : @"00000000-0000-0000-0000-000000000000";
+        NSString *liveLsdIDFV = ([refDict isKindOfClass:[NSDictionary class]] && [refDict[@"lsd_idfv"] isKindOfClass:[NSString class]])
+            ? refDict[@"lsd_idfv"] : @"(chưa mở app / sẵn sàng cấp mới)";
 
         NSString *(^E)(NSString *) = ^NSString *(NSString *k) {
             id v = cfg[k];
@@ -238,15 +146,23 @@ int main(int argc, char *argv[]) {
             return [NSString stringWithFormat:@"%@", v];
         };
 
+        fprintf(stderr, "[probe:g1_kernel]\n");
+        struct utsname u = {0};
+        uname(&u);
+        NSString *uMachine = [NSString stringWithUTF8String:u.machine] ?: @"";
+        NSString *probeSerial = mgAnswer(@"SerialNumber");
+        BOOL dylibLoaded = (cfg.count > 0) &&
+            ([[uMachine lowercaseString] isEqualToString:[E(@"fakeModel") lowercaseString]] ||
+             [[probeSerial lowercaseString] isEqualToString:[E(@"fakeSerial") lowercaseString]]);
+        NSString *dylibErr = dylibLoaded ? @"" : (cfg.count == 0 ? @"Chưa có cấu hình Plist" : @"CoreDeviceSupport chưa kích hoạt hook");
+
         NSMutableArray *rows = [NSMutableArray array];
 
         // Group 1: Kernel & CPU (uname / sysctl)
         NSString *gKernel = @"Kernel & CPU (uname / sysctl)";
-        struct utsname u = {0};
-        uname(&u);
         NSString *expDarwinRel = E(@"fakeDarwin");
         if ([expDarwinRel hasPrefix:@"Darwin/"]) expDarwinRel = [expDarwinRel substringFromIndex:7];
-        addRow(rows, gKernel, @"uname.machine", [NSString stringWithUTF8String:u.machine], E(@"fakeModel"), @"exact");
+        addRow(rows, gKernel, @"uname.machine", uMachine, E(@"fakeModel"), @"exact");
         addRow(rows, gKernel, @"uname.release", [NSString stringWithUTF8String:u.release], expDarwinRel, @"contains");
         addRow(rows, gKernel, @"uname.version", [NSString stringWithUTF8String:u.version], E(@"fakeDarwinStr"), @"contains");
         addRow(rows, gKernel, @"sysctl hw.machine", sysctlString("hw.machine"), E(@"fakeModel"), @"exact");
@@ -264,19 +180,35 @@ int main(int argc, char *argv[]) {
         addRow(rows, gKernel, @"sysctl hw.memsize (GB)", [NSString stringWithFormat:@"%lld", memGB], E(@"fakeMemorySize"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.boottime", [NSString stringWithFormat:@"%lld", sysctlBootTime()], E(@"fakeBootTimeInterval"), @"int_near");
 
-        // Group 2: UIDevice & Screen (headless-safe: no +[UIScreen mainScreen] FBSDisplayMonitor XPC block)
+        // Group 2: UIDevice & Screen (100% headless-safe IMP invocation: 0 backboardd / FBSDisplayMonitor XPC)
+        fprintf(stderr, "[probe:g2_uidevice]\n");
         NSString *gDev = @"UIDevice & Màn hình";
-        UIDevice *dev = [UIDevice currentDevice];
-        addRow(rows, gDev, @"UIDevice.name", dev.name, E(@"fakeName"), @"exact");
-        addRow(rows, gDev, @"UIDevice.systemVersion", dev.systemVersion, E(@"fakeVersion"), @"exact");
+        Class devCls = objc_getClass("UIDevice");
+        Method mDevName = devCls ? class_getInstanceMethod(devCls, @selector(name)) : NULL;
+        Method mDevVer  = devCls ? class_getInstanceMethod(devCls, @selector(systemVersion)) : NULL;
+        Method mDevBatL = devCls ? class_getInstanceMethod(devCls, @selector(batteryLevel)) : NULL;
+        Method mDevBatS = devCls ? class_getInstanceMethod(devCls, @selector(batteryState)) : NULL;
+        NSString *devName = (dylibLoaded && mDevName) ? ((NSString *(*)(id, SEL))method_getImplementation(mDevName))(nil, @selector(name)) : @"(unhooked)";
+        NSString *devVer  = (dylibLoaded && mDevVer)  ? ((NSString *(*)(id, SEL))method_getImplementation(mDevVer))(nil, @selector(systemVersion)) : @"(unhooked)";
+        float devBatL     = (dylibLoaded && mDevBatL) ? ((float (*)(id, SEL))method_getImplementation(mDevBatL))(nil, @selector(batteryLevel)) : -1.0f;
+        NSInteger devBatS = (dylibLoaded && mDevBatS) ? (NSInteger)((UIDeviceBatteryState (*)(id, SEL))method_getImplementation(mDevBatS))(nil, @selector(batteryState)) : -1;
+
+        NSString *expDevName = ([E(@"fakeVersion") intValue] >= 16) ? @"iPhone" : E(@"fakeName");
+        addRow(rows, gDev, @"UIDevice.name", devName, expDevName, @"exact");
+        addRow(rows, gDev, @"UIDevice.systemVersion", devVer, E(@"fakeVersion"), @"exact");
         addRow(rows, gDev, @"LaunchServices.IDFV (TikTok)", liveLsdIDFV, @"-", @"info");
-        addRow(rows, gDev, @"UIDevice.batteryLevel", [NSString stringWithFormat:@"%.2f", dev.batteryLevel], E(@"fakeBatteryLevel"), @"contains");
-        addRow(rows, gDev, @"UIDevice.batteryState", [NSString stringWithFormat:@"%ld", (long)dev.batteryState], E(@"fakeBatteryState"), @"exact");
+        addRow(rows, gDev, @"UIDevice.batteryLevel", [NSString stringWithFormat:@"%.2f", devBatL], E(@"fakeBatteryLevel"), @"contains");
+        addRow(rows, gDev, @"UIDevice.batteryState", [NSString stringWithFormat:@"%ld", (long)devBatS], E(@"fakeBatteryState"), @"exact");
         {
             NSString *optScrVal = [E(@"optionFakeScreenSize") uppercaseString];
             BOOL isScrOn = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]);
+            if (cfg[@"optionFakeScreenSize"] == nil) {
+                double fw = [E(@"fakeScreenWidth") doubleValue];
+                double fh = [E(@"fakeScreenHeigh") doubleValue];
+                isScrOn = (fw > 0.0 && fh > 0.0 && (fw != 375.0 || fh != 667.0));
+            }
             Class scrCls = objc_getClass("UIScreen");
-            if (isScrOn && scrCls) {
+            if (dylibLoaded && isScrOn && scrCls) {
                 Method mb = class_getInstanceMethod(scrCls, @selector(bounds));
                 Method ms = class_getInstanceMethod(scrCls, @selector(scale));
                 CGRect sb = mb ? ((CGRect (*)(id, SEL))method_getImplementation(mb))(nil, @selector(bounds)) : CGRectZero;
@@ -289,20 +221,30 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        // Group 3: Telephony / Carrier
+        // Group 3: Telephony / Carrier (100% headless-safe IMP invocation: 0 CommCenter XPC in Airplane Mode)
+        fprintf(stderr, "[probe:g3_carrier]\n");
         NSString *gTel = @"Nhà mạng (CoreTelephony)";
-        CTTelephonyNetworkInfo *netInfo = [[CTTelephonyNetworkInfo alloc] init];
-        CTCarrier *carrier = netInfo.serviceSubscriberCellularProviders.allValues.firstObject;
-        NSString *radio = netInfo.serviceCurrentRadioAccessTechnology.allValues.firstObject ?: @"(nil)";
-        addRow(rows, gTel, @"CTCarrier.carrierName", carrier.carrierName ?: @"(nil)", E(@"fakeCarrier"), @"exact");
-        addRow(rows, gTel, @"CTCarrier.MCC", carrier.mobileCountryCode ?: @"(nil)", E(@"fakeCarrierCountry"), @"exact");
-        addRow(rows, gTel, @"CTCarrier.MNC", carrier.mobileNetworkCode ?: @"(nil)", E(@"fakeCarrierNetwork"), @"exact");
-        addRow(rows, gTel, @"CTCarrier.ISO", carrier.isoCountryCode ?: @"(nil)", E(@"fakeCarrierISO"), @"exact");
+        Class netCls = objc_getClass("CTTelephonyNetworkInfo");
+        Method mSvcProv = netCls ? class_getInstanceMethod(netCls, @selector(serviceSubscriberCellularProviders)) : NULL;
+        Method mSvcTech = netCls ? class_getInstanceMethod(netCls, @selector(serviceCurrentRadioAccessTechnology)) : NULL;
+        NSDictionary *provDict = (dylibLoaded && mSvcProv)
+            ? ((NSDictionary *(*)(id, SEL))method_getImplementation(mSvcProv))(nil, @selector(serviceSubscriberCellularProviders))
+            : nil;
+        NSDictionary *techDict = (dylibLoaded && mSvcTech)
+            ? ((NSDictionary *(*)(id, SEL))method_getImplementation(mSvcTech))(nil, @selector(serviceCurrentRadioAccessTechnology))
+            : nil;
+        CTCarrier *carrier = [provDict isKindOfClass:[NSDictionary class]] ? provDict.allValues.firstObject : nil;
+        NSString *radio = ([techDict isKindOfClass:[NSDictionary class]] ? techDict.allValues.firstObject : nil) ?: @"(nil)";
+        addRow(rows, gTel, @"CTCarrier.carrierName", carrier ? (carrier.carrierName ?: @"(nil)") : @"(nil)", E(@"fakeCarrier"), @"exact");
+        addRow(rows, gTel, @"CTCarrier.MCC", carrier ? (carrier.mobileCountryCode ?: @"(nil)") : @"(nil)", E(@"fakeCarrierCountry"), @"exact");
+        addRow(rows, gTel, @"CTCarrier.MNC", carrier ? (carrier.mobileNetworkCode ?: @"(nil)") : @"(nil)", E(@"fakeCarrierNetwork"), @"exact");
+        addRow(rows, gTel, @"CTCarrier.ISO", carrier ? (carrier.isoCountryCode ?: @"(nil)") : @"(nil)", E(@"fakeCarrierISO"), @"exact");
         addRow(rows, gTel, @"CTRadioAccessTechnology", radio, E(@"fakeCarrierAccTech"), @"exact");
 
-        // Group 4: Locale / Timezone / Network / Frameworks
+        // Group 4: Locale / Timezone / Network / Frameworks (0 cfprefsd / 0 nehelper XPC)
+        fprintf(stderr, "[probe:g4_network]\n");
         NSString *gNet = @"Mạng, Wi-Fi, TimeZone & Frameworks";
-        NSLocale *loc = [NSLocale currentLocale];
+        NSLocale *loc = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US"];
         NSTimeZone *tz = [NSTimeZone localTimeZone];
         NSDictionary *net = getNetInterfacesInfo();
         addRow(rows, gNet, @"NSLocale.localeIdentifier", loc.localeIdentifier ?: @"(nil)", @"-", @"info");
@@ -327,10 +269,11 @@ int main(int argc, char *argv[]) {
         addRow(rows, gNet, @"NSFileManager Disk (Free/Total)", [NSString stringWithFormat:@"%lluGB / %lluGB", fFree, fSize], @"-", @"info");
 
         // Group 5: MobileGestalt
+        fprintf(stderr, "[probe:g5_gestalt]\n");
         NSString *gMG = @"MobileGestalt (Hardware IDs)";
         NSString *ecidStr = mgAnswer(@"UniqueChipID");
         NSString *ecidHex = [ecidStr longLongValue] > 0 ? [NSString stringWithFormat:@"%014llX", [ecidStr longLongValue]] : @"(nil)";
-        addRow(rows, gMG, @"MG SerialNumber", mgAnswer(@"SerialNumber"), E(@"fakeSerial"), @"exact");
+        addRow(rows, gMG, @"MG SerialNumber", probeSerial, E(@"fakeSerial"), @"exact");
         addRow(rows, gMG, @"MG UniqueDeviceID (UDID)", mgAnswer(@"UniqueDeviceID"), E(@"fakeUDID"), @"exact");
         addRow(rows, gMG, @"MG IMEI", mgAnswer(@"InternationalMobileEquipmentIdentity"), E(@"fakeIMEI"), @"contains");
         addRow(rows, gMG, @"MG IMEI2", mgAnswer(@"InternationalMobileEquipmentIdentity2"), E(@"fakeIMEI2"), @"contains");
@@ -361,6 +304,7 @@ int main(int argc, char *argv[]) {
             @"rows": rows
         };
 
+        fprintf(stderr, "[probe:done]\n");
         NSData *jData = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
         if (jData) {
             NSString *jStr = [[NSString alloc] initWithData:jData encoding:NSUTF8StringEncoding];

@@ -3139,14 +3139,14 @@ void cds_install_objc_hooks(void) {
 
     /* CoreTelephony */
     if (g_cds_cfg.optFakeCarrier) {
-        Class carCls = [CTCarrier class];
+        Class carCls = objc_getClass("CTCarrier");
         g_orig_car_name = cds_hook_inst(carCls, @selector(carrierName), (IMP)imp_car_name);
         g_orig_car_mcc  = cds_hook_inst(carCls, @selector(mobileCountryCode), (IMP)imp_car_mcc);
         g_orig_car_mnc  = cds_hook_inst(carCls, @selector(mobileNetworkCode), (IMP)imp_car_mnc);
         g_orig_car_iso  = cds_hook_inst(carCls, @selector(isoCountryCode), (IMP)imp_car_iso);
         g_orig_car_voip = cds_hook_inst(carCls, @selector(allowsVOIP), (IMP)imp_car_voip);
 
-        Class netCls = [CTTelephonyNetworkInfo class];
+        Class netCls = objc_getClass("CTTelephonyNetworkInfo");
         g_orig_net_svctech = cds_hook_inst(netCls, @selector(serviceCurrentRadioAccessTechnology), (IMP)imp_net_svctech);
         g_orig_net_curtech = cds_hook_inst(netCls, @selector(currentRadioAccessTechnology), (IMP)imp_net_curtech);
         g_orig_net_svcprov = cds_hook_inst(netCls, @selector(serviceSubscriberCellularProviders), (IMP)imp_net_svcprov);
@@ -3195,13 +3195,13 @@ void cds_install_objc_hooks(void) {
 
     /* NSTimeZone & NSLocale & UITextInputMode */
     if (g_cds_cfg.optFakeTimeZone) {
-        Class tzCls = [NSTimeZone class];
+        Class tzCls = objc_getClass("NSTimeZone");
         g_orig_tz_local   = cds_hook_cls(tzCls, @selector(localTimeZone), (IMP)imp_tz_local);
         g_orig_tz_system  = cds_hook_cls(tzCls, @selector(systemTimeZone), (IMP)imp_tz_system);
         g_orig_tz_default = cds_hook_cls(tzCls, @selector(defaultTimeZone), (IMP)imp_tz_default);
     }
     if (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage || g_cds_cfg.optFakeCarrier) {
-        Class timCls = [UITextInputMode class];
+        Class timCls = objc_getClass("UITextInputMode");
         g_orig_tim_active   = cds_hook_cls(timCls, @selector(activeInputModes), (IMP)imp_tim_active);
         g_orig_tim_primlang = cds_hook_inst(timCls, @selector(primaryLanguage), (IMP)imp_tim_primlang);
         Class kbimCls = NSClassFromString(@"UIKeyboardInputMode");
@@ -3210,7 +3210,7 @@ void cds_install_objc_hooks(void) {
         }
     }
     if (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage) {
-        Class locCls = [NSLocale class];
+        Class locCls = objc_getClass("NSLocale");
         g_orig_loc_pref = cds_hook_cls(locCls, @selector(preferredLanguages), (IMP)imp_loc_pref);
         g_orig_loc_id   = cds_hook_inst(locCls, @selector(localeIdentifier), (IMP)imp_loc_id);
         g_orig_loc_cc   = cds_hook_inst(locCls, @selector(countryCode), (IMP)imp_loc_cc);
@@ -3290,7 +3290,7 @@ void cds_install_objc_hooks(void) {
 
     /* CLLocationManager */
     if (g_cds_cfg.optFakeLocation) {
-        Class locMgr = [CLLocationManager class];
+        Class locMgr = objc_getClass("CLLocationManager");
         g_orig_loc_mgr = cds_hook_inst(locMgr, @selector(location), (IMP)imp_loc_mgr);
     }
 

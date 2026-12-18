@@ -571,46 +571,34 @@ static int cds_wrap_getifaddrs(struct ifaddrs **ifap) {
 
 /* 2.4 CNCopyCurrentNetworkInfo & CNCopySupportedInterfaces wrappers */
 static CFArrayRef cds_wrap_cn_ifs(void) {
-    CFArrayRef orig = cds_orig_cn_ifs ? cds_orig_cn_ifs() : NULL;
-    if (!g_cds_cfg.enabled || !g_cds_cfg.fakeSSID[0]) {
-        return orig;
+    if (g_cds_cfg.enabled && (g_cds_cfg.fakeSSID[0] || g_cds_cfg.fakeBSSID[0])) {
+        NSArray *fakeIfs = @[ @"en0" ];
+        return (__bridge_retained CFArrayRef)fakeIfs;
     }
-    if (orig && CFArrayGetCount(orig) > 0) {
-        return orig;
-    }
-    if (orig) CFRelease(orig);
-    NSArray *fallback = @[ @"en0" ];
-    return (__bridge_retained CFArrayRef)fallback;
+    return cds_orig_cn_ifs ? cds_orig_cn_ifs() : NULL;
 }
 
 static CFDictionaryRef cds_wrap_cn_copy(CFStringRef interfaceName) {
-    CFDictionaryRef orig = cds_orig_cn_copy ? cds_orig_cn_copy(interfaceName) : NULL;
-    if (!g_cds_cfg.enabled || (!g_cds_cfg.fakeSSID[0] && !g_cds_cfg.fakeBSSID[0])) {
-        return orig;
-    }
-
-    NSMutableDictionary *dict = nil;
-    if (orig) {
-        dict = [(__bridge NSDictionary *)orig mutableCopy];
-        CFRelease(orig);
-    } else {
-        dict = [NSMutableDictionary dictionary];
-    }
-
-    if (g_cds_cfg.fakeSSID[0]) {
-        NSString *ssid = [NSString stringWithUTF8String:g_cds_cfg.fakeSSID];
-        if (ssid) {
-            dict[@"SSID"] = ssid;
-            NSData *ssidData = [ssid dataUsingEncoding:NSUTF8StringEncoding];
-            if (ssidData) dict[@"SSIDDATA"] = ssidData;
+    if (g_cds_cfg.enabled && (g_cds_cfg.fakeSSID[0] || g_cds_cfg.fakeBSSID[0])) {
+        if (interfaceName && CFStringCompare(interfaceName, CFSTR("en0"), 0) != kCFCompareEqualTo) {
+            return NULL;
         }
+        NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithCapacity:3];
+        if (g_cds_cfg.fakeSSID[0]) {
+            NSString *ssid = [NSString stringWithUTF8String:g_cds_cfg.fakeSSID];
+            if (ssid) {
+                dict[@"SSID"] = ssid;
+                NSData *ssidData = [ssid dataUsingEncoding:NSUTF8StringEncoding];
+                if (ssidData) dict[@"SSIDDATA"] = ssidData;
+            }
+        }
+        if (g_cds_cfg.fakeBSSID[0]) {
+            NSString *bssid = [NSString stringWithUTF8String:g_cds_cfg.fakeBSSID];
+            if (bssid) dict[@"BSSID"] = bssid;
+        }
+        return (__bridge_retained CFDictionaryRef)dict;
     }
-    if (g_cds_cfg.fakeBSSID[0]) {
-        NSString *bssid = [NSString stringWithUTF8String:g_cds_cfg.fakeBSSID];
-        if (bssid) dict[@"BSSID"] = bssid;
-    }
-
-    return (__bridge_retained CFDictionaryRef)dict;
+    return cds_orig_cn_copy ? cds_orig_cn_copy(interfaceName) : NULL;
 }
 
 static CFDictionaryRef cds_wrap_cfnet_proxy(void) {
@@ -1529,39 +1517,57 @@ static bool cds_is_self_header(const struct mach_header *mh) {
     return cds_is_addr_in_self((const void *)mh);
 }
 
+static os_unfair_lock g_vis_img_lock = OS_UNFAIR_LOCK_INIT;
+static uint32_t g_vis_cached_real_total = 0;
+static uint32_t g_vis_cached_count = 0;
+static uint16_t g_vis_to_real_map[2048];
+
+static void cds_refresh_visible_image_map_locked(uint32_t real_total) {
+    if (real_total == g_vis_cached_real_total && g_vis_cached_real_total != 0) {
+        return;
+    }
+    uint32_t vis = 0;
+    uint32_t cap = (uint32_t)(sizeof(g_vis_to_real_map) / sizeof(g_vis_to_real_map[0]));
+    for (uint32_t i = 0; i < real_total; i++) {
+        const struct mach_header *mh = cds_orig_get_image_header ? cds_orig_get_image_header(i) : NULL;
+        const char *nm = cds_orig_get_image_name ? cds_orig_get_image_name(i) : NULL;
+        if (cds_is_self_header(mh) || cds_is_self_image_name_str(nm)) {
+            continue;
+        }
+        if (vis < cap) {
+            g_vis_to_real_map[vis] = (uint16_t)i;
+        }
+        vis++;
+    }
+    g_vis_cached_count = vis;
+    g_vis_cached_real_total = real_total;
+}
+
 static uint32_t cds_map_visible_image_index(uint32_t virtual_idx) {
     if (!cds_orig_image_count || !cds_orig_get_image_name) return virtual_idx;
     uint32_t real_total = cds_orig_image_count();
     if (!g_cds_cfg.enabled || real_total == 0) return virtual_idx;
 
-    uint32_t vis = 0;
-    for (uint32_t i = 0; i < real_total; i++) {
-        const struct mach_header *mh = cds_orig_get_image_header ? cds_orig_get_image_header(i) : NULL;
-        const char *nm = cds_orig_get_image_name(i);
-        if (cds_is_self_header(mh) || cds_is_self_image_name_str(nm)) {
-            continue;
-        }
-        if (vis == virtual_idx) {
-            return i;
-        }
-        vis++;
+    os_unfair_lock_lock(&g_vis_img_lock);
+    cds_refresh_visible_image_map_locked(real_total);
+    uint32_t cap = (uint32_t)(sizeof(g_vis_to_real_map) / sizeof(g_vis_to_real_map[0]));
+    uint32_t mapped = 0;
+    if (virtual_idx < g_vis_cached_count && virtual_idx < cap) {
+        mapped = (uint32_t)g_vis_to_real_map[virtual_idx];
     }
-    return 0;
+    os_unfair_lock_unlock(&g_vis_img_lock);
+    return mapped;
 }
 
 static uint32_t cds_wrap_image_count(void) {
     if (!cds_orig_image_count) return 0;
     uint32_t real_total = cds_orig_image_count();
-    if (!g_cds_cfg.enabled || !cds_orig_get_image_name) return real_total;
+    if (!g_cds_cfg.enabled || !cds_orig_get_image_name || real_total == 0) return real_total;
 
-    uint32_t vis = 0;
-    for (uint32_t i = 0; i < real_total; i++) {
-        const struct mach_header *mh = cds_orig_get_image_header ? cds_orig_get_image_header(i) : NULL;
-        const char *nm = cds_orig_get_image_name(i);
-        if (!cds_is_self_header(mh) && !cds_is_self_image_name_str(nm)) {
-            vis++;
-        }
-    }
+    os_unfair_lock_lock(&g_vis_img_lock);
+    cds_refresh_visible_image_map_locked(real_total);
+    uint32_t vis = g_vis_cached_count;
+    os_unfair_lock_unlock(&g_vis_img_lock);
     return vis;
 }
 
