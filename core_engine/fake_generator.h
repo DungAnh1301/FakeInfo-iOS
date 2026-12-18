@@ -1851,12 +1851,18 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
                 }
             }
             if (same_cnt == 0) {
-                for (int i = 0; i < g_models_count && same_cnt < 32; i++) {
+                const DeviceModel *best_same = NULL;
+                for (int i = 0; i < g_models_count; i++) {
                     if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
                         strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
                         strcmp(g_models[i].scale, real_spec->scale) == 0) {
-                        same_scr[same_cnt++] = &g_models[i];
+                        if (!best_same || g_models[i].pos > best_same->pos) {
+                            best_same = &g_models[i];
+                        }
                     }
+                }
+                if (best_same) {
+                    same_scr[same_cnt++] = best_same;
                 }
             }
             selected_model = (same_cnt > 0)
@@ -1997,7 +2003,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         if (!opt_serial_rand && custom_serial[0]) {
             snprintf(serial, sizeof(serial), "%s", custom_serial);
         } else {
-            generate_apple_serial_10(serial);
+            generate_serial_for_model(selected_model, serial);
         }
     } else {
         if (!nsdict_get_cstr(dict, "realSerial", serial, sizeof(serial))) {
@@ -2005,13 +2011,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         }
     }
 
-    generate_formatted_imei(selected_model->tac, imei_spaced, imei_raw15);
-    generate_formatted_imei(selected_model->tac, NULL, imei2_raw15);
-    generate_hex_lower(udid, 40);
+    generate_formatted_imei(selected_model->imei_tac, imei_spaced, imei_raw15);
+    generate_formatted_imei(selected_model->imei_tac, NULL, imei2_raw15);
     generate_hex_lower(proid_hex, 40);
 
-    uint64_t ecid_num = (0x1000000000000ULL | ((uint64_t)arc4random() << 20) | (uint64_t)(arc4random() & 0xFFFFF));
+    uint64_t ecid_num = (0x1000000000000ULL |
+                        (((uint64_t)(arc4random() & 0x0FFFFFFFU)) << 24) |
+                        ((uint64_t)(arc4random() & 0x00FFFFFFU)));
     snprintf(ecid_hex, sizeof(ecid_hex), "%014llX", (unsigned long long)ecid_num);
+    generate_udid_25(selected_model, ecid_hex, udid, sizeof(udid));
 
     generate_apple_mac_triplet(wifimac, bluemac, iomac);
     {
@@ -2027,7 +2035,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         g_first_names[hw_rand_u32((uint32_t)g_first_names_count)],
         g_first_names[hw_rand_u32((uint32_t)g_first_names_count)]);
 
-    if (opt_name) {
+    if (opt_name && selected_ver->ver_code < 160000) {
         snprintf(dev_name, sizeof(dev_name), "%s's iPhone",
             g_first_names[hw_rand_u32((uint32_t)g_first_names_count)]);
     } else {
@@ -2076,16 +2084,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     snprintf(user_agent, sizeof(user_agent),
         "Mozilla/5.0 (iPhone; CPU iPhone OS %s like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s Mobile/15E148 Safari/604.1",
         ver_underscore, selected_ver->ver);
-    const char *xnu_tail = "Wed May 29 19:20:00 PDT 2024; root:xnu-10063.121.3~5/RELEASE_ARM64_";
-    if (strncmp(d_num, "24.", 3) == 0) {
-        xnu_tail = "Thu Nov 14 18:10:00 PST 2024; root:xnu-11215.61.5~2/RELEASE_ARM64_";
-    } else if (strncmp(d_num, "22.", 3) == 0) {
-        xnu_tail = "Thu Jun  8 17:15:05 PDT 2023; root:xnu-8796.122.5~1/RELEASE_ARM64_";
-    } else if (strncmp(d_num, "21.", 3) == 0) {
-        xnu_tail = "Thu Jul 21 16:30:00 PDT 2022; root:xnu-8020.141.5~2/RELEASE_ARM64_";
-    }
+    const char *xnu_tail = (selected_ver->xnu_tail && selected_ver->xnu_tail[0])
+        ? selected_ver->xnu_tail
+        : "Wed May 29 19:20:00 PDT 2024; root:xnu-10063.121.3~5/RELEASE_ARM64_";
     const char *chip_sfx = (selected_model->chip && selected_model->chip[0]) ? selected_model->chip : "T8110";
     snprintf(darwin_str, sizeof(darwin_str), "Darwin Kernel Version %s: %s%s", d_num, xnu_tail, chip_sfx);
+    const char *eff_build_code = hw_effective_build_code(selected_model, selected_ver);
+    const char *wk_bundle_ver = (selected_ver->webkit_bundle_ver && selected_ver->webkit_bundle_ver[0])
+        ? selected_ver->webkit_bundle_ver
+        : "8618.2.12.10.9";
 
     time_t now_t = time(NULL);
     long long boot_time = (long long)now_t - (long long)(7200 + hw_rand_u32(172800));
@@ -2109,12 +2116,12 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_str(dict, "fakeScreenScale", screen_scale);
 
     nsdict_set_str(dict, "fakeVersion", selected_ver->ver);
-    nsdict_set_str(dict, "fakeVersionCode", selected_ver->code);
+    nsdict_set_str(dict, "fakeVersionCode", eff_build_code);
     nsdict_set_ll(dict,  "fakeVersionPos", (long long)selected_ver->pos);
     nsdict_set_str(dict, "fakeDarwin", selected_ver->darwin);
     nsdict_set_str(dict, "fakeDarwinStr", darwin_str);
     nsdict_set_str(dict, "fakeCFNetwork", selected_ver->cfnet);
-    nsdict_set_str(dict, "fakeAppleWebKit", "605.1.15");
+    nsdict_set_str(dict, "fakeAppleWebKit", wk_bundle_ver);
     nsdict_set_str(dict, "fakeUserAgent", user_agent);
 
     nsdict_set_str(dict, "fakeSerial", serial);
@@ -2421,7 +2428,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         "\"fakeipLong\":\"%.6f\"}",
         res_key_valid,
         selected_model->model, selected_model->sale_name,
-        selected_ver->ver, selected_ver->code, selected_ver->darwin,
+        selected_ver->ver, eff_build_code, selected_ver->darwin,
         j_name, serial, imei_spaced, udid, ecid_hex, wifimac, sess_uuid,
         ip, country, country_code, j_reg, j_city, tz, tz_offset, j_carr, final_lat, final_lon);
 

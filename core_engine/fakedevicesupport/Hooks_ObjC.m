@@ -7,6 +7,7 @@
 #import <StoreKit/StoreKit.h>
 #import <DeviceCheck/DeviceCheck.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
 #import "FishHook.h"
@@ -18,6 +19,7 @@
 #include <os/lock.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/time.h>
 #include <time.h>
 
 static IMP cds_hook_inst(Class cls, SEL sel, IMP newImp) {
@@ -48,8 +50,15 @@ static IMP g_orig_dev_batlvl = NULL;
 static IMP g_orig_dev_batst = NULL;
 
 static NSString *imp_dev_name(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled && g_cds_cfg.optFakeName && g_cds_cfg.fakeName[0]) {
-        return [NSString stringWithUTF8String:g_cds_cfg.fakeName];
+    if (g_cds_cfg.enabled) {
+        int maj = (g_cds_cfg.optFakeVersion && g_cds_cfg.majorVer > 0) ? g_cds_cfg.majorVer : 16;
+        if (maj >= 16) {
+            return @"iPhone";
+        }
+        if (g_cds_cfg.optFakeName && g_cds_cfg.fakeName[0]) {
+            return [NSString stringWithUTF8String:g_cds_cfg.fakeName];
+        }
+        return @"iPhone";
     }
     return g_orig_dev_name ? ((NSString *(*)(id, SEL))g_orig_dev_name)(self, _cmd) : nil;
 }
@@ -90,6 +99,7 @@ static IMP g_orig_pi_procs = NULL;
 static IMP g_orig_pi_actprocs = NULL;
 static IMP g_orig_pi_physmem = NULL;
 static IMP g_orig_pi_uptime = NULL;
+static IMP g_orig_pi_thermal = NULL;
 
 static NSOperatingSystemVersion imp_pi_osver(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.majorVer > 0) {
@@ -140,11 +150,23 @@ static unsigned long long imp_pi_physmem(id self, SEL _cmd) {
 
 static NSTimeInterval imp_pi_uptime(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBootTime > 0) {
-        double now = (double)time(NULL);
+        struct timeval tv;
+        double now = (gettimeofday(&tv, NULL) == 0)
+            ? ((double)tv.tv_sec + ((double)tv.tv_usec / 1000000.0))
+            : (double)time(NULL);
         double up = now - (double)g_cds_cfg.fakeBootTime;
         if (up > 60.0) return up;
     }
     return g_orig_pi_uptime ? ((NSTimeInterval (*)(id, SEL))g_orig_pi_uptime)(self, _cmd) : 0.0;
+}
+
+static NSProcessInfoThermalState imp_pi_thermal(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled) {
+        return NSProcessInfoThermalStateNominal;
+    }
+    return g_orig_pi_thermal
+        ? ((NSProcessInfoThermalState (*)(id, SEL))g_orig_pi_thermal)(self, _cmd)
+        : NSProcessInfoThermalStateNominal;
 }
 
 #pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices — gated by optFakeModel)
@@ -364,8 +386,12 @@ static IMP g_orig_scr_nbounds = NULL;
 static IMP g_orig_scr_nscale = NULL;
 static IMP g_orig_scr_appframe = NULL;
 static IMP g_orig_scr_brightness = NULL;
+static IMP g_orig_scr_captured = NULL;
+static IMP g_orig_scr_maxfps = NULL;
 static IMP g_orig_scrmode_size = NULL;
 static IMP g_orig_view_safe_area = NULL;
+static IMP g_orig_sbm_frame = NULL;
+static IMP g_orig_app_sbframe = NULL;
 
 static CGFloat imp_scr_brightness(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.fakeBrightness >= 0.05f &&
@@ -373,6 +399,22 @@ static CGFloat imp_scr_brightness(id self, SEL _cmd) {
         return (CGFloat)g_cds_cfg.fakeBrightness;
     }
     return g_orig_scr_brightness ? ((CGFloat (*)(id, SEL))g_orig_scr_brightness)(self, _cmd) : (CGFloat)0.5;
+}
+
+static BOOL imp_scr_captured(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return NO;
+    }
+    return g_orig_scr_captured ? ((BOOL (*)(id, SEL))g_orig_scr_captured)(self, _cmd) : NO;
+}
+
+static NSInteger imp_scr_maxfps(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeMaxRefreshHz > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (NSInteger)g_cds_cfg.fakeMaxRefreshHz;
+    }
+    return g_orig_scr_maxfps ? ((NSInteger (*)(id, SEL))g_orig_scr_maxfps)(self, _cmd) : 60;
 }
 
 static CGRect imp_scr_bounds(id self, SEL _cmd) {
@@ -396,9 +438,13 @@ static CGRect imp_scr_nbounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        return CGRectMake(0, 0,
-                          g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale,
-                          g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+        CGFloat nw = (g_cds_cfg.fakeScreenNativeW > 0.0)
+            ? (CGFloat)g_cds_cfg.fakeScreenNativeW
+            : (CGFloat)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
+        CGFloat nh = (g_cds_cfg.fakeScreenNativeH > 0.0)
+            ? (CGFloat)g_cds_cfg.fakeScreenNativeH
+            : (CGFloat)(g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+        return CGRectMake(0, 0, nw, nh);
     }
     return g_orig_scr_nbounds ? ((CGRect (*)(id, SEL))g_orig_scr_nbounds)(self, _cmd) : CGRectMake(0, 0, 0, 0);
 }
@@ -406,7 +452,9 @@ static CGRect imp_scr_nbounds(id self, SEL _cmd) {
 static CGFloat imp_scr_nscale(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenScale > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        return (CGFloat)g_cds_cfg.fakeScreenScale;
+        return (g_cds_cfg.fakeScreenNativeScale > 0.0)
+            ? (CGFloat)g_cds_cfg.fakeScreenNativeScale
+            : (CGFloat)g_cds_cfg.fakeScreenScale;
     }
     return g_orig_scr_nscale ? ((CGFloat (*)(id, SEL))g_orig_scr_nscale)(self, _cmd) : 2.0;
 }
@@ -424,8 +472,13 @@ static CGSize imp_scrmode_size(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        return CGSizeMake(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale,
-                          g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+        CGFloat nw = (g_cds_cfg.fakeScreenNativeW > 0.0)
+            ? (CGFloat)g_cds_cfg.fakeScreenNativeW
+            : (CGFloat)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
+        CGFloat nh = (g_cds_cfg.fakeScreenNativeH > 0.0)
+            ? (CGFloat)g_cds_cfg.fakeScreenNativeH
+            : (CGFloat)(g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+        return CGSizeMake(nw, nh);
     }
     return g_orig_scrmode_size ? ((CGSize (*)(id, SEL))g_orig_scrmode_size)(self, _cmd) : CGSizeMake(0, 0);
 }
@@ -434,15 +487,31 @@ static UIEdgeInsets imp_view_safe_area(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize && g_cds_cfg.fakeScreenHeight > 0 &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0))) &&
         [self isKindOfClass:[UIWindow class]]) {
-        if (g_cds_cfg.fakeScreenHeight >= 852.0) {
-            return UIEdgeInsetsMake(59.0, 0.0, 34.0, 0.0);
-        } else if (g_cds_cfg.fakeScreenHeight >= 780.0) {
-            return UIEdgeInsetsMake(47.0, 0.0, 34.0, 0.0);
+        if (g_cds_cfg.fakeSafeAreaTop > 0.0) {
+            return UIEdgeInsetsMake((CGFloat)g_cds_cfg.fakeSafeAreaTop, 0.0, 34.0, 0.0);
         }
     }
     return g_orig_view_safe_area
         ? ((UIEdgeInsets (*)(id, SEL))g_orig_view_safe_area)(self, _cmd)
         : UIEdgeInsetsMake(0.0, 0.0, 0.0, 0.0);
+}
+
+static CGRect imp_sbm_frame(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeStatusBarHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0.0, 0.0, (CGFloat)g_cds_cfg.fakeScreenWidth, (CGFloat)g_cds_cfg.fakeStatusBarHeight);
+    }
+    return g_orig_sbm_frame ? ((CGRect (*)(id, SEL))g_orig_sbm_frame)(self, _cmd) : CGRectMake(0, 0, 0, 20);
+}
+
+static CGRect imp_app_sbframe(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
+        g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeStatusBarHeight > 0 &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return CGRectMake(0.0, 0.0, (CGFloat)g_cds_cfg.fakeScreenWidth, (CGFloat)g_cds_cfg.fakeStatusBarHeight);
+    }
+    return g_orig_app_sbframe ? ((CGRect (*)(id, SEL))g_orig_app_sbframe)(self, _cmd) : CGRectMake(0, 0, 0, 20);
 }
 
 #pragma mark - CTCarrier & CTTelephonyNetworkInfo
@@ -702,6 +771,7 @@ static NSData *imp_pk_token(id self, SEL _cmd) {
 
 static IMP g_orig_tz_local = NULL;
 static IMP g_orig_tz_system = NULL;
+static IMP g_orig_tz_default = NULL;
 static IMP g_orig_loc_pref = NULL;
 static IMP g_orig_loc_id = NULL;
 static IMP g_orig_loc_cc = NULL;
@@ -722,6 +792,15 @@ static NSTimeZone *imp_tz_system(id self, SEL _cmd) {
         if (tz) return tz;
     }
     return g_orig_tz_system ? ((NSTimeZone *(*)(id, SEL))g_orig_tz_system)(self, _cmd) : nil;
+}
+
+static NSTimeZone *imp_tz_default(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeTimeZone && g_cds_cfg.fakeTimeZoneID[0]) {
+        NSString *tzName = [NSString stringWithUTF8String:g_cds_cfg.fakeTimeZoneID];
+        NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName];
+        if (tz) return tz;
+    }
+    return g_orig_tz_default ? ((NSTimeZone *(*)(id, SEL))g_orig_tz_default)(self, _cmd) : nil;
 }
 
 static NSArray<NSString *> *imp_loc_pref(id self, SEL _cmd) {
@@ -982,8 +1061,354 @@ static void imp_req_setval(id self, SEL _cmd, NSString *value, NSString *field) 
     }
 }
 
-#pragma mark - NEHotspotNetwork & CLLocationManager & NSFileManager
+#pragma mark - UITextInputMode & LAContext & AVAudioSession & AVCaptureDeviceDiscoverySession
 
+static IMP g_orig_tim_active = NULL;
+static IMP g_orig_tim_primlang = NULL;
+static IMP g_orig_kbim_primlang = NULL;
+
+static NSString *cds_keyboard_lang_for_iso(const char *iso2) {
+    if (!iso2 || !iso2[0]) return @"en-US";
+    static const struct { const char *cc; const char *lang; } k_kb[] = {
+        { "US", "en-US" }, { "GB", "en-GB" }, { "UK", "en-GB" }, { "CA", "en-CA" },
+        { "AU", "en-AU" }, { "SG", "en-SG" }, { "PH", "en-PH" }, { "VN", "vi-VN" },
+        { "JP", "ja-JP" }, { "KR", "ko-KR" }, { "DE", "de-DE" }, { "FR", "fr-FR" },
+        { "MX", "es-MX" }, { "BR", "pt-BR" }, { "TH", "th-TH" }, { "TW", "zh-Hant" }
+    };
+    for (size_t i = 0; i < sizeof(k_kb) / sizeof(k_kb[0]); i++) {
+        if (strcasecmp(iso2, k_kb[i].cc) == 0) {
+            return [NSString stringWithUTF8String:k_kb[i].lang];
+        }
+    }
+    NSString *up = [[NSString stringWithUTF8String:iso2] uppercaseString];
+    return [NSString stringWithFormat:@"en-%@", up ?: @"US"];
+}
+
+static NSString *cds_raw_input_mode_lang(UITextInputMode *m) {
+    if (!m) return nil;
+    if (g_orig_kbim_primlang && [m isKindOfClass:NSClassFromString(@"UIKeyboardInputMode")]) {
+        return ((NSString *(*)(id, SEL))g_orig_kbim_primlang)(m, @selector(primaryLanguage));
+    }
+    if (g_orig_tim_primlang) {
+        return ((NSString *(*)(id, SEL))g_orig_tim_primlang)(m, @selector(primaryLanguage));
+    }
+    return nil;
+}
+
+static NSArray<UITextInputMode *> *imp_tim_active(id self, SEL _cmd) {
+    NSArray<UITextInputMode *> *orig = g_orig_tim_active
+        ? ((NSArray *(*)(id, SEL))g_orig_tim_active)(self, _cmd)
+        : nil;
+    if (!g_cds_cfg.enabled ||
+        !(g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage || g_cds_cfg.optFakeCarrier) ||
+        ![orig isKindOfClass:[NSArray class]] || orig.count == 0 ||
+        !cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return orig;
+    }
+    UITextInputMode *firstPrimary = nil;
+    UITextInputMode *emojiMode = nil;
+    for (UITextInputMode *m in orig) {
+        NSString *pl = cds_raw_input_mode_lang(m);
+        if ([pl isKindOfClass:[NSString class]] && [pl isEqualToString:@"emoji"]) {
+            if (!emojiMode) emojiMode = m;
+        } else if (!firstPrimary) {
+            firstPrimary = m;
+        }
+    }
+    NSMutableArray<UITextInputMode *> *clean = [NSMutableArray arrayWithCapacity:2];
+    if (firstPrimary) [clean addObject:firstPrimary];
+    if (emojiMode) [clean addObject:emojiMode];
+    return clean.count > 0 ? clean : orig;
+}
+
+static NSString *imp_tim_primlang(id self, SEL _cmd) {
+    NSString *orig = g_orig_tim_primlang ? ((NSString *(*)(id, SEL))g_orig_tim_primlang)(self, _cmd) : nil;
+    if (g_cds_cfg.enabled &&
+        (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage || g_cds_cfg.optFakeCarrier) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if ([orig isKindOfClass:[NSString class]] && [orig isEqualToString:@"emoji"]) {
+            return orig;
+        }
+        return cds_keyboard_lang_for_iso(g_cds_cfg.fakeCarrierISO);
+    }
+    return orig;
+}
+
+static NSString *imp_kbim_primlang(id self, SEL _cmd) {
+    NSString *orig = g_orig_kbim_primlang ? ((NSString *(*)(id, SEL))g_orig_kbim_primlang)(self, _cmd) : nil;
+    if (g_cds_cfg.enabled &&
+        (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage || g_cds_cfg.optFakeCarrier) &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        if ([orig isKindOfClass:[NSString class]] && [orig isEqualToString:@"emoji"]) {
+            return orig;
+        }
+        return cds_keyboard_lang_for_iso(g_cds_cfg.fakeCarrierISO);
+    }
+    return orig;
+}
+
+/* LAContext (biometryType + canEvaluatePolicy:error:) */
+static IMP g_orig_la_biotype = NULL;
+static IMP g_orig_la_caneval = NULL;
+
+static NSInteger imp_la_biotype(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeBiometryType > 0) {
+        return (NSInteger)g_cds_cfg.fakeBiometryType;
+    }
+    return g_orig_la_biotype ? ((NSInteger (*)(id, SEL))g_orig_la_biotype)(self, _cmd) : 1;
+}
+
+static BOOL imp_la_caneval(id self, SEL _cmd, NSInteger policy, NSError **error) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel && g_cds_cfg.fakeBiometryType == 2 &&
+        policy == 1 /* LAPolicyDeviceOwnerAuthenticationWithBiometrics */) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.apple.LocalAuthentication"
+                                         code:-7 /* LAErrorBiometryNotEnrolled */
+                                     userInfo:nil];
+        }
+        return NO;
+    }
+    return g_orig_la_caneval
+        ? ((BOOL (*)(id, SEL, NSInteger, NSError **))g_orig_la_caneval)(self, _cmd, policy, error)
+        : NO;
+}
+
+/* AVAudioSession outputVolume */
+static IMP g_orig_avaud_vol = NULL;
+
+static float imp_avaud_vol(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.fakeAudioVolume >= 0.10f &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return g_cds_cfg.fakeAudioVolume;
+    }
+    return g_orig_avaud_vol ? ((float (*)(id, SEL))g_orig_avaud_vol)(self, _cmd) : 0.5f;
+}
+
+/* AVCaptureDeviceDiscoverySession & AVCaptureDevice localizedName / virtual multi-lens proxy */
+static IMP g_orig_av_discsess = NULL;
+static IMP g_orig_av_sess_devs = NULL;
+static IMP g_orig_av_dev_locname = NULL;
+static IMP g_orig_av_fig_locname = NULL;
+static Class g_av_base_cls = Nil;
+static const char g_av_sess_devs_tag = 0;
+static const char g_av_vcam_meta_tag = 0;
+
+static NSString *cds_camera_sale_prefix(void) {
+    if (g_cds_cfg.fakeSaleName[0]) {
+        NSString *s = [NSString stringWithUTF8String:g_cds_cfg.fakeSaleName];
+        if (s.length > 0) return s;
+    }
+    return @"iPhone";
+}
+
+static id imp_vcam_fwd(id self, SEL _cmd, SEL aSelector) {
+    (void)_cmd;
+    (void)aSelector;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    return meta[@"base"];
+}
+
+static BOOL imp_vcam_kind(id self, SEL _cmd, Class aClass) {
+    (void)_cmd;
+    if (aClass && g_av_base_cls && (aClass == g_av_base_cls || [g_av_base_cls isSubclassOfClass:aClass])) {
+        return YES;
+    }
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    id base = meta[@"base"];
+    if (base) return [base isKindOfClass:aClass];
+    return (aClass == [NSObject class]);
+}
+
+static NSString *imp_vcam_devtype(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    return meta[@"type"] ?: @"AVCaptureDeviceTypeBuiltInWideAngleCamera";
+}
+
+static NSString *imp_vcam_locname(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    return meta[@"name"] ?: @"Back Camera";
+}
+
+static NSString *imp_vcam_uid(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    return meta[@"uid"] ?: @"com.apple.avfoundation.avcapturedevice.built-in_video:0";
+}
+
+static NSString *imp_vcam_modelid(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    return meta[@"type"] ?: @"AVCaptureDeviceTypeBuiltInWideAngleCamera";
+}
+
+static NSInteger imp_vcam_pos(id self, SEL _cmd) {
+    (void)_cmd;
+    NSDictionary *meta = objc_getAssociatedObject(self, &g_av_vcam_meta_tag);
+    NSNumber *p = meta[@"pos"];
+    return p ? [p integerValue] : 1;
+}
+
+static Class cds_virtual_cam_class(void) {
+    static Class s_vcls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class c = objc_allocateClassPair([NSObject class], "_AVCaptureFigVirtualDevice", 0);
+        if (c) {
+            class_addMethod(c, @selector(forwardingTargetForSelector:), (IMP)imp_vcam_fwd, "@@::");
+            class_addMethod(c, @selector(isKindOfClass:), (IMP)imp_vcam_kind, "B@:#");
+            class_addMethod(c, NSSelectorFromString(@"deviceType"), (IMP)imp_vcam_devtype, "@@:");
+            class_addMethod(c, NSSelectorFromString(@"localizedName"), (IMP)imp_vcam_locname, "@@:");
+            class_addMethod(c, NSSelectorFromString(@"uniqueID"), (IMP)imp_vcam_uid, "@@:");
+            class_addMethod(c, NSSelectorFromString(@"modelID"), (IMP)imp_vcam_modelid, "@@:");
+            class_addMethod(c, NSSelectorFromString(@"position"), (IMP)imp_vcam_pos, "q@:");
+            objc_registerClassPair(c);
+            if (g_orig_av_dev_locname) {
+                cds_register_imp_pair((const void *)imp_vcam_fwd,     (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_kind,    (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_devtype, (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_locname, (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_uid,     (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_modelid, (const void *)g_orig_av_dev_locname);
+                cds_register_imp_pair((const void *)imp_vcam_pos,     (const void *)g_orig_av_dev_locname);
+            }
+            s_vcls = c;
+        }
+    });
+    return s_vcls;
+}
+
+static id cds_make_virtual_cam(id baseDev, NSString *devType, NSString *locName, NSString *uid, NSInteger pos) {
+    Class vc = cds_virtual_cam_class();
+    if (!vc) return baseDev;
+    id inst = [[vc alloc] init];
+    if (!inst) return baseDev;
+    NSMutableDictionary *meta = [NSMutableDictionary dictionaryWithCapacity:5];
+    if (baseDev) meta[@"base"] = baseDev;
+    if (devType) meta[@"type"] = devType;
+    if (locName) meta[@"name"] = locName;
+    if (uid)     meta[@"uid"]  = uid;
+    meta[@"pos"] = @(pos);
+    objc_setAssociatedObject(inst, &g_av_vcam_meta_tag, meta, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return inst;
+}
+
+static NSString *cds_format_real_cam_name(id dev, NSString *origName) {
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeModel || !dev) return origName;
+    SEL posSel = NSSelectorFromString(@"position");
+    NSInteger pos = 1;
+    if ([dev respondsToSelector:posSel]) {
+        pos = ((NSInteger (*)(id, SEL))objc_msgSend)(dev, posSel);
+    }
+    NSString *sale = cds_camera_sale_prefix();
+    if (pos == 2) {
+        return [NSString stringWithFormat:@"%@ Front Camera", sale];
+    }
+    return [NSString stringWithFormat:@"%@ Back Camera", sale];
+}
+
+static NSString *imp_av_dev_locname(id self, SEL _cmd) {
+    NSString *orig = g_orig_av_dev_locname ? ((NSString *(*)(id, SEL))g_orig_av_dev_locname)(self, _cmd) : nil;
+    if (cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_format_real_cam_name(self, orig);
+    }
+    return orig;
+}
+
+static NSString *imp_av_fig_locname(id self, SEL _cmd) {
+    NSString *orig = g_orig_av_fig_locname ? ((NSString *(*)(id, SEL))g_orig_av_fig_locname)(self, _cmd) : nil;
+    if (cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return cds_format_real_cam_name(self, orig);
+    }
+    return orig;
+}
+
+static NSArray *imp_av_sess_devs(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.optFakeModel &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        NSArray *vdevs = objc_getAssociatedObject(self, &g_av_sess_devs_tag);
+        if ([vdevs isKindOfClass:[NSArray class]]) {
+            return vdevs;
+        }
+    }
+    return g_orig_av_sess_devs ? ((NSArray *(*)(id, SEL))g_orig_av_sess_devs)(self, _cmd) : @[];
+}
+
+static id imp_av_discsess(id self, SEL _cmd, NSArray<NSString *> *deviceTypes, NSString *mediaType, NSInteger position) {
+    id sess = g_orig_av_discsess
+        ? ((id (*)(id, SEL, NSArray *, NSString *, NSInteger))g_orig_av_discsess)(self, _cmd, deviceTypes, mediaType, position)
+        : nil;
+    if (!sess || !g_cds_cfg.enabled || !g_cds_cfg.optFakeModel ||
+        ![deviceTypes isKindOfClass:[NSArray class]] ||
+        (mediaType != nil && ![mediaType isEqualToString:@"vide"])) {
+        return sess;
+    }
+
+    NSArray *origDevs = g_orig_av_sess_devs
+        ? ((NSArray *(*)(id, SEL))g_orig_av_sess_devs)(sess, NSSelectorFromString(@"devices"))
+        : @[];
+    id baseBack = nil;
+    id baseFront = nil;
+    SEL posSel = NSSelectorFromString(@"position");
+    for (id d in origDevs) {
+        NSInteger p = [d respondsToSelector:posSel] ? ((NSInteger (*)(id, SEL))objc_msgSend)(d, posSel) : 1;
+        if (p == 2 && !baseFront) baseFront = d;
+        else if (!baseBack) baseBack = d;
+    }
+    if (!baseBack && g_av_base_cls) {
+        SEL defSel = NSSelectorFromString(@"defaultDeviceWithMediaType:");
+        if ([g_av_base_cls respondsToSelector:defSel]) {
+            baseBack = ((id (*)(id, SEL, NSString *))objc_msgSend)(g_av_base_cls, defSel, @"vide");
+        }
+    }
+    if (!baseFront) baseFront = baseBack;
+
+    NSString *sale = cds_camera_sale_prefix();
+    int cams = (g_cds_cfg.fakeCameraCount > 0) ? g_cds_cfg.fakeCameraCount : 1;
+    bool hasLidar = g_cds_cfg.fakeHasLiDAR;
+    bool hasFaceID = (g_cds_cfg.fakeBiometryType == 2);
+
+    struct {
+        NSString *type;
+        NSString *suffix;
+        NSString *uid;
+        NSInteger pos;
+        bool allowed;
+    } specs[] = {
+        { @"AVCaptureDeviceTypeBuiltInWideAngleCamera",  @"Back Camera",             @"com.apple.avfoundation.avcapturedevice.built-in_video:0", 1, (cams >= 1) },
+        { @"AVCaptureDeviceTypeBuiltInUltraWideCamera",  @"Back Ultra Wide Camera",  @"com.apple.avfoundation.avcapturedevice.built-in_video:5", 1, (cams >= 2) },
+        { @"AVCaptureDeviceTypeBuiltInTelephotoCamera",  @"Back Telephoto Camera",   @"com.apple.avfoundation.avcapturedevice.built-in_video:2", 1, (cams >= 3) },
+        { @"AVCaptureDeviceTypeBuiltInDualWideCamera",   @"Back Dual Wide Camera",   @"com.apple.avfoundation.avcapturedevice.built-in_video:6", 1, (cams >= 2) },
+        { @"AVCaptureDeviceTypeBuiltInDualCamera",       @"Back Dual Camera",        @"com.apple.avfoundation.avcapturedevice.built-in_video:3", 1, (cams >= 3) },
+        { @"AVCaptureDeviceTypeBuiltInTripleCamera",     @"Back Triple Camera",      @"com.apple.avfoundation.avcapturedevice.built-in_video:4", 1, (cams >= 3) },
+        { @"AVCaptureDeviceTypeBuiltInLiDARDepthCamera", @"Back LiDAR Depth Camera", @"com.apple.avfoundation.avcapturedevice.built-in_video:7", 1, hasLidar },
+        { @"AVCaptureDeviceTypeBuiltInWideAngleCamera",  @"Front Camera",            @"com.apple.avfoundation.avcapturedevice.built-in_video:1", 2, true },
+        { @"AVCaptureDeviceTypeBuiltInTrueDepthCamera",  @"Front TrueDepth Camera",  @"com.apple.avfoundation.avcapturedevice.built-in_video:8", 2, hasFaceID }
+    };
+
+    NSMutableArray *outDevs = [NSMutableArray array];
+    for (NSString *reqType in deviceTypes) {
+        if (![reqType isKindOfClass:[NSString class]]) continue;
+        for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+            if (!specs[i].allowed) continue;
+            if (position != 0 && position != specs[i].pos) continue;
+            if (![reqType isEqualToString:specs[i].type]) continue;
+            id base = (specs[i].pos == 2) ? baseFront : baseBack;
+            NSString *fullName = [NSString stringWithFormat:@"%@ %@", sale, specs[i].suffix];
+            if ([specs[i].type isEqualToString:@"AVCaptureDeviceTypeBuiltInWideAngleCamera"] && base != nil &&
+                ((specs[i].pos == 1 && base == baseBack) || (specs[i].pos == 2 && base == baseFront && baseFront != baseBack))) {
+                [outDevs addObject:base];
+            } else {
+                [outDevs addObject:cds_make_virtual_cam(base, specs[i].type, fullName, specs[i].uid, specs[i].pos)];
+            }
+        }
+    }
+    objc_setAssociatedObject(sess, &g_av_sess_devs_tag, outDevs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return sess;
+}
+
+/* NEHotspotNetwork & CLLocationManager & NSFileManager */
 static IMP g_orig_hs_ssid = NULL;
 static IMP g_orig_hs_bssid = NULL;
 static IMP g_orig_loc_mgr = NULL;
@@ -1253,11 +1678,21 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_actprocs = cds_hook_inst(piCls, @selector(activeProcessorCount), (IMP)imp_pi_actprocs);
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
+    if (@available(iOS 11.0, *)) {
+        g_orig_pi_thermal = cds_hook_inst(piCls, @selector(thermalState), (IMP)imp_pi_thermal);
+    }
 
-    /* UIScreen.brightness always active (even when optFakeScreenSize == NO) to rotate static physical brightness per fakeUDID */
-    g_orig_scr_brightness = cds_hook_inst([UIScreen class], @selector(brightness), (IMP)imp_scr_brightness);
+    /* UIScreen.brightness, isCaptured & maximumFramesPerSecond always active to match profile */
+    Class scrBaseCls = [UIScreen class];
+    g_orig_scr_brightness = cds_hook_inst(scrBaseCls, @selector(brightness), (IMP)imp_scr_brightness);
+    if (@available(iOS 11.0, *)) {
+        g_orig_scr_captured = cds_hook_inst(scrBaseCls, @selector(isCaptured), (IMP)imp_scr_captured);
+    }
+    if (g_cds_cfg.optFakeModel) {
+        g_orig_scr_maxfps = cds_hook_inst(scrBaseCls, @selector(maximumFramesPerSecond), (IMP)imp_scr_maxfps);
+    }
 
-    /* UIScreen & UIWindow safeAreaInsets (caller-aware: system layout gets native SE 2 geometry, app code gets virtual geometry) */
+    /* UIScreen & UIWindow safeAreaInsets & statusBarFrame (caller-aware: system layout gets native SE 2 geometry, app code gets virtual geometry) */
     if (g_cds_cfg.optFakeScreenSize) {
         Class scrCls = [UIScreen class];
         g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
@@ -1275,6 +1710,11 @@ void cds_install_objc_hooks(void) {
             Class viewCls = [UIView class];
             g_orig_view_safe_area = cds_hook_inst(viewCls, @selector(safeAreaInsets), (IMP)imp_view_safe_area);
         }
+        Class sbmCls = NSClassFromString(@"UIStatusBarManager");
+        if (sbmCls) {
+            g_orig_sbm_frame = cds_hook_inst(sbmCls, @selector(statusBarFrame), (IMP)imp_sbm_frame);
+        }
+        g_orig_app_sbframe = cds_hook_inst([UIApplication class], @selector(statusBarFrame), (IMP)imp_app_sbframe);
     }
 
     /* Metal GPU spoofing (active under optFakeModel even when optFakeScreenSize == NO) */
@@ -1376,17 +1816,64 @@ void cds_install_objc_hooks(void) {
         }
     }
 
-    /* NSTimeZone & NSLocale */
+    /* NSTimeZone & NSLocale & UITextInputMode */
     if (g_cds_cfg.optFakeTimeZone) {
         Class tzCls = [NSTimeZone class];
-        g_orig_tz_local  = cds_hook_cls(tzCls, @selector(localTimeZone), (IMP)imp_tz_local);
-        g_orig_tz_system = cds_hook_cls(tzCls, @selector(systemTimeZone), (IMP)imp_tz_system);
+        g_orig_tz_local   = cds_hook_cls(tzCls, @selector(localTimeZone), (IMP)imp_tz_local);
+        g_orig_tz_system  = cds_hook_cls(tzCls, @selector(systemTimeZone), (IMP)imp_tz_system);
+        g_orig_tz_default = cds_hook_cls(tzCls, @selector(defaultTimeZone), (IMP)imp_tz_default);
+    }
+    if (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage || g_cds_cfg.optFakeCarrier) {
+        Class timCls = [UITextInputMode class];
+        g_orig_tim_active   = cds_hook_cls(timCls, @selector(activeInputModes), (IMP)imp_tim_active);
+        g_orig_tim_primlang = cds_hook_inst(timCls, @selector(primaryLanguage), (IMP)imp_tim_primlang);
+        Class kbimCls = NSClassFromString(@"UIKeyboardInputMode");
+        if (kbimCls && kbimCls != timCls) {
+            g_orig_kbim_primlang = cds_hook_inst(kbimCls, @selector(primaryLanguage), (IMP)imp_kbim_primlang);
+        }
     }
     if (g_cds_cfg.optFakeLocale || g_cds_cfg.optFakeLanguage) {
         Class locCls = [NSLocale class];
         g_orig_loc_pref = cds_hook_cls(locCls, @selector(preferredLanguages), (IMP)imp_loc_pref);
         g_orig_loc_id   = cds_hook_inst(locCls, @selector(localeIdentifier), (IMP)imp_loc_id);
         g_orig_loc_cc   = cds_hook_inst(locCls, @selector(countryCode), (IMP)imp_loc_cc);
+    }
+
+    /* LocalAuthentication (LAContext biometryType & canEvaluatePolicy:error:) */
+    if (g_cds_cfg.optFakeModel) {
+        dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication", RTLD_LAZY);
+        Class laCls = NSClassFromString(@"LAContext");
+        if (laCls) {
+            g_orig_la_biotype = cds_hook_inst(laCls, NSSelectorFromString(@"biometryType"), (IMP)imp_la_biotype);
+            g_orig_la_caneval = cds_hook_inst(laCls, NSSelectorFromString(@"canEvaluatePolicy:error:"), (IMP)imp_la_caneval);
+        }
+    }
+
+    /* AVAudioSession outputVolume & AVCaptureDeviceDiscoverySession / AVCaptureDevice */
+    {
+        dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio", RTLD_LAZY);
+        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+        Class avAudCls = NSClassFromString(@"AVAudioSession");
+        if (avAudCls) {
+            g_orig_avaud_vol = cds_hook_inst(avAudCls, NSSelectorFromString(@"outputVolume"), (IMP)imp_avaud_vol);
+        }
+        if (g_cds_cfg.optFakeModel) {
+            g_av_base_cls = NSClassFromString(@"AVCaptureDevice");
+            if (g_av_base_cls) {
+                g_orig_av_dev_locname = cds_hook_inst(g_av_base_cls, NSSelectorFromString(@"localizedName"), (IMP)imp_av_dev_locname);
+                Class figCls = NSClassFromString(@"AVCaptureFigVideoDevice");
+                if (figCls && figCls != g_av_base_cls) {
+                    g_orig_av_fig_locname = cds_hook_inst(figCls, NSSelectorFromString(@"localizedName"), (IMP)imp_av_fig_locname);
+                }
+            }
+            Class dsCls = NSClassFromString(@"AVCaptureDeviceDiscoverySession");
+            if (dsCls) {
+                g_orig_av_discsess  = cds_hook_cls(dsCls,
+                    NSSelectorFromString(@"discoverySessionWithDeviceTypes:mediaType:position:"),
+                    (IMP)imp_av_discsess);
+                g_orig_av_sess_devs = cds_hook_inst(dsCls, NSSelectorFromString(@"devices"), (IMP)imp_av_sess_devs);
+            }
+        }
     }
 
     /* NSBundle */

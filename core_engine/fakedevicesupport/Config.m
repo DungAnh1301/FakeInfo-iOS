@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "Config.h"
 #import "CDSXorStrings.h"
+#include "../hardware_matrix.h"
 
 #include <dlfcn.h>
 #include <mach-o/loader.h>
@@ -291,6 +292,10 @@ const char *cds_ensure_virtual_sysver_plist(void) {
         NSString *fullPath = [tmpDir stringByAppendingPathComponent:fn];
         const char *ver = g_cds_cfg.fakeVersion;
         const char *build = g_cds_cfg.fakeVersionCode[0] ? g_cds_cfg.fakeVersionCode : "22G80";
+        int copy_year = 2025;
+        if (g_cds_cfg.majorVer == 15) copy_year = 2022;
+        else if (g_cds_cfg.majorVer == 16) copy_year = 2023;
+        else if (g_cds_cfg.majorVer == 17) copy_year = 2024;
         NSString *xml = [NSString stringWithFormat:
             @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
              "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -299,14 +304,14 @@ const char *cds_ensure_virtual_sysver_plist(void) {
              "\t<key>ProductBuildVersion</key>\n"
              "\t<string>%s</string>\n"
              "\t<key>ProductCopyright</key>\n"
-             "\t<string>1983-2025 Apple Inc.</string>\n"
+             "\t<string>1983-%d Apple Inc.</string>\n"
              "\t<key>ProductName</key>\n"
              "\t<string>iPhone OS</string>\n"
              "\t<key>ProductVersion</key>\n"
              "\t<string>%s</string>\n"
              "</dict>\n"
              "</plist>\n",
-            build, ver];
+            build, copy_year, ver];
         NSData *xmlData = [xml dataUsingEncoding:NSUTF8StringEncoding];
         if (xmlData && [xmlData writeToFile:fullPath atomically:YES]) {
             strlcpy(g_virt_sysver_path, [fullPath UTF8String], sizeof(g_virt_sysver_path));
@@ -341,27 +346,30 @@ bool cds_resolve_clean_macho_backup(const char *path, char *out_bak, size_t out_
 }
 
 int32_t cds_cpufamily_for_profile(void) {
+    if (g_cds_cfg.fakeCPUFamilyOverride != 0U) {
+        return (int32_t)g_cds_cfg.fakeCPUFamilyOverride;
+    }
+
     const char *chip = g_cds_cfg.fakeCPUPlatform;
     const char *model = g_cds_cfg.fakeModel;
 
-    /* Apple Silicon A18 Pro / A18 (T8140 / T8142, iPhone17,*) */
+    /* Apple Silicon A18 Pro (T8140, iPhone17,1 / iPhone17,2) */
     if ((chip[0] && strncmp(chip, "T8140", 5) == 0) ||
         strncmp(model, "iPhone17,1", 10) == 0 ||
         strncmp(model, "iPhone17,2", 10) == 0) {
 #ifdef CPUFAMILY_ARM_TAHITI
         return (int32_t)CPUFAMILY_ARM_TAHITI;
-#elif defined(CPUFAMILY_ARM_TUPAI)
-        return (int32_t)CPUFAMILY_ARM_TUPAI;
 #else
         return (int32_t)0x75d4acb9;
 #endif
     }
+    /* Apple Silicon A18 (T8142, iPhone17,3 / iPhone17,4) */
     if ((chip[0] && strncmp(chip, "T8142", 5) == 0) ||
         strncmp(model, "iPhone17,", 9) == 0) {
 #ifdef CPUFAMILY_ARM_TUPAI
         return (int32_t)CPUFAMILY_ARM_TUPAI;
 #else
-        return (int32_t)0x2876f5b5;
+        return (int32_t)0x204526d0;
 #endif
     }
     /* A17 Pro (T8130, iPhone16,*) */
@@ -651,6 +659,51 @@ void cds_load_config_once(void) {
         g_cds_cfg.fakeScreenHeight = CDS_DBL(cfg, K_CFG_SCRH, 0.0);
         g_cds_cfg.fakeScreenScale  = CDS_DBL(cfg, K_CFG_SCRS, 0.0);
 
+        const DeviceModel *hm = hw_find_model(g_cds_cfg.fakeModel);
+        const IOSVersion  *hv = hw_find_version(g_cds_cfg.fakeVersion);
+
+        if (hm) {
+            if (g_cds_cfg.optFakeScreenSize) {
+                g_cds_cfg.fakeScreenWidth       = atof(hm->screen_w);
+                g_cds_cfg.fakeScreenHeight      = atof(hm->screen_h);
+                g_cds_cfg.fakeScreenScale       = atof(hm->scale);
+                g_cds_cfg.fakeScreenNativeW     = (double)hm->screen_native_w;
+                g_cds_cfg.fakeScreenNativeH     = (double)hm->screen_native_h;
+                g_cds_cfg.fakeScreenNativeScale = hm->screen_native_scale;
+            } else if (g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
+                g_cds_cfg.fakeScreenNativeW     = g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale;
+                g_cds_cfg.fakeScreenNativeH     = g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale;
+                g_cds_cfg.fakeScreenNativeScale = g_cds_cfg.fakeScreenScale;
+            }
+            g_cds_cfg.fakeSafeAreaTop       = hm->safe_area_top_pt;
+            g_cds_cfg.fakeStatusBarHeight   = hw_status_bar_height_for_safe_top(hm->safe_area_top_pt);
+            g_cds_cfg.fakeMaxRefreshHz      = hm->max_refresh_hz;
+            g_cds_cfg.fakeBiometryType      = hm->biometry_type;
+            g_cds_cfg.fakeCameraCount       = hm->camera_count;
+            g_cds_cfg.fakeHasLiDAR          = (hm->has_lidar != 0);
+            g_cds_cfg.fakeCPUFamilyOverride = hm->cpufamily_override;
+            if (hm->agx_class) strlcpy(g_cds_cfg.fakeAGXClass, hm->agx_class, sizeof(g_cds_cfg.fakeAGXClass));
+            if (hm->agx_metal) strlcpy(g_cds_cfg.fakeAGXMetal, hm->agx_metal, sizeof(g_cds_cfg.fakeAGXMetal));
+            if (hm->agx_stats) strlcpy(g_cds_cfg.fakeAGXStats, hm->agx_stats, sizeof(g_cds_cfg.fakeAGXStats));
+        } else {
+            if (g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
+                g_cds_cfg.fakeScreenNativeW     = g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale;
+                g_cds_cfg.fakeScreenNativeH     = g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale;
+                g_cds_cfg.fakeScreenNativeScale = g_cds_cfg.fakeScreenScale;
+            }
+            g_cds_cfg.fakeSafeAreaTop     = (g_cds_cfg.fakeScreenHeight >= 852.0) ? 59.0 : ((g_cds_cfg.fakeScreenHeight >= 780.0) ? 47.0 : 0.0);
+            g_cds_cfg.fakeStatusBarHeight = hw_status_bar_height_for_safe_top(g_cds_cfg.fakeSafeAreaTop);
+            g_cds_cfg.fakeMaxRefreshHz    = 60;
+            g_cds_cfg.fakeBiometryType    = 1;
+            g_cds_cfg.fakeCameraCount     = 1;
+            g_cds_cfg.fakeHasLiDAR        = false;
+        }
+
+        if (hm && hv && hv->build_code_override_ip15 && hw_is_iphone15_series(hm->model) &&
+            (g_cds_cfg.fakeVersionCode[0] == '\0' || strcmp(g_cds_cfg.fakeVersionCode, hv->code) == 0)) {
+            strlcpy(g_cds_cfg.fakeVersionCode, hv->build_code_override_ip15, sizeof(g_cds_cfg.fakeVersionCode));
+        }
+
         g_cds_cfg.fakeBatteryLevel = (float)CDS_DBL(cfg, K_CFG_BATL, 0.5);
         g_cds_cfg.fakeBatteryState = (int32_t)CDS_I64(cfg, K_CFG_BATS, 1);
         CDS_STR(g_cds_cfg.fakeTimeZoneID, cfg, K_CFG_TZID);
@@ -704,14 +757,15 @@ void cds_load_config_once(void) {
                 : (g_cds_cfg.fakeSerial[0] ? g_cds_cfg.fakeSerial : "apfs_def");
             uint64_t hd1 = cds_fnv1a64(dseed, "apfs_cap_v1");
             uint64_t hd2 = cds_fnv1a64(dseed, "apfs_fsid_v1");
-            bool can_64gb = (strcmp(g_cds_cfg.fakeModel, "iPhone12,8") == 0 ||
-                             strcmp(g_cds_cfg.fakeModel, "iPhone14,6") == 0 ||
-                             strncmp(g_cds_cfg.fakeModel, "iPhone12,", 9) == 0 ||
-                             strcmp(g_cds_cfg.fakeModel, "iPhone13,1") == 0 ||
-                             strcmp(g_cds_cfg.fakeModel, "iPhone13,2") == 0);
-            uint64_t sku_bytes = can_64gb
-                ? (((hd1 & 1ULL) == 0) ? 63966400512ULL : 127932801024ULL)
-                : (((hd1 & 1ULL) == 0) ? 127932801024ULL : 255865602048ULL);
+            int disk_min_gb = hm ? hm->disk_min_gb : 128;
+            if (!hm && (strcmp(g_cds_cfg.fakeModel, "iPhone12,8") == 0 ||
+                        strcmp(g_cds_cfg.fakeModel, "iPhone14,6") == 0 ||
+                        strncmp(g_cds_cfg.fakeModel, "iPhone12,", 9) == 0 ||
+                        strcmp(g_cds_cfg.fakeModel, "iPhone13,1") == 0 ||
+                        strcmp(g_cds_cfg.fakeModel, "iPhone13,2") == 0)) {
+                disk_min_gb = 64;
+            }
+            uint64_t sku_bytes = hw_select_disk_sku_bytes(disk_min_gb, g_cds_cfg.fakeModel, hd1 & 1ULL);
             double free_pct = 0.25 + ((double)((hd1 >> 8) % 47001ULL) / 100000.0);
             g_cds_cfg.fakeDiskTotalBytes = sku_bytes & ~4095ULL;
             g_cds_cfg.fakeDiskFreeBytes  = ((uint64_t)((double)g_cds_cfg.fakeDiskTotalBytes * free_pct)) & ~4095ULL;
@@ -725,6 +779,11 @@ void cds_load_config_once(void) {
             uint64_t hb = cds_fnv1a64(bseed, "uiscreen_brightness_v1");
             uint32_t bstep = (uint32_t)(hb % 513ULL);
             g_cds_cfg.fakeBrightness = 0.25f + ((float)bstep / 1024.0f);
+
+            uint64_t hv_vol = cds_fnv1a64(bseed, "avaudio_vol_v1");
+            /* 8 authentic iOS hardware 1/16 volume steps: 3/16 (0.1875) .. 10/16 (0.6250), inside [0.15, 0.65] */
+            uint32_t vstep = 3u + (uint32_t)(hv_vol % 8ULL);
+            g_cds_cfg.fakeAudioVolume = (float)vstep / 16.0f;
         }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);
@@ -740,6 +799,10 @@ void cds_load_config_once(void) {
 
         CDS_STR(g_cds_cfg.fakeCFNetwork,   cfg, K_CFG_CFNET);
         CDS_STR(g_cds_cfg.fakeAppleWebKit, cfg, K_CFG_WEBKIT);
+        if (hv && hv->webkit_bundle_ver &&
+            (g_cds_cfg.fakeAppleWebKit[0] == '\0' || strcmp(g_cds_cfg.fakeAppleWebKit, "605.1.15") == 0)) {
+            strlcpy(g_cds_cfg.fakeAppleWebKit, hv->webkit_bundle_ver, sizeof(g_cds_cfg.fakeAppleWebKit));
+        }
         CDS_STR(g_cds_cfg.fakeUserAgent,   cfg, K_CFG_UA);
 
         cds_load_deny_paths(primaryCfgDir, legacyCfgDir);

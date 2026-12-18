@@ -56,6 +56,19 @@ typedef struct {
     double fakeScreenWidth;
     double fakeScreenHeight;
     double fakeScreenScale;
+    double fakeScreenNativeW;
+    double fakeScreenNativeH;
+    double fakeScreenNativeScale;
+    double fakeSafeAreaTop;
+    double fakeStatusBarHeight;
+    int32_t fakeMaxRefreshHz;
+    int32_t fakeBiometryType;
+    int32_t fakeCameraCount;
+    bool fakeHasLiDAR;
+    uint32_t fakeCPUFamilyOverride;
+    char fakeAGXClass[40];
+    char fakeAGXMetal[40];
+    char fakeAGXStats[48];
 
     /* Virtual APFS disk capacity & f_fsid derived from fakeUDID */
     uint64_t fakeDiskTotalBytes;
@@ -63,9 +76,10 @@ typedef struct {
     int32_t fakeFsid0;
     int32_t fakeFsid1;
 
-    /* Battery / Brightness / TimeZone / Location */
+    /* Battery / Brightness / Audio / TimeZone / Location */
     float fakeBatteryLevel;
     float fakeBrightness;
+    float fakeAudioVolume;
     int32_t fakeBatteryState;
     char fakeTimeZoneID[64];    /* e.g. America/New_York */
     int32_t fakeTimeZoneSec;

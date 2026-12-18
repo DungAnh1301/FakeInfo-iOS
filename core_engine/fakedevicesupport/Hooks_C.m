@@ -30,6 +30,7 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void (*cds_dyld_image_cb_t)(const struct mach_header *, intptr_t);
@@ -78,8 +79,14 @@ static CFTypeRef (*cds_orig_io_prop1)(cds_io_obj_t, CFStringRef, CFAllocatorRef,
 static kern_return_t (*cds_orig_io_prop2)(cds_io_obj_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t) = NULL;
 static CFTypeRef (*cds_orig_io_srch)(cds_io_obj_t, const char *, CFStringRef, CFAllocatorRef, uint32_t) = NULL;
 static CFDictionaryRef (*cds_orig_cfnet_proxy)(void) = NULL;
+static int (*cds_orig_clock_gettime)(clockid_t, struct timespec *) = NULL;
+static CFTimeZoneRef (*cds_orig_cftz_sys)(void) = NULL;
+static CFTimeZoneRef (*cds_orig_cftz_def)(void) = NULL;
 
 static uint64_t g_real_memsize_bytes = 0;
+static int64_t g_mono_delta_ns = 0;
+static int64_t g_uptime_delta_ns = 0;
+static bool g_clock_offset_ready = false;
 
 /* Runtime-decoded symbol & property key buffers (zero plaintext in Mach-O) */
 static char g_sym_mg1[32] = {0};
@@ -966,11 +973,15 @@ static CFTypeRef cds_resolve_property_key(CFStringRef key, bool *matched, bool a
     if (!strVal && app_caller && g_cds_cfg.optFakeScreenSize &&
         g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
         if (strcmp(kbuf, g_mg_scrw) == 0) {
-            int32_t pxW = (int32_t)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
+            int32_t pxW = (g_cds_cfg.fakeScreenNativeW > 0.0)
+                ? (int32_t)(g_cds_cfg.fakeScreenNativeW + 0.5)
+                : (int32_t)(g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale);
             *matched = true;
             return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pxW);
         } else if (strcmp(kbuf, g_mg_scrh) == 0) {
-            int32_t pxH = (int32_t)(g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
+            int32_t pxH = (g_cds_cfg.fakeScreenNativeH > 0.0)
+                ? (int32_t)(g_cds_cfg.fakeScreenNativeH + 0.5)
+                : (int32_t)(g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale);
             *matched = true;
             return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pxH);
         } else if (strcmp(kbuf, g_mg_scrs) == 0) {
@@ -1062,10 +1073,16 @@ static CFTypeRef cds_wrap_mg_get_err(CFStringRef key, int *err) {
 
 /* 2.8b IOKit IOAccelerator & IOPlatformExpertDevice spoofing (dlopen/dlsym, 0 added LC_LOAD_DYLIB, app-caller only) */
 static const char *cds_fake_agx_class_for_profile(void) {
+    if (g_cds_cfg.fakeAGXClass[0] != '\0') {
+        return g_cds_cfg.fakeAGXClass;
+    }
     const char *chip = g_cds_cfg.fakeCPUPlatform;
     const char *model = g_cds_cfg.fakeModel;
-    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
-        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0) {
+        return "AGXAcceleratorG17P";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) || strncmp(model, "iPhone16,", 9) == 0) {
         return "AGXAcceleratorG16P";
     }
     if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
@@ -1081,10 +1098,16 @@ static const char *cds_fake_agx_class_for_profile(void) {
 }
 
 static const char *cds_fake_agx_metal_for_profile(void) {
+    if (g_cds_cfg.fakeAGXMetal[0] != '\0') {
+        return g_cds_cfg.fakeAGXMetal;
+    }
     const char *chip = g_cds_cfg.fakeCPUPlatform;
     const char *model = g_cds_cfg.fakeModel;
-    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
-        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0) {
+        return "AGXMetalG17P";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) || strncmp(model, "iPhone16,", 9) == 0) {
         return "AGXMetalG16P";
     }
     if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
@@ -1126,10 +1149,16 @@ static const char *cds_fake_gpu_display_for_profile(void) {
 }
 
 static const char *cds_fake_agx_stats_for_profile(void) {
+    if (g_cds_cfg.fakeAGXStats[0] != '\0') {
+        return g_cds_cfg.fakeAGXStats;
+    }
     const char *chip = g_cds_cfg.fakeCPUPlatform;
     const char *model = g_cds_cfg.fakeModel;
-    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0 || strncmp(chip, "T8130", 5) == 0)) ||
-        strncmp(model, "iPhone17,", 9) == 0 || strncmp(model, "iPhone16,", 9) == 0) {
+    if ((chip[0] && (strncmp(chip, "T8140", 5) == 0 || strncmp(chip, "T8142", 5) == 0)) ||
+        strncmp(model, "iPhone17,", 9) == 0) {
+        return "AGXMetalStatisticsExternalG17P";
+    }
+    if ((chip[0] && strncmp(chip, "T8130", 5) == 0) || strncmp(model, "iPhone16,", 9) == 0) {
         return "AGXMetalStatisticsExternalG16P";
     }
     if ((chip[0] && strncmp(chip, "T8120", 5) == 0) || strncmp(model, "iPhone15,", 9) == 0) {
@@ -1367,6 +1396,9 @@ static int cds_wrap_statfs(const char *path, struct statfs *buf);
 static int cds_wrap_fstatfs(int fd, struct statfs *buf);
 static int cds_wrap_statvfs(const char *path, struct statvfs *buf);
 static int cds_wrap_fstatvfs(int fd, struct statvfs *buf);
+static int cds_wrap_clock_gettime(clockid_t clk_id, struct timespec *tp);
+static CFTimeZoneRef cds_wrap_cftz_sys(void);
+static CFTimeZoneRef cds_wrap_cftz_def(void);
 
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
@@ -1391,6 +1423,15 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_fstatvfs && strcmp(symbol, "fstatvfs") == 0) {
             return (void *)&cds_wrap_fstatvfs;
+        }
+        if (cds_orig_clock_gettime && strcmp(symbol, "clock_gettime") == 0) {
+            return (void *)&cds_wrap_clock_gettime;
+        }
+        if (cds_orig_cftz_sys && strcmp(symbol, "CFTimeZoneCopySystem") == 0) {
+            return (void *)&cds_wrap_cftz_sys;
+        }
+        if (cds_orig_cftz_def && strcmp(symbol, "CFTimeZoneCopyDefault") == 0) {
+            return (void *)&cds_wrap_cftz_def;
         }
         if (cds_orig_io_get_cls && g_sym_io_getcls[0] && strcmp(symbol, g_sym_io_getcls) == 0) {
             return (void *)&cds_wrap_io_get_cls;
@@ -1717,6 +1758,69 @@ static int cds_wrap_fstatvfs(int fd, struct statvfs *buf) {
     return rc;
 }
 
+/* 2.11c clock_gettime monotonic offset synced to kern.boottime + CFTimeZoneCopySystem/Default */
+static int cds_wrap_clock_gettime(clockid_t clk_id, struct timespec *tp) {
+    int rc = cds_orig_clock_gettime ? cds_orig_clock_gettime(clk_id, tp) : -1;
+    if (rc == 0 && tp && g_cds_cfg.enabled && g_clock_offset_ready &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        int64_t delta_ns = 0;
+        bool apply = false;
+        switch (clk_id) {
+            case CLOCK_MONOTONIC:
+            case CLOCK_MONOTONIC_RAW:
+#ifdef CLOCK_MONOTONIC_RAW_APPROX
+            case CLOCK_MONOTONIC_RAW_APPROX:
+#endif
+                delta_ns = g_mono_delta_ns;
+                apply = true;
+                break;
+            case CLOCK_UPTIME_RAW:
+#ifdef CLOCK_UPTIME_RAW_APPROX
+            case CLOCK_UPTIME_RAW_APPROX:
+#endif
+                delta_ns = g_uptime_delta_ns;
+                apply = true;
+                break;
+            default:
+                break;
+        }
+        if (apply) {
+            int64_t raw_ns = ((int64_t)tp->tv_sec * 1000000000LL) + (int64_t)tp->tv_nsec;
+            int64_t adj_ns = raw_ns + delta_ns;
+            if (adj_ns > 0) {
+                tp->tv_sec  = (__darwin_time_t)(adj_ns / 1000000000LL);
+                tp->tv_nsec = (long)(adj_ns % 1000000000LL);
+            }
+        }
+    }
+    return rc;
+}
+
+static CFTimeZoneRef cds_create_fake_cftz(void) {
+    if (!g_cds_cfg.enabled || !g_cds_cfg.optFakeTimeZone || !g_cds_cfg.fakeTimeZoneID[0]) {
+        return NULL;
+    }
+    CFStringRef tzName = CFStringCreateWithCString(kCFAllocatorDefault,
+                                                   g_cds_cfg.fakeTimeZoneID,
+                                                   kCFStringEncodingUTF8);
+    if (!tzName) return NULL;
+    CFTimeZoneRef tz = CFTimeZoneCreateWithName(kCFAllocatorDefault, tzName, true);
+    CFRelease(tzName);
+    return tz;
+}
+
+static CFTimeZoneRef cds_wrap_cftz_sys(void) {
+    CFTimeZoneRef fakeTz = cds_create_fake_cftz();
+    if (fakeTz) return fakeTz;
+    return cds_orig_cftz_sys ? cds_orig_cftz_sys() : NULL;
+}
+
+static CFTimeZoneRef cds_wrap_cftz_def(void) {
+    CFTimeZoneRef fakeTz = cds_create_fake_cftz();
+    if (fakeTz) return fakeTz;
+    return cds_orig_cftz_def ? cds_orig_cftz_def() : NULL;
+}
+
 /* 2.12 dladdr wrapper — maps wrapper pointers back to genuine Apple system dylibs, hides internal addresses */
 static int cds_wrap_dladdr(const void *addr, Dl_info *info);
 
@@ -1789,6 +1893,9 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_io_prop1,         (const void *)cds_orig_io_prop1 },
         { (const void *)&cds_wrap_io_prop2,         (const void *)cds_orig_io_prop2 },
         { (const void *)&cds_wrap_io_srch,          (const void *)cds_orig_io_srch },
+        { (const void *)&cds_wrap_clock_gettime,    (const void *)cds_orig_clock_gettime },
+        { (const void *)&cds_wrap_cftz_sys,         (const void *)cds_orig_cftz_sys },
+        { (const void *)&cds_wrap_cftz_def,         (const void *)cds_orig_cftz_def },
         { (const void *)&cds_wrap_dladdr,           (const void *)cds_orig_dladdr },
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
@@ -1867,6 +1974,30 @@ void cds_patch_c_apis(void) {
     cds_orig_fstatfs          = fstatfs;
     cds_orig_statvfs          = statvfs;
     cds_orig_fstatvfs         = fstatvfs;
+    cds_orig_clock_gettime    = clock_gettime;
+    cds_orig_cftz_sys         = CFTimeZoneCopySystem;
+    cds_orig_cftz_def         = CFTimeZoneCopyDefault;
+
+    /* Compute single fixed monotonic offset synced to kern.boottime (invariant t_end - t_start) */
+    if (g_cds_cfg.fakeBootTime > 0 && cds_orig_clock_gettime) {
+        struct timeval now_tv;
+        if (gettimeofday(&now_tv, NULL) == 0 && (int64_t)now_tv.tv_sec > g_cds_cfg.fakeBootTime + 60) {
+            int64_t target_ns = ((int64_t)now_tv.tv_sec - g_cds_cfg.fakeBootTime) * 1000000000LL +
+                                ((int64_t)now_tv.tv_usec * 1000LL);
+            struct timespec ts_m = {0, 0};
+            struct timespec ts_u = {0, 0};
+            if (cds_orig_clock_gettime(CLOCK_MONOTONIC, &ts_m) == 0) {
+                int64_t rm_ns = ((int64_t)ts_m.tv_sec * 1000000000LL) + (int64_t)ts_m.tv_nsec;
+                g_mono_delta_ns = target_ns - rm_ns;
+                g_uptime_delta_ns = g_mono_delta_ns;
+                if (cds_orig_clock_gettime(CLOCK_UPTIME_RAW, &ts_u) == 0) {
+                    int64_t ru_ns = ((int64_t)ts_u.tv_sec * 1000000000LL) + (int64_t)ts_u.tv_nsec;
+                    g_uptime_delta_ns = target_ns - ru_ns;
+                }
+                g_clock_offset_ready = true;
+            }
+        }
+    }
 
     /* Capture genuine physical memory size before rebinding sysctlbyname */
     {
@@ -1972,6 +2103,9 @@ void cds_patch_c_apis(void) {
         { g_sym_io_prop1,                         (void *)cds_wrap_io_prop1,         (void **)&cds_orig_io_prop1 },
         { g_sym_io_prop2,                         (void *)cds_wrap_io_prop2,         (void **)&cds_orig_io_prop2 },
         { g_sym_io_srch,                          (void *)cds_wrap_io_srch,          (void **)&cds_orig_io_srch },
+        { "clock_gettime",                        (void *)cds_wrap_clock_gettime,    (void **)&cds_orig_clock_gettime },
+        { "CFTimeZoneCopySystem",                 (void *)cds_wrap_cftz_sys,         (void **)&cds_orig_cftz_sys },
+        { "CFTimeZoneCopyDefault",                (void *)cds_wrap_cftz_def,         (void **)&cds_orig_cftz_def },
         { "dladdr",                               (void *)cds_wrap_dladdr,           (void **)&cds_orig_dladdr },
     };
 

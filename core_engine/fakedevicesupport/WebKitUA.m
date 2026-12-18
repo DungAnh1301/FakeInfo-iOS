@@ -112,16 +112,27 @@ static NSString *cds_rewrite_ua(NSString *input) {
     if ([input rangeOfString:@"CPU iPhone OS "].location == NSNotFound) return input;
 
     static NSRegularExpression *regex = nil;
+    static NSRegularExpression *verRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         regex = [NSRegularExpression regularExpressionWithPattern:@"CPU iPhone OS [0-9_]+" options:0 error:nil];
+        verRegex = [NSRegularExpression regularExpressionWithPattern:@"Version/[0-9.]+" options:0 error:nil];
     });
     if (!regex) return input;
     NSString *rep = [NSString stringWithFormat:@"CPU iPhone OS %s", g_cds_cfg.fakeVerUnderscored];
-    return [regex stringByReplacingMatchesInString:input
-                                           options:0
-                                             range:NSMakeRange(0, input.length)
-                                      withTemplate:rep];
+    NSString *out = [regex stringByReplacingMatchesInString:input
+                                                    options:0
+                                                      range:NSMakeRange(0, input.length)
+                                               withTemplate:rep];
+    /* Preserve AppleWebKit/605.1.15 in Safari/WKWebView UA while keeping Version/X.Y aligned with fakeVersion */
+    if (verRegex && g_cds_cfg.fakeVersion[0] && [out rangeOfString:@"Version/"].location != NSNotFound) {
+        NSString *vrep = [NSString stringWithFormat:@"Version/%s", g_cds_cfg.fakeVersion];
+        out = [verRegex stringByReplacingMatchesInString:out
+                                                 options:0
+                                                   range:NSMakeRange(0, out.length)
+                                            withTemplate:vrep];
+    }
+    return out;
 }
 
 static NSString *g_ns_awe_ua_key = nil;
