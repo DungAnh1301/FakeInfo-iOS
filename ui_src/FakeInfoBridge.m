@@ -422,7 +422,11 @@ extern char **environ;
             return;
         }
     }
-    [self runCoreCommand:@"respring" completion:nil];
+    [self runCoreCommand:@"respring" completion:^(NSDictionary * _Nullable r, NSString * _Nullable s, NSError * _Nullable e) {
+        (void)r;
+        (void)s;
+        (void)e;
+    }];
 }
 
 @end
