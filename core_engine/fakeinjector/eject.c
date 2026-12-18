@@ -247,16 +247,9 @@ int fi_cmd_eject_all(const char *bundle_id) {
     free(entries);
     macho_free_string_list(heuristic_plugins, hcount);
 
-    /* 3. Remove CydiaSubstrate.framework ONLY when no manifest existed (legacy XoaInfocmd);
-          when manifest exists, CydiaSubstrate.framework is removed in Step 2 ONLY if we deployed it,
-          preserving any pre-existing CydiaSubstrate.framework bundled by cloned IPAs. */
-    if (!has_manifest) {
-        char sub_fw[1024];
-        if (fi_path_join(sub_fw, sizeof(sub_fw), fw_dir, "CydiaSubstrate.framework") == 0 && fi_path_exists(sub_fw)) {
-            fi_log("Removing legacy CydiaSubstrate.framework");
-            fi_remove_recursive(sub_fw);
-        }
-    }
+    /* 3. CydiaSubstrate.framework is ONLY removed in Step 2 if explicitly recorded in
+          .fakeinjector.manifest (meaning FakeInjector itself deployed it). Never delete
+          a pre-existing CydiaSubstrate.framework bundled by cloned IPAs (e.g. BHTikTokPlus). */
 
     /* 4. Remove manifest */
     manifest_delete(app.app_dir);
