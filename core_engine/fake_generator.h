@@ -1852,38 +1852,9 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
     const DeviceModel *selected_model = NULL;
     if (opt_model) {
-        if (!opt_screen && real_spec) {
-            const DeviceModel *same_scr[32];
-            int same_cnt = 0;
-            for (int i = idx_from; i <= idx_to && same_cnt < 32; i++) {
-                if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
-                    strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
-                    strcmp(g_models[i].scale, real_spec->scale) == 0) {
-                    same_scr[same_cnt++] = &g_models[i];
-                }
-            }
-            if (same_cnt == 0) {
-                const DeviceModel *best_same = NULL;
-                for (int i = 0; i < g_models_count; i++) {
-                    if (strcmp(g_models[i].screen_w, real_spec->screen_w) == 0 &&
-                        strcmp(g_models[i].screen_h, real_spec->screen_h) == 0 &&
-                        strcmp(g_models[i].scale, real_spec->scale) == 0) {
-                        if (!best_same || g_models[i].pos > best_same->pos) {
-                            best_same = &g_models[i];
-                        }
-                    }
-                }
-                if (best_same) {
-                    same_scr[same_cnt++] = best_same;
-                }
-            }
-            selected_model = (same_cnt > 0)
-                ? same_scr[hw_rand_u32((uint32_t)same_cnt)]
-                : real_spec;
-        } else {
-            int span = (idx_to - idx_from) + 1;
-            selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
-        }
+        // Match FakeInfo Pro (0d74327) & XoaInfo.app: randomize across full [FromModel..ToModel] range regardless of screen toggle
+        int span = (idx_to - idx_from) + 1;
+        selected_model = &g_models[idx_from + (int)hw_rand_u32((uint32_t)span)];
     } else {
         selected_model = real_spec ? real_spec : &g_models[0];
     }
@@ -1949,14 +1920,15 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         if (!selected_ver) selected_ver = &g_versions[3]; // 16.0
     }
 
-    // 5. Screen Size (Match selected fake model when opt_screen == 1; fallback to real hardware model when 0)
+    // 5. Screen Size (Match all 39 working XoaInfo.app & FakeInfo Pro RRS profiles: keep physical 750x1334 matching WebKit XPC unless Fake Full Screen is ON)
     const DeviceModel *real_hw_spec = &g_models[0];
     for (int i = 0; i < g_models_count; i++) {
         if (strcmp(g_models[i].model, eff_real_model) == 0) { real_hw_spec = &g_models[i]; break; }
     }
-    const char *screen_w = opt_screen ? selected_model->screen_w : real_hw_spec->screen_w;
-    const char *screen_h = opt_screen ? selected_model->screen_h : real_hw_spec->screen_h;
-    const char *screen_scale = opt_screen ? selected_model->scale : real_hw_spec->scale;
+    int use_virtual_scr = (opt_screen && opt_fullscreen) ? 1 : 0;
+    const char *screen_w = use_virtual_scr ? selected_model->screen_w : real_hw_spec->screen_w;
+    const char *screen_h = use_virtual_scr ? selected_model->screen_h : real_hw_spec->screen_h;
+    const char *screen_scale = use_virtual_scr ? selected_model->scale : real_hw_spec->scale;
 
     // 6. Carrier Selection (Real Mobile Carrier Matching Country Code - Never VPN ISP!)
     char carrier_name[64], carrier_mcc[16], carrier_mnc[16], carrier_iso[16], carrier_tech[64];

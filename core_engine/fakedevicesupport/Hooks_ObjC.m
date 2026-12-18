@@ -521,12 +521,7 @@ static BOOL imp_scr_captured(id self, SEL _cmd) {
 static NSInteger imp_scr_maxfps(id self, SEL _cmd) {
     if (g_cds_cfg.enabled &&
         cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
-        if (g_cds_cfg.optFakeScreenSize) {
-            return 60;
-        }
-        if (g_cds_cfg.optFakeModel && g_cds_cfg.fakeMaxRefreshHz > 0) {
-            return (NSInteger)g_cds_cfg.fakeMaxRefreshHz;
-        }
+        return 60;
     }
     return g_orig_scr_maxfps ? ((NSInteger (*)(id, SEL))g_orig_scr_maxfps)(self, _cmd) : 60;
 }

@@ -208,7 +208,9 @@ int main(int argc, char *argv[]) {
         addRow(rows, gDev, @"UIDevice.batteryState", [NSString stringWithFormat:@"%ld", (long)devBatS], E(@"fakeBatteryState"), @"exact");
         {
             NSString *optScrVal = [E(@"optionFakeScreenSize") uppercaseString];
-            BOOL isScrOn = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]);
+            NSString *optFullVal = [E(@"optionFakeFullScreen") uppercaseString];
+            BOOL isScrOn = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]) &&
+                           ([optFullVal isEqualToString:@"YES"] || [optFullVal isEqualToString:@"1"] || [optFullVal isEqualToString:@"TRUE"]);
             Class scrCls = objc_getClass("UIScreen");
             if (dylibLoaded && isScrOn && scrCls) {
                 Method mb = class_getInstanceMethod(scrCls, @selector(bounds));

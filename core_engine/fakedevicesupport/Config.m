@@ -626,8 +626,9 @@ void cds_load_config_once(void) {
         g_cds_cfg.optFakeLocale     = CDS_FLAG(cfg, K_OPT_LOCALE, true);
         g_cds_cfg.optFakeLanguage   = CDS_FLAG(cfg, K_OPT_LANG, false);
         g_cds_cfg.optFakeLocation   = CDS_FLAG(cfg, K_OPT_LOC, false);
-        g_cds_cfg.optFakeScreenSize = CDS_FLAG(cfg, K_OPT_SCREEN, false);
         g_cds_cfg.optFakeFullScreen = CDS_FLAG(cfg, K_OPT_FULLSCR, false);
+        /* Match all 39 XoaInfo.app & FakeInfo Pro RRS profiles: keep native 750x1334 matching WebKit XPC unless Fake Full Screen is ON */
+        g_cds_cfg.optFakeScreenSize = CDS_FLAG(cfg, K_OPT_SCREEN, false) && g_cds_cfg.optFakeFullScreen;
         g_cds_cfg.optBlockUDP       = CDS_FLAG(cfg, K_OPT_UDP, false);
 
         CDS_STR(g_cds_cfg.fakeModel,      cfg, K_CFG_MODEL);
