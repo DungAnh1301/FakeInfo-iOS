@@ -1944,38 +1944,7 @@ static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *n
 }
 
 static void rrs_graceful_flush_cfprefsd(void) {
-    void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_NOW);
-    if (!lp) return;
-    int (*p_proc_listpids)(uint32_t, uint32_t, void *, int) = (int (*)(uint32_t, uint32_t, void *, int))dlsym(lp, "proc_listpids");
-    int (*p_proc_name)(int, void *, uint32_t) = (int (*)(int, void *, uint32_t))dlsym(lp, "proc_name");
-    int (*p_proc_pidpath)(int, void *, uint32_t) = (int (*)(int, void *, uint32_t))dlsym(lp, "proc_pidpath");
-    if (p_proc_listpids && (p_proc_name || p_proc_pidpath)) {
-        pid_t pids[2048];
-        int bytes = p_proc_listpids(1, 0, pids, sizeof(pids));
-        if (bytes > 0) {
-            int n = bytes / (int)sizeof(pid_t);
-            for (int i = 0; i < n; i++) {
-                if (pids[i] <= 1) continue;
-                int matched = 0;
-                if (p_proc_name) {
-                    char name[256] = {0};
-                    if (p_proc_name(pids[i], name, sizeof(name)) > 0 && strcmp(name, "cfprefsd") == 0) {
-                        matched = 1;
-                    }
-                }
-                if (!matched && p_proc_pidpath) {
-                    char pathbuf[1024] = {0};
-                    if (p_proc_pidpath(pids[i], pathbuf, sizeof(pathbuf)) > 0 && strstr(pathbuf, "/cfprefsd") != NULL) {
-                        matched = 1;
-                    }
-                }
-                if (matched) {
-                    kill(pids[i], SIGTERM);
-                }
-            }
-        }
-    }
-    dlclose(lp);
+    kill_process_by_name_sig("cfprefsd", SIGTERM);
 }
 
 static void rrs_heal_truncated_darwin_str(fg_id dict) {

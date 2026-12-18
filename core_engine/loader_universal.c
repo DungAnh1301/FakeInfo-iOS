@@ -23,6 +23,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
+static int kill_process_by_name_sig(const char *proc_name, int sig);
 static int kill_process_by_name(const char *proc_name);
 static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_buf, size_t out_max);
@@ -31,53 +32,73 @@ static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_b
 typedef void sqlite3;
 typedef void sqlite3_stmt;
 
-static int kill_process_by_name(const char *proc_name) {
-    void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_NOW);
-    if (lp) {
-        int (*p_proc_listpids)(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize) = (int (*)(uint32_t, uint32_t, void*, int))dlsym(lp, "proc_listpids");
-        int (*p_proc_name)(int pid, void *buffer, uint32_t buffersize) = (int (*)(int, void*, uint32_t))dlsym(lp, "proc_name");
-        int (*p_proc_pidpath)(int pid, void *buffer, uint32_t buffersize) = (int (*)(int, void*, uint32_t))dlsym(lp, "proc_pidpath");
-        if (p_proc_listpids && (p_proc_name || p_proc_pidpath)) {
-            pid_t pids[2048];
-            int bytes = p_proc_listpids(1, 0, pids, sizeof(pids));
-            if (bytes > 0) {
-                int n = bytes / sizeof(pid_t);
-                int killed = 0;
-                for (int i = 0; i < n; i++) {
-                    if (pids[i] <= 1) continue;
-                    int matched = 0;
-                    if (p_proc_pidpath) {
-                        char pathbuf[1024] = {0};
-                        if (p_proc_pidpath(pids[i], pathbuf, sizeof(pathbuf)) > 0 && strstr(pathbuf, proc_name) != NULL) {
-                            matched = 1;
-                        }
+static int kill_process_by_name_sig(const char *proc_name, int sig) {
+    if (!proc_name || !proc_name[0]) return 0;
+    typedef int (*proc_listpids_fn)(uint32_t, uint32_t, void *, int);
+    typedef int (*proc_name_fn)(int, void *, uint32_t);
+    typedef int (*proc_pidpath_fn)(int, void *, uint32_t);
+
+    // On iOS, proc_listpids/proc_name/proc_pidpath reside in libsystem_kernel.dylib (RTLD_DEFAULT), NOT macOS-only /usr/lib/libproc.dylib
+    proc_listpids_fn p_proc_listpids = (proc_listpids_fn)dlsym(RTLD_DEFAULT, "proc_listpids");
+    proc_name_fn     p_proc_name     = (proc_name_fn)dlsym(RTLD_DEFAULT, "proc_name");
+    proc_pidpath_fn  p_proc_pidpath  = (proc_pidpath_fn)dlsym(RTLD_DEFAULT, "proc_pidpath");
+    void *lp = NULL;
+    if (!p_proc_listpids || (!p_proc_name && !p_proc_pidpath)) {
+        const char *libs[3] = {
+            "/usr/lib/system/libsystem_kernel.dylib",
+            "/usr/lib/libSystem.B.dylib",
+            "/usr/lib/libproc.dylib"
+        };
+        for (int li = 0; li < 3 && !lp; li++) {
+            lp = dlopen(libs[li], RTLD_NOW);
+            if (lp) {
+                if (!p_proc_listpids) p_proc_listpids = (proc_listpids_fn)dlsym(lp, "proc_listpids");
+                if (!p_proc_name)     p_proc_name     = (proc_name_fn)dlsym(lp, "proc_name");
+                if (!p_proc_pidpath)  p_proc_pidpath  = (proc_pidpath_fn)dlsym(lp, "proc_pidpath");
+            }
+        }
+    }
+
+    if (p_proc_listpids && (p_proc_name || p_proc_pidpath)) {
+        pid_t self_pid = getpid();
+        pid_t parent_pid = getppid();
+        pid_t pids[4096];
+        int bytes = p_proc_listpids(1, 0, pids, (int)sizeof(pids));
+        if (bytes > 0) {
+            int n = bytes / (int)sizeof(pid_t);
+            int killed = 0;
+            for (int i = 0; i < n; i++) {
+                pid_t pid = pids[i];
+                if (pid <= 1 || pid == self_pid || pid == parent_pid) continue;
+                int matched = 0;
+                if (p_proc_pidpath) {
+                    char pathbuf[1024] = {0};
+                    if (p_proc_pidpath(pid, pathbuf, sizeof(pathbuf)) > 0 && strstr(pathbuf, proc_name) != NULL) {
+                        matched = 1;
                     }
-                    if (!matched && p_proc_name) {
-                        char name[256] = {0};
-                        if (p_proc_name(pids[i], name, sizeof(name)) > 0 && strstr(name, proc_name) != NULL) {
-                            matched = 1;
-                        }
+                }
+                if (!matched && p_proc_name) {
+                    char name[256] = {0};
+                    if (p_proc_name(pid, name, sizeof(name)) > 0 && strstr(name, proc_name) != NULL) {
+                        matched = 1;
                     }
-                    if (matched) {
-                        kill(pids[i], SIGKILL);
+                }
+                if (matched) {
+                    if (kill(pid, sig) == 0) {
                         killed++;
                     }
                 }
-                dlclose(lp);
-                return killed;
             }
+            if (lp) dlclose(lp);
+            return killed;
         }
-        dlclose(lp);
     }
-    char *const kargv[] = {(char *)"killall", (char *)"-9", (char *)proc_name, NULL};
-    pid_t kpid = -1;
-    extern char **environ;
-    if (posix_spawn(&kpid, "/usr/bin/killall", NULL, NULL, kargv, environ) == 0 && kpid > 0) {
-        int st = 0;
-        waitpid(kpid, &st, 0);
-        return st;
-    }
-    return -1;
+    if (lp) dlclose(lp);
+    return 0;
+}
+
+static int kill_process_by_name(const char *proc_name) {
+    return kill_process_by_name_sig(proc_name, SIGKILL);
 }
 
 extern int SecItemDelete(fg_id query);
@@ -752,12 +773,39 @@ static void scan_all_injected_apps(char *out_json, size_t max_len) {
     out_json[max_len - 1] = '\0';
 }
 
+static void bks_terminate_bundle_id(const char *bundle_id) {
+    if (!bundle_id || !bundle_id[0] || !init_foundation_objc()) return;
+    static void *s_bks = NULL;
+    typedef void (*bks_term_fn)(fg_id, int, int, fg_id);
+    static bks_term_fn s_term = NULL;
+    static int s_init = 0;
+    if (!s_init) {
+        s_init = 1;
+        s_bks = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        if (s_bks) {
+            s_term = (bks_term_fn)dlsym(s_bks, "BKSTerminateApplicationForReasonAndReportWithDescription");
+        }
+    }
+    if (s_term) {
+        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id nsBid = fg_nsstr(bundle_id);
+        if (nsBid) {
+            s_term(nsBid, 5, 0, NULL);
+        }
+        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    }
+}
+
 static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundle_path) {
     if (!bundle_id || !bundle_id[0]) return;
     if (strcmp(bundle_id, "com.apple.mobilesafari") == 0) {
+        bks_terminate_bundle_id(bundle_id);
         kill_safari_processes();
         return;
     }
+    // 1. Cleanly tear down FrontBoard/BackBoard application scene & jetsam assertion by exact Bundle ID (supports #001..#005)
+    bks_terminate_bundle_id(bundle_id);
+
     char bundle_p[1024] = {0};
     if (known_bundle_path && known_bundle_path[0]) {
         strncpy(bundle_p, known_bundle_path, sizeof(bundle_p) - 1);
@@ -1724,7 +1772,7 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
     }
 
     // Phase 2: SIGKILL cfprefsd BEFORE touching disk so client-disconnect handlers cannot flush dirty RAM prefs onto wiped containers
-    kill_process_by_name("cfprefsd");
+    int cfp_pre = kill_process_by_name("cfprefsd");
     usleep(80000);
 
     // Phase 3: Wipe Data Containers and Shared AppGroups on disk
@@ -1771,7 +1819,7 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
     group_wiped += wipe_matching_shared_app_groups(paths_str);
 
     // Phase 4: Post-wipe cfprefsd SIGKILL + Library/Preferences verification sweep to purge any race-flushed plist
-    kill_process_by_name("cfprefsd");
+    int cfp_post = kill_process_by_name("cfprefsd");
     usleep(50000);
     {
         char vbuf[4096];
@@ -1810,6 +1858,12 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
         }
     }
 
+    {
+        char tmsg[256];
+        snprintf(tmsg, sizeof(tmsg), "[FakeInfo] wipe_containers: wiped=%d groups=%d cfprefsd_pre=%d cfprefsd_post=%d",
+                 wiped_count, group_wiped, cfp_pre, cfp_post);
+        fakeinfo_trace_log(tmsg);
+    }
     if (out_buf && max_len > 0) {
         snprintf(out_buf, max_len, "{\"status\":\"success\",\"wiped\":true,\"count\":%d,\"groups_wiped\":%d,\"uid\":%d,\"euid\":%d}", wiped_count, group_wiped, getuid(), geteuid());
     }
