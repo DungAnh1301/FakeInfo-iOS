@@ -718,6 +718,14 @@ void cds_load_config_once(void) {
             g_cds_cfg.fakeFsid0 = (int32_t)(((uint32_t)(hd2 & 0x7FFFFFFFULL)) | 0x01000000U);
             g_cds_cfg.fakeFsid1 = (int32_t)(((uint32_t)((hd2 >> 32) & 0x7FFFFFFFULL)) | 0x00020000U);
         }
+        {
+            const char *bseed = g_cds_cfg.fakeUDID[0]
+                ? g_cds_cfg.fakeUDID
+                : (g_cds_cfg.fakeSerial[0] ? g_cds_cfg.fakeSerial : "scr_brt_def");
+            uint64_t hb = cds_fnv1a64(bseed, "uiscreen_brightness_v1");
+            uint32_t bstep = (uint32_t)(hb % 513ULL);
+            g_cds_cfg.fakeBrightness = 0.25f + ((float)bstep / 1024.0f);
+        }
         CDS_STR(g_cds_cfg.fakeIMEI,         cfg, K_CFG_IMEI);
         CDS_STR(g_cds_cfg.fakeIMEI2,        cfg, K_CFG_IMEI2);
         cds_strip_digits_only(g_cds_cfg.fakeIMEIRaw,  sizeof(g_cds_cfg.fakeIMEIRaw),  g_cds_cfg.fakeIMEI);

@@ -63,8 +63,9 @@ typedef struct {
     int32_t fakeFsid0;
     int32_t fakeFsid1;
 
-    /* Battery / TimeZone / Location */
+    /* Battery / Brightness / TimeZone / Location */
     float fakeBatteryLevel;
+    float fakeBrightness;
     int32_t fakeBatteryState;
     char fakeTimeZoneID[64];    /* e.g. America/New_York */
     int32_t fakeTimeZoneSec;

@@ -363,8 +363,17 @@ static IMP g_orig_scr_scale = NULL;
 static IMP g_orig_scr_nbounds = NULL;
 static IMP g_orig_scr_nscale = NULL;
 static IMP g_orig_scr_appframe = NULL;
+static IMP g_orig_scr_brightness = NULL;
 static IMP g_orig_scrmode_size = NULL;
 static IMP g_orig_view_safe_area = NULL;
+
+static CGFloat imp_scr_brightness(id self, SEL _cmd) {
+    if (g_cds_cfg.enabled && g_cds_cfg.fakeBrightness >= 0.05f &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        return (CGFloat)g_cds_cfg.fakeBrightness;
+    }
+    return g_orig_scr_brightness ? ((CGFloat (*)(id, SEL))g_orig_scr_brightness)(self, _cmd) : (CGFloat)0.5;
+}
 
 static CGRect imp_scr_bounds(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeScreenSize &&
@@ -1244,6 +1253,9 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_actprocs = cds_hook_inst(piCls, @selector(activeProcessorCount), (IMP)imp_pi_actprocs);
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
+
+    /* UIScreen.brightness always active (even when optFakeScreenSize == NO) to rotate static physical brightness per fakeUDID */
+    g_orig_scr_brightness = cds_hook_inst([UIScreen class], @selector(brightness), (IMP)imp_scr_brightness);
 
     /* UIScreen & UIWindow safeAreaInsets (caller-aware: system layout gets native SE 2 geometry, app code gets virtual geometry) */
     if (g_cds_cfg.optFakeScreenSize) {
