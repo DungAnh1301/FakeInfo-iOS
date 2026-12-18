@@ -519,9 +519,19 @@ bool cds_is_path_denied(const char *path) {
         }
     }
     if (cds_is_hidden_path(path)) return true;
+    size_t plen = strlen(path);
     for (int i = 0; i < g_cds_cfg.denyPathCount; i++) {
-        if (strcmp(path, g_cds_cfg.denyPaths[i]) == 0) {
+        const char *dp = g_cds_cfg.denyPaths[i];
+        if (strcmp(path, dp) == 0) {
             return true;
+        }
+        size_t dlen = strlen(dp);
+        if (dlen > 4 && dp[dlen - 1] == '/') {
+            /* Trailing-slash rule in paths-deny matches both the directory itself and any child path */
+            if ((plen == dlen - 1 && strncmp(path, dp, dlen - 1) == 0) ||
+                (plen >= dlen && strncmp(path, dp, dlen) == 0)) {
+                return true;
+            }
         }
     }
     return false;

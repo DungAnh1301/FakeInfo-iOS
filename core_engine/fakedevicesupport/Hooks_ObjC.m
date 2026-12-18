@@ -93,6 +93,7 @@ static IMP g_orig_pi_actprocs = NULL;
 static IMP g_orig_pi_physmem = NULL;
 static IMP g_orig_pi_uptime = NULL;
 static IMP g_orig_pi_thermal = NULL;
+static IMP g_orig_pi_env = NULL;
 
 static NSOperatingSystemVersion imp_pi_osver(id self, SEL _cmd) {
     if (g_cds_cfg.enabled && g_cds_cfg.optFakeVersion && g_cds_cfg.majorVer > 0) {
@@ -160,6 +161,22 @@ static NSProcessInfoThermalState imp_pi_thermal(id self, SEL _cmd) {
     return g_orig_pi_thermal
         ? ((NSProcessInfoThermalState (*)(id, SEL))g_orig_pi_thermal)(self, _cmd)
         : NSProcessInfoThermalStateNominal;
+}
+
+static NSDictionary<NSString *, NSString *> *imp_pi_env(id self, SEL _cmd) {
+    NSDictionary<NSString *, NSString *> *orig = g_orig_pi_env
+        ? ((NSDictionary *(*)(id, SEL))g_orig_pi_env)(self, _cmd)
+        : nil;
+    if (!g_cds_cfg.enabled || ![orig isKindOfClass:[NSDictionary class]] || orig.count == 0) {
+        return orig;
+    }
+    if (orig[@"DYLD_INSERT_LIBRARIES"] == nil && orig[@"_MSSafeMode"] == nil) {
+        return orig;
+    }
+    NSMutableDictionary<NSString *, NSString *> *mut = [orig mutableCopy];
+    [mut removeObjectForKey:@"DYLD_INSERT_LIBRARIES"];
+    [mut removeObjectForKey:@"_MSSafeMode"];
+    return mut;
 }
 
 #pragma mark - Metal (MTLCreateSystemDefaultDevice / MTLCopyAllDevices — gated by optFakeModel)
@@ -2008,6 +2025,9 @@ static NSString *imp_loc_cc(id self, SEL _cmd) {
 static IMP g_orig_bnd_info = NULL;
 static IMP g_orig_bnd_objkey = NULL;
 static IMP g_orig_bnd_allfw = NULL;
+static IMP g_orig_bnd_allbnd = NULL;
+static IMP g_orig_bnd_withid = NULL;
+static IMP g_orig_app_canopen = NULL;
 
 static NSDictionary<NSString *, id> *imp_bnd_info(id self, SEL _cmd) {
     NSDictionary<NSString *, id> *orig = g_orig_bnd_info ? ((NSDictionary *(*)(id, SEL))g_orig_bnd_info)(self, _cmd) : nil;
@@ -2067,6 +2087,67 @@ static NSArray<NSBundle *> *imp_bnd_allfw(id self, SEL _cmd) {
         }
     }
     return filtered ?: orig;
+}
+
+static NSArray<NSBundle *> *imp_bnd_allbnd(id self, SEL _cmd) {
+    NSArray<NSBundle *> *orig = g_orig_bnd_allbnd ? ((NSArray *(*)(id, SEL))g_orig_bnd_allbnd)(self, _cmd) : nil;
+    if (!g_cds_cfg.enabled || ![orig isKindOfClass:[NSArray class]] || orig.count == 0) {
+        return orig;
+    }
+    NSMutableArray<NSBundle *> *filtered = nil;
+    for (NSUInteger i = 0; i < orig.count; i++) {
+        NSBundle *b = orig[i];
+        const char *bp = [b isKindOfClass:[NSBundle class]] ? [b.bundlePath UTF8String] : NULL;
+        bool hide = (bp && (cds_is_self_image_name_str(bp) || cds_is_hidden_path(bp)));
+        if (hide) {
+            if (!filtered) {
+                filtered = [NSMutableArray arrayWithCapacity:orig.count];
+                for (NSUInteger j = 0; j < i; j++) [filtered addObject:orig[j]];
+            }
+        } else if (filtered) {
+            [filtered addObject:b];
+        }
+    }
+    return filtered ?: orig;
+}
+
+static NSBundle *imp_bnd_withid(id self, SEL _cmd, NSString *identifier) {
+    if (g_cds_cfg.enabled && [identifier isKindOfClass:[NSString class]] && identifier.length > 0) {
+        const char *cid = [identifier UTF8String];
+        if (cid && cds_is_self_image_name_str(cid)) {
+            return nil;
+        }
+    }
+    NSBundle *b = g_orig_bnd_withid ? ((NSBundle *(*)(id, SEL, NSString *))g_orig_bnd_withid)(self, _cmd, identifier) : nil;
+    if (b && g_cds_cfg.enabled) {
+        const char *bp = [b.bundlePath UTF8String];
+        if (bp && (cds_is_self_image_name_str(bp) || cds_is_hidden_path(bp))) {
+            return nil;
+        }
+    }
+    return b;
+}
+
+static BOOL imp_app_canopen(id self, SEL _cmd, NSURL *url) {
+    if (g_cds_cfg.enabled && [url isKindOfClass:[NSURL class]]) {
+        NSString *sch = [url.scheme lowercaseString];
+        if (sch.length > 0) {
+            static NSSet<NSString *> *s_blocked = nil;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                s_blocked = [NSSet setWithArray:@[
+                    @"cydia", @"sileo", @"zbra", @"zebra", @"filza", @"ifile",
+                    @"trollstore", @"apple-magnifier", @"undecimus", @"checkra1n",
+                    @"taurine", @"odyssey", @"dopamine", @"palera1n",
+                    @"santander", @"activator", @"newterm", @"ssh"
+                ]];
+            });
+            if ([s_blocked containsObject:sch]) {
+                return NO;
+            }
+        }
+    }
+    return g_orig_app_canopen ? ((BOOL (*)(id, SEL, NSURL *))g_orig_app_canopen)(self, _cmd, url) : NO;
 }
 
 #pragma mark - NSDictionary & NSData (SystemVersion.plist virtualization)
@@ -2736,6 +2817,7 @@ static IMP g_orig_fm_attrs = NULL;
 static IMP g_orig_fm_fs_attrs = NULL;
 static IMP g_orig_url_get_resval = NULL;
 static IMP g_orig_url_resvals = NULL;
+static IMP g_orig_url_reachable = NULL;
 
 static NSDictionary<NSFileAttributeKey, id> *imp_fm_fs_attrs(id self, SEL _cmd, NSString *path, NSError **error) {
     if ([path isKindOfClass:[NSString class]] && path.length > 0 && cds_is_path_denied([path UTF8String])) {
@@ -2835,6 +2917,19 @@ static NSDictionary<NSFileAttributeKey, id> *imp_fm_attrs(id self, SEL _cmd, NSS
     return res;
 }
 
+static BOOL imp_url_reachable(id self, SEL _cmd, NSError **error) {
+    if (g_cds_cfg.enabled && [self isKindOfClass:[NSURL class]] && [(NSURL *)self isFileURL]) {
+        NSString *p = [(NSURL *)self path];
+        if (p.length > 0 && cds_is_path_denied([p UTF8String])) {
+            if (error) {
+                *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+            }
+            return NO;
+        }
+    }
+    return g_orig_url_reachable ? ((BOOL (*)(id, SEL, NSError **))g_orig_url_reachable)(self, _cmd, error) : NO;
+}
+
 void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
@@ -2853,9 +2948,13 @@ void cds_install_objc_hooks(void) {
     g_orig_pi_actprocs = cds_hook_inst(piCls, @selector(activeProcessorCount), (IMP)imp_pi_actprocs);
     g_orig_pi_physmem  = cds_hook_inst(piCls, @selector(physicalMemory), (IMP)imp_pi_physmem);
     g_orig_pi_uptime   = cds_hook_inst(piCls, @selector(systemUptime), (IMP)imp_pi_uptime);
+    g_orig_pi_env      = cds_hook_inst(piCls, @selector(environment), (IMP)imp_pi_env);
     if (@available(iOS 11.0, *)) {
         g_orig_pi_thermal = cds_hook_inst(piCls, @selector(thermalState), (IMP)imp_pi_thermal);
     }
+
+    /* UIApplication URL scheme stealth */
+    g_orig_app_canopen = cds_hook_inst([UIApplication class], @selector(canOpenURL:), (IMP)imp_app_canopen);
 
     /* UIScreen.brightness, isCaptured & maximumFramesPerSecond always active to match profile */
     Class scrBaseCls = [UIScreen class];
@@ -3166,6 +3265,8 @@ void cds_install_objc_hooks(void) {
     g_orig_bnd_info   = cds_hook_inst(bndCls, @selector(infoDictionary), (IMP)imp_bnd_info);
     g_orig_bnd_objkey = cds_hook_inst(bndCls, @selector(objectForInfoDictionaryKey:), (IMP)imp_bnd_objkey);
     g_orig_bnd_allfw  = cds_hook_cls(bndCls, @selector(allFrameworks), (IMP)imp_bnd_allfw);
+    g_orig_bnd_allbnd = cds_hook_cls(bndCls, @selector(allBundles), (IMP)imp_bnd_allbnd);
+    g_orig_bnd_withid = cds_hook_cls(bndCls, @selector(bundleWithIdentifier:), (IMP)imp_bnd_withid);
 
     /* NSDictionary (SystemVersion.plist) */
     if (g_cds_cfg.optFakeVersion) {
@@ -3211,8 +3312,9 @@ void cds_install_objc_hooks(void) {
     g_orig_fm_attrs         = cds_hook_inst(fmCls, @selector(attributesOfItemAtPath:error:), (IMP)imp_fm_attrs);
     g_orig_fm_fs_attrs      = cds_hook_inst(fmCls, @selector(attributesOfFileSystemForPath:error:), (IMP)imp_fm_fs_attrs);
 
-    /* NSURL volume capacity keys */
+    /* NSURL volume capacity keys & reachability filter */
     Class urlCls = [NSURL class];
     g_orig_url_get_resval = cds_hook_inst(urlCls, @selector(getResourceValue:forKey:error:), (IMP)imp_url_get_resval);
     g_orig_url_resvals    = cds_hook_inst(urlCls, @selector(resourceValuesForKeys:error:), (IMP)imp_url_resvals);
+    g_orig_url_reachable  = cds_hook_inst(urlCls, @selector(checkResourceIsReachableAndReturnError:), (IMP)imp_url_reachable);
 }

@@ -15,6 +15,8 @@
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
+#include <mach/task_info.h>
+#include <objc/runtime.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <os/lock.h>
@@ -48,7 +50,9 @@ static CFDictionaryRef (*cds_orig_cn_copy)(CFStringRef) = NULL;
 static CFArrayRef (*cds_orig_cn_ifs)(void) = NULL;
 static int (*cds_orig_lstat)(const char *, struct stat *) = NULL;
 static int (*cds_orig_stat)(const char *, struct stat *) = NULL;
+static int (*cds_orig_fstatat)(int, const char *, struct stat *, int) = NULL;
 static int (*cds_orig_access)(const char *, int) = NULL;
+static int (*cds_orig_faccessat)(int, const char *, int, int) = NULL;
 static int (*cds_orig_open)(const char *, int, ...) = NULL;
 static int (*cds_orig_openat)(int, const char *, int, ...) = NULL;
 static FILE *(*cds_orig_fopen)(const char *, const char *) = NULL;
@@ -65,6 +69,9 @@ static const struct mach_header *(*cds_orig_get_image_header)(uint32_t) = NULL;
 static intptr_t (*cds_orig_get_image_slide)(uint32_t) = NULL;
 static void (*cds_orig_reg_add_image)(cds_dyld_image_cb_t) = NULL;
 static void (*cds_orig_objc_add_loadimg)(cds_objc_loadimg_cb_t) = NULL;
+static const char * _Nonnull * _Nonnull (*cds_orig_objc_copy_imgs)(unsigned int * _Nullable) = NULL;
+static const char * _Nullable (*cds_orig_cls_get_img)(Class _Nullable) = NULL;
+static kern_return_t (*cds_orig_task_info)(task_name_t, task_flavor_t, task_info_t, mach_msg_type_number_t *) = NULL;
 static int (*cds_orig_dladdr)(const void *, Dl_info *) = NULL;
 static kern_return_t (*cds_orig_host_stats64)(host_t, host_flavor_t, host_info64_t, mach_msg_type_number_t *) = NULL;
 static kern_return_t (*cds_orig_host_stats)(host_t, host_flavor_t, host_info_t, mach_msg_type_number_t *) = NULL;
@@ -717,6 +724,44 @@ static int cds_wrap_access(const char *path, int mode) {
         return -1;
     }
     return cds_orig_access ? cds_orig_access(path, mode) : -1;
+}
+
+static int cds_wrap_fstatat(int fd, const char *path, struct stat *buf, int flag) {
+    if (cds_is_system_version_plist_path(path)) {
+        const char *virt = cds_ensure_virtual_sysver_plist();
+        if (virt && cds_orig_stat) {
+            return cds_orig_stat(virt, buf);
+        }
+    }
+    {
+        char bak_path[1024];
+        if (cds_resolve_clean_macho_backup(path, bak_path, sizeof(bak_path))) {
+            int brc = cds_orig_fstatat ? cds_orig_fstatat(fd, bak_path, buf, flag) : -1;
+            if (brc == 0) cds_adjust_stat_timestamps(path, buf);
+            return brc;
+        }
+    }
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    int rc = cds_orig_fstatat ? cds_orig_fstatat(fd, path, buf, flag) : -1;
+    if (rc == 0) cds_adjust_stat_timestamps(path, buf);
+    return rc;
+}
+
+static int cds_wrap_faccessat(int fd, const char *path, int mode, int flag) {
+    if (cds_is_system_version_plist_path(path)) {
+        const char *virt = cds_ensure_virtual_sysver_plist();
+        if (virt && cds_orig_access) {
+            return cds_orig_access(virt, mode);
+        }
+    }
+    if (cds_is_path_denied(path)) {
+        errno = ENOENT;
+        return -1;
+    }
+    return cds_orig_faccessat ? cds_orig_faccessat(fd, path, mode, flag) : -1;
 }
 
 static int cds_wrap_open(const char *path, int flags, ...) {
@@ -1399,6 +1444,9 @@ static int cds_wrap_fstatvfs(int fd, struct statvfs *buf);
 static int cds_wrap_clock_gettime(clockid_t clk_id, struct timespec *tp);
 static CFTimeZoneRef cds_wrap_cftz_sys(void);
 static CFTimeZoneRef cds_wrap_cftz_def(void);
+static const char * _Nonnull * _Nonnull cds_wrap_objc_copy_imgs(unsigned int * _Nullable outCount);
+static const char * _Nullable cds_wrap_cls_get_img(Class _Nullable cls);
+static kern_return_t cds_wrap_task_info(task_name_t target_task, task_flavor_t flavor, task_info_t task_info_out, mach_msg_type_number_t *task_info_outCnt);
 
 /* 2.9 Symbol lookup wrapper */
 static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
@@ -1450,6 +1498,21 @@ static void *cds_wrap_lookup_symbol(void *handle, const char *symbol) {
         }
         if (cds_orig_cfnet_proxy && g_sym_cfnet_proxy[0] && strcmp(symbol, g_sym_cfnet_proxy) == 0) {
             return (void *)&cds_wrap_cfnet_proxy;
+        }
+        if (cds_orig_fstatat && strcmp(symbol, "fstatat") == 0) {
+            return (void *)&cds_wrap_fstatat;
+        }
+        if (cds_orig_faccessat && strcmp(symbol, "faccessat") == 0) {
+            return (void *)&cds_wrap_faccessat;
+        }
+        if (cds_orig_objc_copy_imgs && strcmp(symbol, "objc_copyImageNames") == 0) {
+            return (void *)&cds_wrap_objc_copy_imgs;
+        }
+        if (cds_orig_cls_get_img && strcmp(symbol, "class_getImageName") == 0) {
+            return (void *)&cds_wrap_cls_get_img;
+        }
+        if (cds_orig_task_info && strcmp(symbol, "task_info") == 0) {
+            return (void *)&cds_wrap_task_info;
         }
         void *mtl_fn = cds_mtl_dlsym_intercept(symbol);
         if (mtl_fn != NULL) {
@@ -1599,6 +1662,114 @@ static void cds_wrap_objc_add_loadimg(cds_objc_loadimg_cb_t func) {
         return;
     }
     cds_orig_objc_add_loadimg(func);
+}
+
+static const char * _Nonnull * _Nonnull cds_wrap_objc_copy_imgs(unsigned int * _Nullable outCount) {
+    unsigned int real_cnt = 0;
+    const char **arr = cds_orig_objc_copy_imgs ? (const char **)cds_orig_objc_copy_imgs(&real_cnt) : NULL;
+    if (!arr || !g_cds_cfg.enabled) {
+        if (outCount) *outCount = real_cnt;
+        return (const char * _Nonnull * _Nonnull)arr;
+    }
+    unsigned int w = 0;
+    for (unsigned int i = 0; i < real_cnt; i++) {
+        const char *p = arr[i];
+        if (p && (cds_is_self_image_name_str(p) || cds_is_hidden_path(p))) {
+            continue;
+        }
+        arr[w++] = p;
+    }
+    arr[w] = NULL;
+    if (outCount) *outCount = w;
+    return (const char * _Nonnull * _Nonnull)arr;
+}
+
+static const char * _Nullable cds_wrap_cls_get_img(Class _Nullable cls) {
+    const char *nm = cds_orig_cls_get_img ? cds_orig_cls_get_img(cls) : NULL;
+    if (nm && g_cds_cfg.enabled && (cds_is_self_image_name_str(nm) || cds_is_hidden_path(nm))) {
+        Class avCls = objc_getClass("AVCaptureDevice");
+        if (avCls && cds_orig_cls_get_img) {
+            return cds_orig_cls_get_img(avCls);
+        }
+        return cds_orig_cls_get_img ? cds_orig_cls_get_img([NSObject class]) : NULL;
+    }
+    return nm;
+}
+
+struct cds_dyld_img_entry {
+    const struct mach_header *load_addr;
+    const char *file_path;
+    uintptr_t mod_date;
+};
+
+struct cds_dyld_aii_prefix {
+    uint32_t version;
+    uint32_t infoArrayCount;
+    const struct cds_dyld_img_entry *infoArray;
+};
+
+static os_unfair_lock g_aii_shadow_lock = OS_UNFAIR_LOCK_INIT;
+static uint8_t *g_aii_shadow_buf = NULL;
+static size_t g_aii_shadow_buf_cap = 0;
+static struct cds_dyld_img_entry *g_aii_shadow_arr = NULL;
+static uint32_t g_aii_shadow_arr_cap = 0;
+
+static kern_return_t cds_wrap_task_info(task_name_t target_task,
+                                        task_flavor_t flavor,
+                                        task_info_t task_info_out,
+                                        mach_msg_type_number_t *task_info_outCnt) {
+    kern_return_t kr = cds_orig_task_info
+        ? cds_orig_task_info(target_task, flavor, task_info_out, task_info_outCnt)
+        : KERN_FAILURE;
+    if (kr == KERN_SUCCESS && flavor == TASK_DYLD_INFO &&
+        target_task == mach_task_self() && task_info_out != NULL &&
+        g_cds_cfg.enabled &&
+        cds_is_app_caller(__builtin_extract_return_addr(__builtin_return_address(0)))) {
+        task_dyld_info_t tdi = (task_dyld_info_t)task_info_out;
+        size_t aii_sz = (size_t)tdi->all_image_info_size;
+        const struct cds_dyld_aii_prefix *real_aii =
+            (const struct cds_dyld_aii_prefix *)(uintptr_t)tdi->all_image_info_addr;
+        if (real_aii != NULL && aii_sz >= sizeof(struct cds_dyld_aii_prefix) && aii_sz <= 8192 &&
+            real_aii->infoArray != NULL && real_aii->infoArrayCount > 0 && real_aii->infoArrayCount <= 4096) {
+            os_unfair_lock_lock(&g_aii_shadow_lock);
+            if (aii_sz > g_aii_shadow_buf_cap) {
+                uint8_t *nb = (uint8_t *)realloc(g_aii_shadow_buf, aii_sz);
+                if (nb) {
+                    g_aii_shadow_buf = nb;
+                    g_aii_shadow_buf_cap = aii_sz;
+                }
+            }
+            uint32_t rcnt = real_aii->infoArrayCount;
+            if (rcnt > g_aii_shadow_arr_cap) {
+                struct cds_dyld_img_entry *na = (struct cds_dyld_img_entry *)realloc(
+                    g_aii_shadow_arr, (size_t)rcnt * sizeof(struct cds_dyld_img_entry));
+                if (na) {
+                    g_aii_shadow_arr = na;
+                    g_aii_shadow_arr_cap = rcnt;
+                }
+            }
+            if (g_aii_shadow_buf && g_aii_shadow_arr &&
+                g_aii_shadow_buf_cap >= aii_sz && g_aii_shadow_arr_cap >= rcnt) {
+                memcpy(g_aii_shadow_buf, real_aii, aii_sz);
+                uint32_t w = 0;
+                const struct cds_dyld_img_entry *src = real_aii->infoArray;
+                for (uint32_t i = 0; i < rcnt; i++) {
+                    if (cds_is_self_header(src[i].load_addr) ||
+                        cds_is_self_image_name_str(src[i].file_path) ||
+                        cds_is_hidden_path(src[i].file_path)) {
+                        continue;
+                    }
+                    g_aii_shadow_arr[w++] = src[i];
+                }
+                struct cds_dyld_aii_prefix *sh = (struct cds_dyld_aii_prefix *)g_aii_shadow_buf;
+                sh->infoArrayCount = w;
+                sh->infoArray = g_aii_shadow_arr;
+                tdi->all_image_info_addr = (mach_vm_address_t)(uintptr_t)g_aii_shadow_buf;
+            }
+            os_unfair_lock_unlock(&g_aii_shadow_lock);
+        }
+    }
+    return kr;
 }
 
 /* 2.11 host_statistics64 & host_statistics VM page scaling */
@@ -1864,7 +2035,9 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_cfnet_proxy,      (const void *)cds_orig_cfnet_proxy },
         { (const void *)&cds_wrap_lstat,            (const void *)cds_orig_lstat },
         { (const void *)&cds_wrap_stat,             (const void *)cds_orig_stat },
+        { (const void *)&cds_wrap_fstatat,          (const void *)cds_orig_fstatat },
         { (const void *)&cds_wrap_access,           (const void *)cds_orig_access },
+        { (const void *)&cds_wrap_faccessat,        (const void *)cds_orig_faccessat },
         { (const void *)&cds_wrap_open,             (const void *)cds_orig_open },
         { (const void *)&cds_wrap_openat,           (const void *)cds_orig_openat },
         { (const void *)&cds_wrap_fopen,            (const void *)cds_orig_fopen },
@@ -1881,6 +2054,9 @@ static const void *cds_map_wrapper_to_orig(const void *addr) {
         { (const void *)&cds_wrap_get_image_slide,  (const void *)cds_orig_get_image_slide },
         { (const void *)&cds_wrap_reg_add_image,    (const void *)cds_orig_reg_add_image },
         { (const void *)&cds_wrap_objc_add_loadimg, (const void *)cds_orig_objc_add_loadimg },
+        { (const void *)&cds_wrap_objc_copy_imgs,   (const void *)cds_orig_objc_copy_imgs },
+        { (const void *)&cds_wrap_cls_get_img,      (const void *)cds_orig_cls_get_img },
+        { (const void *)&cds_wrap_task_info,        (const void *)cds_orig_task_info },
         { (const void *)&cds_wrap_host_stats64,     (const void *)cds_orig_host_stats64 },
         { (const void *)&cds_wrap_host_stats,       (const void *)cds_orig_host_stats },
         { (const void *)&cds_wrap_os_proc_avail,    (const void *)cds_orig_os_proc_avail },
@@ -1953,7 +2129,9 @@ void cds_patch_c_apis(void) {
     cds_orig_cn_ifs           = CNCopySupportedInterfaces;
     cds_orig_lstat            = lstat;
     cds_orig_stat             = stat;
+    cds_orig_fstatat          = fstatat;
     cds_orig_access           = access;
+    cds_orig_faccessat        = faccessat;
     cds_orig_open             = open;
     cds_orig_openat           = openat;
     cds_orig_fopen            = fopen;
@@ -1967,6 +2145,9 @@ void cds_patch_c_apis(void) {
     cds_orig_get_image_header = _dyld_get_image_header;
     cds_orig_get_image_slide  = _dyld_get_image_vmaddr_slide;
     cds_orig_reg_add_image    = _dyld_register_func_for_add_image;
+    cds_orig_objc_copy_imgs   = objc_copyImageNames;
+    cds_orig_cls_get_img      = class_getImageName;
+    cds_orig_task_info        = task_info;
     cds_orig_dladdr           = dladdr;
     cds_orig_host_stats64     = host_statistics64;
     cds_orig_host_stats       = host_statistics;
@@ -2074,7 +2255,9 @@ void cds_patch_c_apis(void) {
         { g_sym_cfnet_proxy,                      (void *)cds_wrap_cfnet_proxy,      (void **)&cds_orig_cfnet_proxy },
         { "lstat",                                (void *)cds_wrap_lstat,            (void **)&cds_orig_lstat },
         { "stat",                                 (void *)cds_wrap_stat,             (void **)&cds_orig_stat },
+        { "fstatat",                              (void *)cds_wrap_fstatat,          (void **)&cds_orig_fstatat },
         { "access",                               (void *)cds_wrap_access,           (void **)&cds_orig_access },
+        { "faccessat",                            (void *)cds_wrap_faccessat,        (void **)&cds_orig_faccessat },
         { "open",                                 (void *)cds_wrap_open,             (void **)&cds_orig_open },
         { "openat",                               (void *)cds_wrap_openat,           (void **)&cds_orig_openat },
         { "fopen",                                (void *)cds_wrap_fopen,            (void **)&cds_orig_fopen },
@@ -2091,6 +2274,9 @@ void cds_patch_c_apis(void) {
         { "_dyld_get_image_vmaddr_slide",         (void *)cds_wrap_get_image_slide,  (void **)&cds_orig_get_image_slide },
         { "_dyld_register_func_for_add_image",    (void *)cds_wrap_reg_add_image,    (void **)&cds_orig_reg_add_image },
         { g_sym_objc_load,                        (void *)cds_wrap_objc_add_loadimg, (void **)&cds_orig_objc_add_loadimg },
+        { "objc_copyImageNames",                  (void *)cds_wrap_objc_copy_imgs,   (void **)&cds_orig_objc_copy_imgs },
+        { "class_getImageName",                   (void *)cds_wrap_cls_get_img,      (void **)&cds_orig_cls_get_img },
+        { "task_info",                            (void *)cds_wrap_task_info,        (void **)&cds_orig_task_info },
         { "host_statistics64",                    (void *)cds_wrap_host_stats64,     (void **)&cds_orig_host_stats64 },
         { "host_statistics",                      (void *)cds_wrap_host_stats,       (void **)&cds_orig_host_stats },
         { g_sym_os_avail,                         (void *)cds_wrap_os_proc_avail,    (void **)&cds_orig_os_proc_avail },
