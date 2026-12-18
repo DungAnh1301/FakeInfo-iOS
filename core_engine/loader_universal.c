@@ -1638,13 +1638,30 @@ static void patch_itunesstored_region_usa_root(void) {
     const char *target_cc2 = is_gb ? "GB" : "US";
     const char *target_cc3 = is_gb ? "GBR" : "USA";
 
-    kill_storefront_accounts_daemons();
-    usleep(60000);
-
     const char *itunes_plist = "/private/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
     if (access(itunes_plist, F_OK) != 0 && access("/var/mobile/Library/Preferences/com.apple.itunesstored.plist", F_OK) == 0) {
         itunes_plist = "/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
     }
+
+    // Fast path: check current Storefront vs target; skip daemon kills + 10s XPC sync if already aligned
+    if (init_foundation_objc()) {
+        void *chk_pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id cur_dict = load_or_create_mutable_plist(itunes_plist, NULL);
+        char cur_sf[64] = {0}, cur_cc[32] = {0};
+        if (cur_dict &&
+            nsdict_get_cstr(cur_dict, "ActiveStorefrontIdentifier", cur_sf, sizeof(cur_sf)) &&
+            nsdict_get_cstr(cur_dict, "StorefrontCountryCode", cur_cc, sizeof(cur_cc)) &&
+            strcmp(cur_sf, target_sf) == 0 && strcasecmp(cur_cc, target_cc2) == 0) {
+            if (chk_pool && g_fg_objc.poolPop) g_fg_objc.poolPop(chk_pool);
+            fakeinfo_trace_log(is_gb ? "[FakeInfo] Storefront already GBR (143444-2,29) — skipped"
+                                     : "[FakeInfo] Storefront already USA (143441-1,29) — skipped");
+            return;
+        }
+        if (chk_pool && g_fg_objc.poolPop) g_fg_objc.poolPop(chk_pool);
+    }
+
+    kill_storefront_accounts_daemons();
+    usleep(60000);
     if (init_foundation_objc()) {
         void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
         fg_id dict = load_or_create_mutable_plist(itunes_plist, NULL);
