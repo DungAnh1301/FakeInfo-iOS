@@ -238,9 +238,11 @@ int main(int argc, char *argv[]) {
         addRow(rows, gDev, @"UIDevice.batteryState", [NSString stringWithFormat:@"%ld", (long)dev.batteryState], E(@"fakeBatteryState"), @"exact");
         CGRect sb = [UIScreen mainScreen].bounds;
         if (sb.size.width > 0 && sb.size.height > 0) {
-            addRow(rows, gDev, @"UIScreen.width", [NSString stringWithFormat:@"%.0f", sb.size.width], E(@"fakeScreenWidth"), @"exact");
-            addRow(rows, gDev, @"UIScreen.height", [NSString stringWithFormat:@"%.0f", sb.size.height], E(@"fakeScreenHeigh"), @"exact");
-            addRow(rows, gDev, @"UIScreen.scale", [NSString stringWithFormat:@"%.0f", [UIScreen mainScreen].scale], E(@"fakeScreenScale"), @"exact");
+            NSString *optScrVal = [E(@"optionFakeScreenSize") uppercaseString];
+            NSString *scrMode = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]) ? @"exact" : @"info";
+            addRow(rows, gDev, @"UIScreen.width", [NSString stringWithFormat:@"%.0f", sb.size.width], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenWidth") : @"-", scrMode);
+            addRow(rows, gDev, @"UIScreen.height", [NSString stringWithFormat:@"%.0f", sb.size.height], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenHeigh") : @"-", scrMode);
+            addRow(rows, gDev, @"UIScreen.scale", [NSString stringWithFormat:@"%.0f", [UIScreen mainScreen].scale], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenScale") : @"-", scrMode);
         }
 
         // Group 3: Telephony / Carrier

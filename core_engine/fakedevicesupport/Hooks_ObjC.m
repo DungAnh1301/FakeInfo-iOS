@@ -12,7 +12,6 @@
 #import "Config.h"
 #import "CDSXorStrings.h"
 #import "FishHook.h"
-#import "IDFV.h"
 #import "Hooks_C.h"
 #import "Hooks_ObjC.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -47,7 +46,6 @@ static IMP cds_hook_cls(Class cls, SEL sel, IMP newImp) {
 
 static IMP g_orig_dev_name = NULL;
 static IMP g_orig_dev_sysver = NULL;
-static IMP g_orig_dev_idfv = NULL;
 static IMP g_orig_dev_batlvl = NULL;
 static IMP g_orig_dev_batst = NULL;
 
@@ -70,13 +68,6 @@ static NSString *imp_dev_sysver(id self, SEL _cmd) {
         return [NSString stringWithUTF8String:g_cds_cfg.fakeVersion];
     }
     return g_orig_dev_sysver ? ((NSString *(*)(id, SEL))g_orig_dev_sysver)(self, _cmd) : nil;
-}
-
-static NSUUID *imp_dev_idfv(id self, SEL _cmd) {
-    if (g_cds_cfg.enabled) {
-        return cds_get_or_create_idfv();
-    }
-    return g_orig_dev_idfv ? ((NSUUID *(*)(id, SEL))g_orig_dev_idfv)(self, _cmd) : nil;
 }
 
 static float imp_dev_batlvl(id self, SEL _cmd) {
@@ -2847,11 +2838,10 @@ static NSDictionary<NSFileAttributeKey, id> *imp_fm_attrs(id self, SEL _cmd, NSS
 void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
-    /* UIDevice */
+    /* UIDevice (identifierForVendor is 100% unhooked native lsd like XoaInfo.dylib) */
     Class devCls = [UIDevice class];
     g_orig_dev_name   = cds_hook_inst(devCls, @selector(name), (IMP)imp_dev_name);
     g_orig_dev_sysver = cds_hook_inst(devCls, @selector(systemVersion), (IMP)imp_dev_sysver);
-    g_orig_dev_idfv   = cds_hook_inst(devCls, @selector(identifierForVendor), (IMP)imp_dev_idfv);
     g_orig_dev_batlvl = cds_hook_inst(devCls, @selector(batteryLevel), (IMP)imp_dev_batlvl);
     g_orig_dev_batst  = cds_hook_inst(devCls, @selector(batteryState), (IMP)imp_dev_batst);
 

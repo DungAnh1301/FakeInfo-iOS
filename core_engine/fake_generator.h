@@ -1718,13 +1718,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_troll",        "optionTrollFake",      opt_troll);
         APPLY_DICT_OPT("opt_model",        "optionFakeModel",      opt_model);
         APPLY_DICT_OPT("opt_ver",          "optionFakeVersion",    opt_ver);
-        if (!strstr(cmd, "opt_screen=")) {
-            if (access("/private/var/mobile/Media/DelInfo/user_screen_enabled.flag", F_OK) == 0) {
-                opt_screen = opt_model ? 1 : 0;
-            } else {
-                opt_screen = 0;
-            }
-        }
+        APPLY_DICT_OPT("opt_screen",       "optionFakeScreenSize", opt_screen);
+        if (!opt_model) opt_screen = 0;
         APPLY_DICT_OPT("opt_fullscreen",   "optionFakeFullScreen", opt_fullscreen);
         APPLY_DICT_OPT("opt_name",         "optionFakeName",       opt_name);
         APPLY_DICT_OPT("opt_check_ip",     "optionCheckIP",        opt_check_ip);

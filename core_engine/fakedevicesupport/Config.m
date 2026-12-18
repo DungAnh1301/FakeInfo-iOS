@@ -671,27 +671,6 @@ void cds_load_config_once(void) {
                                             (fs0 > 0.0 && fabs(fs0 - 2.0) > 0.1)));
         }
 
-        id savedIdfvsObj = cfg[CDS_NS(K_CFG_SAVED_IDFVS)];
-        if ([savedIdfvsObj isKindOfClass:[NSDictionary class]] && bid.length > 0) {
-            NSDictionary *idMap = (NSDictionary *)savedIdfvsObj;
-            id foundUuid = idMap[bid];
-            if (!foundUuid) {
-                NSRange hr = [bid rangeOfString:@"#"];
-                NSString *cleanBid = (hr.location != NSNotFound) ? [bid substringToIndex:hr.location] : bid;
-                foundUuid = idMap[cleanBid];
-                if (!foundUuid) {
-                    NSArray<NSString *> *segs = [cleanBid componentsSeparatedByString:@"."];
-                    if (segs.count >= 2) {
-                        NSString *vp = [NSString stringWithFormat:@"%@.%@", segs[0], segs[1]];
-                        foundUuid = idMap[vp];
-                    }
-                }
-            }
-            if ([foundUuid isKindOfClass:[NSString class]] && ((NSString *)foundUuid).length == 36) {
-                strlcpy(g_cds_cfg.savedIDFV, [(NSString *)foundUuid UTF8String], sizeof(g_cds_cfg.savedIDFV));
-            }
-        }
-
         const DeviceModel *hm = hw_find_model(g_cds_cfg.fakeModel);
         const IOSVersion  *hv = hw_find_version(g_cds_cfg.fakeVersion);
 

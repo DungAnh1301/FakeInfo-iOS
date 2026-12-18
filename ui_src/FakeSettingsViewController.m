@@ -93,13 +93,11 @@
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if ([fm fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"YES";
-    } else if ([fm fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag"]) {
+    if (!self.workingCfg[@"optionFakeScreenSize"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"NO";
-    } else if (!self.workingCfg[@"optionFakeScreenSize"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
+    }
+    if (!self.workingCfg[@"optionFakeFullScreen"]) {
+        self.workingCfg[@"optionFakeFullScreen"] = @"NO";
     }
     [self.tableView reloadData];
 }
@@ -113,19 +111,18 @@
 }
 
 - (void)saveConfigSilently:(BOOL)silent {
-    NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_cfg.plist";
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@".tmp_fakeinfo_cfg.plist"];
     NSString *dstPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     NSError *err = nil;
-    NSData *binData = [NSPropertyListSerialization dataWithPropertyList:self.workingCfg format:NSPropertyListBinaryFormat_v1_0 options:0 error:&err];
-    if (!binData) {
+    NSData *binData = [NSPropertyListSerialization dataWithPropertyList:self.workingCfg format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
+    if (!binData || ![binData writeToFile:tmpPath atomically:YES]) {
         if (!silent) {
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lỗi" message:err.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lỗi" message:(err.localizedDescription ?: @"Không ghi được file tạm") preferredStyle:UIAlertControllerStyleAlert];
             [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:ac animated:YES completion:nil];
         }
         return;
     }
-    [binData writeToFile:tmpPath atomically:YES];
     NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, dstPath];
     [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {
         if (silent) return;
@@ -156,7 +153,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2) {
-        return @"Bật 'Fake màn hình' (không bật Fake Full) sẽ tự thu nhỏ khung hình máy đời mới vừa khít màn SE 2 như XoaInfo.app. Khi tắt Fake màn hình, bộ sinh tự chọn máy khớp màn thật (SE 2 / SE 3).";
+        return @"Bật 'Fake màn hình' (không bật Fake Full) sẽ tự thu nhỏ khung hình máy đời mới vừa khít màn SE 2 như XoaInfo.app. Sau khi đổi bộ lọc hoặc bật/tắt Fake màn hình, bấm RESET DATA (hoặc Khôi phục RRS) để sinh máy theo cấu hình mới.";
     }
     return nil;
 }
@@ -230,23 +227,6 @@
 
 - (void)onToggle:(UISwitch *)sw {
     NSString *key = self.toggleItems[sw.tag][@"key"];
-    NSString *onFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag";
-    NSString *offFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag";
-    if ([key isEqualToString:@"optionFakeScreenSize"]) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
-        if (!sw.isOn) {
-            [fm removeItemAtPath:onFlagPath error:nil];
-            [@"1" writeToFile:offFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            self.workingCfg[key] = @"NO";
-        } else {
-            [fm removeItemAtPath:offFlagPath error:nil];
-            [@"1" writeToFile:onFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            self.workingCfg[key] = @"YES";
-        }
-        [self saveConfigSilently:YES];
-        return;
-    }
     self.workingCfg[key] = sw.isOn ? @"YES" : @"NO";
     [self saveConfigSilently:YES];
 }

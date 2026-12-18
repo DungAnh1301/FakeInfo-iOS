@@ -161,9 +161,9 @@
     igMap[self.bundleId] = sortedKeeps;
     cfg[@"ListIgnoreApps"] = igMap;
 
-    NSString *tmpPath = @"/private/var/mobile/Library/Preferences/.tmp_fakeinfo_ignore.plist";
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@".tmp_fakeinfo_ignore.plist"];
     NSString *dstPath = @"/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
-    NSData *binData = [NSPropertyListSerialization dataWithPropertyList:cfg format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSData *binData = [NSPropertyListSerialization dataWithPropertyList:cfg format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
     if (binData && [binData writeToFile:tmpPath atomically:YES]) {
         NSString *cmd = [NSString stringWithFormat:@"write_file_mv:%@|%@", tmpPath, dstPath];
         [FakeInfoBridge runCoreCommand:cmd completion:^(NSDictionary *result, NSString *raw, NSError *error) {

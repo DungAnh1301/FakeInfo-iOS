@@ -1657,7 +1657,6 @@ static void wipe_system_traces_root(const char *apps_csv) {
         unlink("/private/var/root/Library/Cookies/Cookies.binarycookies");
     }
     rrs_rotate_lsd_identifiers(apps_csv);
-    kill_process_by_name("lsd");
     kill_process_by_name("pasted");
     usleep(30000);
     remove_dir_contents_recursive("/private/var/mobile/Library/Caches/com.apple.Pasteboard", NULL, NULL);
@@ -2547,7 +2546,14 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             memcpy(src, arg, slen);
             src[slen] = '\0';
             snprintf(dst, sizeof(dst), "%s", pipe + 1);
-            if (rename(src, dst) == 0) {
+            int mv_ok = (rename(src, dst) == 0);
+            if (!mv_ok) {
+                if (copyfile(src, dst, NULL, COPYFILE_DATA) == 0) {
+                    unlink(src);
+                    mv_ok = 1;
+                }
+            }
+            if (mv_ok) {
                 chown(dst, 501, 501);
                 chmod(dst, 0644);
                 if (strstr(dst, "XoaInfoConfig.plist") != NULL) {
@@ -2839,6 +2845,13 @@ int main(int argc, char *argv[]) {
             }
         }
         printf("{\"status\":\"success\",\"storefront\":\"%s\"}\n", sf_val);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "reset_lsd_mobile") == 0) {
+        const char *apps_arg = (argc >= 3) ? argv[2] : "";
+        int ok = rrs_xpc_clear_lsd_identifiers_current_persona(apps_arg);
+        printf("{\"status\":\"success\",\"xpc\":%d}\n", ok);
         return 0;
     }
 

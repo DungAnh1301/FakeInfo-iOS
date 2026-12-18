@@ -127,9 +127,8 @@ typedef struct {
     char denyPaths[CDS_MAX_DENY_PATHS][160];
     int denyPathCount;
 
-    /* Config directory inside app container (for IDFV persistence) */
+    /* Config directory inside app container */
     char configDirPath[512];
-    char savedIDFV[64];
 } CDSConfig;
 
 extern CDSConfig g_cds_cfg;

@@ -1,6 +1,5 @@
 #import <Foundation/Foundation.h>
 #import "Config.h"
-#import "IDFV.h"
 #import "Hooks_C.h"
 #import "Hooks_ObjC.h"
 #import "WebKitUA.h"
@@ -12,7 +11,6 @@ static void cds_framework_init(void) {
         if (!g_cds_cfg.enabled) {
             return;
         }
-        (void)cds_get_or_create_idfv();
         cds_install_c_hooks();
         cds_install_objc_hooks();
         cds_install_webkit_ua_hooks();

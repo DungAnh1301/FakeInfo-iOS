@@ -24,7 +24,7 @@
     self.probeAllSections = @[];
     self.probeFilteredSections = @[];
     self.probeRawRows = @[];
-    self.probeSummaryText = @"Đang kiểm tra Hook (XoaInfo.dylib)...";
+    self.probeSummaryText = @"Đang kiểm tra Hook (CoreDeviceSupport)...";
     self.plistAllSections = @[];
     self.plistFilteredSections = @[];
 
@@ -94,7 +94,7 @@
 
 - (void)runHookProbe {
     [self.probeSpinner startAnimating];
-    self.probeSummaryLabel.text = @"Đang kiểm tra API vs Plist qua XoaInfo.dylib...";
+    self.probeSummaryLabel.text = @"Đang kiểm tra API vs Plist qua CoreDeviceSupport...";
 
     [FakeInfoBridge runProbeHelperWithCompletion:^(NSDictionary *result, NSString *raw, NSError *error) {
         [self.probeSpinner stopAnimating];

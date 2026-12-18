@@ -668,7 +668,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     NSString *rrsDisplay = @"";
     if (hookMissing) {
         self.currentRRSDisplay = nil;
-        self.rrsStatusLabel.text = [NSString stringWithFormat:@"Thiếu XoaInfo.dylib (%ld/%ld app)", (long)(totalTracked - hookedCount), (long)totalTracked];
+        self.rrsStatusLabel.text = [NSString stringWithFormat:@"Thiếu CoreDeviceSupport (%ld/%ld app)", (long)(totalTracked - hookedCount), (long)totalTracked];
         self.rrsStatusLabel.textColor = [UIColor systemRedColor];
     } else if (lastRRS.length > 0) {
         NSString *ghichuPath = [[@"/private/var/mobile/Media/XoaInfo" stringByAppendingPathComponent:lastRRS] stringByAppendingPathComponent:@"GhiChu"];
@@ -757,7 +757,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
     if (hooked == found) {
         return [NSString stringWithFormat:@"✅ Đã Hook (%ld/%ld app sẵn sàng)", (long)hooked, (long)found];
     }
-    return [NSString stringWithFormat:@"⚠️ Thiếu Hook (%ld/%ld app có XoaInfo.dylib)", (long)hooked, (long)found];
+    return [NSString stringWithFormat:@"⚠️ Thiếu Hook (%ld/%ld app đã tiêm CoreDeviceSupport)", (long)hooked, (long)found];
 }
 
 - (NSString *)friendlyAppName:(NSString *)bid {
