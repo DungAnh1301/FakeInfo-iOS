@@ -108,6 +108,7 @@ extern int UIApplicationMain(int argc, char *argv[], fg_id principalClassName, f
 
 static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
 static int run_child_plain(const char *exe_path, char *const argv[], char *out_buf, size_t out_max);
+static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_buf, size_t out_max);
 
 static void fix_keychain_db_ownership(void) {
     const char *kc_files[3] = {
@@ -1563,9 +1564,23 @@ static void patch_per_app_storefront_usa_root(void) {
 }
 
 static void patch_itunesstored_region_usa_root(void) {
-    // Patch /private/var/mobile/Library/Preferences/com.apple.itunesstored.plist + Accounts3.sqlite:
-    // ActiveStorefrontIdentifier / AccountsNotificationPlugin.ActiveStorefrontIdentifier / storefrontID (143471-2,29 -> 143441-1,29)
-    // and StorefrontCountryCode / appleIDCountryCode (VNM/VN -> USA/US)
+    // Detect target country from master config (supports GB/UK RRS profiles while keeping US default)
+    int is_gb = 0;
+    if (init_foundation_objc()) {
+        void *cpool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+        fg_id mcfg = load_or_create_mutable_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", NULL);
+        char c_iso[32] = {0};
+        if (mcfg && nsdict_get_cstr(mcfg, "fakeCarrierISO", c_iso, sizeof(c_iso))) {
+            if (strcasecmp(c_iso, "gb") == 0 || strcasecmp(c_iso, "uk") == 0) {
+                is_gb = 1;
+            }
+        }
+        if (cpool && g_fg_objc.poolPop) g_fg_objc.poolPop(cpool);
+    }
+    const char *target_sf  = is_gb ? "143444-2,29" : "143441-1,29";
+    const char *target_cc2 = is_gb ? "GB" : "US";
+    const char *target_cc3 = is_gb ? "GBR" : "USA";
+
     kill_storefront_accounts_daemons();
     usleep(60000);
 
@@ -1586,17 +1601,16 @@ static void patch_itunesstored_region_usa_root(void) {
                 const char *ks = fg_cstr(kobj);
                 if (!ks) continue;
                 if (strcasestr(ks, "StorefrontIdentifier") != NULL) {
-                    nsdict_set_str(dict, ks, "143441-1,29");
+                    nsdict_set_str(dict, ks, target_sf);
                 } else if (strcasestr(ks, "StorefrontCountryCode") != NULL) {
                     char cur_cc[32] = {0};
                     nsdict_get_cstr(dict, ks, cur_cc, sizeof(cur_cc));
-                    nsdict_set_str(dict, ks, (strlen(cur_cc) == 2) ? "US" : "USA");
+                    nsdict_set_str(dict, ks, (strlen(cur_cc) == 2) ? target_cc2 : target_cc3);
                 }
             }
-            // Ensure both native AccountsNotificationPlugin.ActiveStorefrontIdentifier, ActiveStorefrontIdentifier, and StorefrontCountryCode are aligned to US
-            nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", "143441-1,29");
-            nsdict_set_str(dict, "ActiveStorefrontIdentifier", "143441-1,29");
-            nsdict_set_str(dict, "StorefrontCountryCode", "US");
+            nsdict_set_str(dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", target_sf);
+            nsdict_set_str(dict, "ActiveStorefrontIdentifier", target_sf);
+            nsdict_set_str(dict, "StorefrontCountryCode", target_cc2);
             save_nsdict_as_plist_format(dict, itunes_plist, 200UL, 0644);
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
@@ -1604,17 +1618,19 @@ static void patch_itunesstored_region_usa_root(void) {
 
     kill_storefront_accounts_daemons();
     usleep(30000);
-    patch_accounts3_storefront_usa_root();
-    patch_per_app_storefront_usa_root();
+    if (!is_gb) {
+        patch_accounts3_storefront_usa_root();
+        patch_per_app_storefront_usa_root();
+    }
 
     kill_storefront_accounts_daemons();
     usleep(40000);
 
-    // Sync via CFPreferences under mobile persona (UID 501) so cfprefsd reloads 143441-1,29 immediately
+    // Sync via CFPreferences under mobile persona (UID 501) so cfprefsd reloads target storefront immediately
     char exe_p[1024];
     snprintf(exe_p, sizeof(exe_p), "%s/FakeInfoCore", get_delinfo_bundle_dir());
     if (access(exe_p, X_OK) == 0) {
-        char *margs[] = {exe_p, (char *)"sync_itunesstored_mobile", (char *)"143441-1,29", NULL};
+        char *margs[] = {exe_p, (char *)"sync_itunesstored_mobile", (char *)target_sf, (char *)target_cc2, NULL};
         char mout[256] = {0};
         run_self_mobile(margs, mout, sizeof(mout));
     }
@@ -1624,7 +1640,7 @@ static void patch_itunesstored_region_usa_root(void) {
     kill_process_by_name("storekitd");
     kill_process_by_name("appstored");
     kill_process_by_name("itunesstored");
-    fakeinfo_trace_log("[FakeInfo] Patched itunesstored.plist region → USA");
+    fakeinfo_trace_log(is_gb ? "[FakeInfo] Patched itunesstored.plist region → GBR" : "[FakeInfo] Patched itunesstored.plist region → USA");
 }
 
 static void clean_devicecheck_and_fix_itunesstored_root(void) {
@@ -2790,6 +2806,7 @@ int main(int argc, char *argv[]) {
 
     if (argc >= 3 && strcmp(argv[1], "sync_itunesstored_mobile") == 0) {
         const char *sf_val = argv[2][0] ? argv[2] : "143441-1,29";
+        const char *cc_val = (argc >= 4 && argv[3][0]) ? argv[3] : (strncmp(sf_val, "143444", 6) == 0 ? "GB" : "US");
         void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
         if (cf && init_foundation_objc()) {
             void (*p_CFPrefSet)(fg_id, fg_id, fg_id, fg_id, fg_id) =
@@ -2802,7 +2819,7 @@ int main(int argc, char *argv[]) {
                 void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
                 fg_id appId = fg_nsstr("com.apple.itunesstored");
                 fg_id vSf   = fg_nsstr(sf_val);
-                fg_id vCc   = fg_nsstr("US");
+                fg_id vCc   = fg_nsstr(cc_val);
                 fg_id kAccSf = fg_nsstr("AccountsNotificationPlugin.ActiveStorefrontIdentifier");
                 fg_id kRawSf = fg_nsstr("ActiveStorefrontIdentifier");
                 fg_id kCc    = fg_nsstr("StorefrontCountryCode");

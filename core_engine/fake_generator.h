@@ -2204,11 +2204,12 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     nsdict_set_str(dict, "optionFakeECID", "YES");
 
     if (g_fg_objc.selRemKey) {
-        const char *obsolete_keys[7] = {
+        const char *obsolete_keys[9] = {
             "fakeIDFA", "fakeIDFV", "fakePlatformUUID", "fakeSessionUUID",
-            "fakeipCountry", "fakeipCountryCode", "optionFakeModelPos"
+            "fakeipCountry", "fakeipCountryCode", "optionFakeModelPos",
+            "SavedAppIDFVs", "LastRestoreRRS"
         };
-        for (int ok_i = 0; ok_i < 7; ok_i++) {
+        for (int ok_i = 0; ok_i < 9; ok_i++) {
             fg_id rk = fg_nsstr(obsolete_keys[ok_i]);
             if (rk) ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(dict, g_fg_objc.selRemKey, rk);
         }

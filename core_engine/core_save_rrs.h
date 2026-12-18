@@ -1715,6 +1715,178 @@ static void rrs_format_ghichu_app_label(const char *bid, char *out_lbl, size_t m
     snprintf(out_lbl, max_sz, "%s", (dot && dot[1]) ? (dot + 1) : bid);
 }
 
+// Extract canonical 36-char uppercase UUID from NSString or 16-byte NSData (lsdidentifiers.plist LSVendorIdentifier)
+static int rrs_extract_uuid36_from_obj(fg_id vobj, char *out_uuid, size_t max_sz) {
+    if (out_uuid && max_sz > 0) out_uuid[0] = '\0';
+    if (!vobj || !out_uuid || max_sz < 37 || !init_foundation_objc()) return 0;
+    if (((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vobj, g_fg_objc.selIsKind, g_fg_objc.clsStr)) {
+        const char *cs = fg_cstr(vobj);
+        if (cs && strlen(cs) == 36 && cs[8] == '-' && cs[13] == '-' && cs[18] == '-' && cs[23] == '-') {
+            for (int i = 0; i < 36; i++) {
+                out_uuid[i] = (char)toupper((unsigned char)cs[i]);
+            }
+            out_uuid[36] = '\0';
+            return 1;
+        }
+        return 0;
+    }
+    fg_id clsData = g_fg_objc.getClass("NSData");
+    if (clsData && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vobj, g_fg_objc.selIsKind, clsData)) {
+        fg_SEL selLen   = g_fg_objc.sel("length");
+        fg_SEL selBytes = g_fg_objc.sel("bytes");
+        unsigned long dl = selLen ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(vobj, selLen) : 0;
+        const uint8_t *b = (dl == 16 && selBytes) ? ((const uint8_t *(*)(fg_id, fg_SEL))g_fg_objc.msg)(vobj, selBytes) : NULL;
+        if (b) {
+            snprintf(out_uuid, max_sz,
+                     "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                     b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                     b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void rrs_merge_lsd_vendors_into_cfg(fg_id cfg_dict, int overwrite_existing) {
+    if (!cfg_dict || !init_foundation_objc()) return;
+    fg_id saved_map = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
+    if (!saved_map) return;
+    fg_id existing = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(cfg_dict, g_fg_objc.selObjKey, fg_nsstr("SavedAppIDFVs"));
+    if (existing && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(existing, g_fg_objc.selIsKind, g_fg_objc.clsDict)) {
+        if (g_fg_objc.selAddEntries) {
+            ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(saved_map, g_fg_objc.selAddEntries, existing);
+        }
+    }
+
+    char lsd_p[512];
+    rrs_find_lsd_plist_path(lsd_p, sizeof(lsd_p));
+    if (access(lsd_p, R_OK) == 0) {
+        fg_id lsd_d = load_or_create_mutable_plist(lsd_p, NULL);
+        fg_id vendors = lsd_d ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(lsd_d, g_fg_objc.selObjKey, fg_nsstr("LSVendors")) : NULL;
+        fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
+        fg_id keys_arr = (vendors && selAllKeys &&
+                          ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vendors, g_fg_objc.selIsKind, g_fg_objc.clsDict))
+                         ? ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(vendors, selAllKeys) : NULL;
+        unsigned long kcnt = keys_arr ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keys_arr, g_fg_objc.selCount) : 0;
+        for (unsigned long ki = 0; ki < kcnt; ki++) {
+            fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keys_arr, g_fg_objc.selObjAtIdx, ki);
+            const char *ks = kobj ? fg_cstr(kobj) : NULL;
+            if (!ks || !ks[0]) continue;
+            fg_id vsub = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vendors, g_fg_objc.selObjKey, kobj);
+            if (!vsub || !((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vsub, g_fg_objc.selIsKind, g_fg_objc.clsDict)) continue;
+            fg_id vid_obj = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vsub, g_fg_objc.selObjKey, fg_nsstr("LSVendorIdentifier"));
+            char uuid_str[40] = {0};
+            if (!rrs_extract_uuid36_from_obj(vid_obj, uuid_str, sizeof(uuid_str))) continue;
+
+            const char *clean_k = ks;
+            const char *colon = strchr(ks, ':');
+            if (colon && colon[1]) clean_k = colon + 1;
+            if (clean_k[0]) {
+                fg_id cur_v = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(saved_map, g_fg_objc.selObjKey, fg_nsstr(clean_k));
+                if (overwrite_existing || !cur_v) {
+                    nsdict_set_str(saved_map, clean_k, uuid_str);
+                }
+            }
+            fg_id apps_arr = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(vsub, g_fg_objc.selObjKey, fg_nsstr("LSApplications"));
+            if (apps_arr && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(apps_arr, g_fg_objc.selIsKind, g_fg_objc.clsArr)) {
+                unsigned long acnt = ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(apps_arr, g_fg_objc.selCount);
+                for (unsigned long ai = 0; ai < acnt; ai++) {
+                    fg_id aobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(apps_arr, g_fg_objc.selObjAtIdx, ai);
+                    const char *abid = (aobj && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(aobj, g_fg_objc.selIsKind, g_fg_objc.clsStr))
+                                       ? fg_cstr(aobj) : NULL;
+                    if (abid && abid[0]) {
+                        fg_id cur_av = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(saved_map, g_fg_objc.selObjKey, fg_nsstr(abid));
+                        if (overwrite_existing || !cur_av) {
+                            nsdict_set_str(saved_map, abid, uuid_str);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(saved_map, g_fg_objc.selCount) > 0) {
+        nsdict_set_obj(cfg_dict, "SavedAppIDFVs", saved_map);
+    }
+}
+
+static void rrs_harvest_live_idfvs_into_cfg(fg_id cfg_dict, const char *apps_csv) {
+    if (!cfg_dict || !init_foundation_objc()) return;
+    // Start with fresh map populated from live lsdidentifiers.plist, then override with live .cdscfg/idfv_*.txt
+    nsdict_remove_key(cfg_dict, "SavedAppIDFVs");
+    rrs_merge_lsd_vendors_into_cfg(cfg_dict, 1);
+
+    if (!apps_csv || !apps_csv[0]) return;
+    fg_id saved_map = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(g_fg_objc.clsMutDict, g_fg_objc.selDictEmpty);
+    if (!saved_map) return;
+    fg_id existing = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(cfg_dict, g_fg_objc.selObjKey, fg_nsstr("SavedAppIDFVs"));
+    if (existing && ((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(existing, g_fg_objc.selIsKind, g_fg_objc.clsDict)) {
+        if (g_fg_objc.selAddEntries) {
+            ((void (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(saved_map, g_fg_objc.selAddEntries, existing);
+        }
+    }
+
+    char tmp_a[2048];
+    snprintf(tmp_a, sizeof(tmp_a), "%s", apps_csv);
+    char *sp = NULL;
+    char *tok = strtok_r(tmp_a, ",; \t\r\n", &sp);
+    while (tok) {
+        while (*tok == ' ') tok++;
+        if (tok[0]) {
+            char data_p[512] = {0};
+            if (resolve_ios_app_paths(tok, NULL, 0, data_p, sizeof(data_p), NULL, 0, NULL) == 0 && data_p[0]) {
+                char cdscfg_dir[640];
+                snprintf(cdscfg_dir, sizeof(cdscfg_dir), "%s/Library/Caches/.cdscfg", data_p);
+                DIR *cd = opendir(cdscfg_dir);
+                if (cd) {
+                    struct dirent *cde;
+                    while ((cde = readdir(cd)) != NULL) {
+                        size_t nl = strlen(cde->d_name);
+                        if (nl > 9 && strncmp(cde->d_name, "idfv_", 5) == 0 && strcmp(cde->d_name + nl - 4, ".txt") == 0) {
+                            char idfv_p[768];
+                            snprintf(idfv_p, sizeof(idfv_p), "%s/%s", cdscfg_dir, cde->d_name);
+                            FILE *fi = fopen(idfv_p, "r");
+                            if (fi) {
+                                char line_b[256] = {0};
+                                if (fgets(line_b, sizeof(line_b), fi)) {
+                                    char *nl_p = strpbrk(line_b, "\r\n ");
+                                    if (nl_p) *nl_p = '\0';
+                                    const char *bar = strchr(line_b, '|');
+                                    const char *cand = bar ? (bar + 1) : line_b;
+                                    if (strlen(cand) == 36 && cand[8] == '-' && cand[13] == '-' && cand[18] == '-' && cand[23] == '-') {
+                                        char up_u[40];
+                                        for (int ui = 0; ui < 36; ui++) up_u[ui] = (char)toupper((unsigned char)cand[ui]);
+                                        up_u[36] = '\0';
+                                        nsdict_set_str(saved_map, tok, up_u);
+                                        char vprefix[128];
+                                        snprintf(vprefix, sizeof(vprefix), "%s", tok);
+                                        char *hp = strchr(vprefix, '#');
+                                        if (hp) *hp = '\0';
+                                        char *d1 = strchr(vprefix, '.');
+                                        char *d2 = d1 ? strchr(d1 + 1, '.') : NULL;
+                                        if (d2) *d2 = '\0';
+                                        if (strlen(vprefix) >= 4 && strncmp(vprefix, "com.apple", 9) != 0) {
+                                            nsdict_set_str(saved_map, vprefix, up_u);
+                                        }
+                                        break;
+                                    }
+                                }
+                                fclose(fi);
+                            }
+                        }
+                    }
+                    closedir(cd);
+                }
+            }
+        }
+        tok = strtok_r(NULL, ",; \t\r\n", &sp);
+    }
+
+    if (((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(saved_map, g_fg_objc.selCount) > 0) {
+        nsdict_set_obj(cfg_dict, "SavedAppIDFVs", saved_map);
+    }
+}
+
 // Build authentic dynamic SytemFile (9 members 0..8 + list, ZIP Deflate + ZipCrypto pw "2347612")
 static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *note_name, const char *folder_ts, const char *apps_csv, char *out_saved_ip, size_t ip_sz) {
     if (out_saved_ip && ip_sz > 0) out_saved_ip[0] = '\0';
@@ -1733,6 +1905,7 @@ static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *n
         if (out_saved_ip && ip_sz > 0) {
             nsdict_get_cstr(cfg_dict, "IPReset", out_saved_ip, ip_sz);
         }
+        rrs_harvest_live_idfvs_into_cfg(cfg_dict, apps_csv);
         nsdict_set_str(cfg_dict, "GhiChu", note_name ? note_name : "");
         nsdict_set_str(cfg_dict, "LastSaveRRS", folder_ts ? folder_ts : "");
         save_nsdict_as_binary_plist(cfg_dict, master_plist);
@@ -2332,6 +2505,10 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         fg_id rmd = load_or_create_mutable_plist(master_plist, NULL);
         char r_tz[64] = {0}, r_opt_tz[16] = {0};
         if (rmd) {
+            // Populate SavedAppIDFVs from restored lsdidentifiers.plist (supports all legacy XoaInfo.app & FakeInfo RRS!)
+            // while preserving any explicit SavedAppIDFVs saved by FakeInfo WK in SytemFile/2
+            rrs_merge_lsd_vendors_into_cfg(rmd, 0);
+            save_nsdict_as_binary_plist(rmd, master_plist);
             nsdict_get_cstr(rmd, "fakeTimeZoneID", r_tz, sizeof(r_tz));
             nsdict_get_cstr(rmd, "optionFakeTimeZone", r_opt_tz, sizeof(r_opt_tz));
         }
@@ -2388,14 +2565,32 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
             char tar_p[600];
             snprintf(tar_p, sizeof(tar_p), "%s/%s.tar.gzip", profile_dir, tok);
             if (tok[0] && access(tar_p, R_OK) == 0) {
+                char bundle_p[1024] = {0};
                 char data_p[512] = {0};
                 char group_paths[16][512];
                 int group_cnt = 0;
-                if (resolve_ios_app_paths(tok, NULL, 0, data_p, sizeof(data_p), group_paths, 16, &group_cnt) == 0 && data_p[0]) {
+                if (resolve_ios_app_paths(tok, bundle_p, sizeof(bundle_p), data_p, sizeof(data_p), group_paths, 16, &group_cnt) == 0 && data_p[0]) {
                     wipe_single_container(data_p);
                     for (int g = 0; g < group_cnt; g++) wipe_shared_app_group(group_paths[g]);
                     int ext = extract_container_tar_gzip_native(tar_p, data_p);
                     deploy_xoainfo_4files_to_container(data_p, app_dir);
+                    if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(tok, "com.apple.mobilesafari") != 0) {
+                        char d0[1200], d1[1200], d2[1200];
+                        snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
+                        snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
+                        snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
+                        if (access(d0, F_OK) != 0 && access(d1, F_OK) != 0 && access(d2, F_OK) != 0) {
+                            char tool_p[1024], fw_src[1024], inj_log[1024] = {0};
+                            snprintf(tool_p, sizeof(tool_p), "%s/bin/FakeInjector", app_dir);
+                            snprintf(fw_src, sizeof(fw_src), "%s/CoreDeviceSupport.framework", app_dir);
+                            if (access(tool_p, X_OK) == 0 && access(fw_src, F_OK) == 0) {
+                                char *inj_args[] = {tool_p, (char *)"inject", tok, (char *)"--path", fw_src, NULL};
+                                if (run_tool_spawn("FakeInjector", inj_args, inj_log, sizeof(inj_log)) == 0 || access(d0, F_OK) == 0) {
+                                    modify_single_app_in_managed_lists(tok, 1);
+                                }
+                            }
+                        }
+                    }
                     if (ext >= 0) {
                         if (restored_app_cnt > 0) strncat(restored_list, ",", sizeof(restored_list) - strlen(restored_list) - 1);
                         strncat(restored_list, tok, sizeof(restored_list) - strlen(restored_list) - 1);

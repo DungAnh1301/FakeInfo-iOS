@@ -71,8 +71,8 @@
         @{@"key": @"optionFakeLocation", @"title": @"Fake GPS Location"},
         @{@"key": @"optionFakeLanguage", @"title": @"Đổi Ngôn ngữ máy (theo VPN)"},
         @{@"key": @"optionFakeLocale", @"title": @"Đổi Region máy (theo VPN)"},
-        @{@"key": @"optionFakeScreenSize", @"title": @"Fake Screen Size (Ảo hóa App/JS, giữ UI máy thật)"},
-        @{@"key": @"optionFakeFullScreen", @"title": @"Fake Full Screen"},
+        @{@"key": @"optionFakeScreenSize", @"title": @"Fake màn hình (Thu nhỏ vừa màn máy thật)"},
+        @{@"key": @"optionFakeFullScreen", @"title": @"Fake Full màn hình (Tai thỏ / Tràn viền)"},
         @{@"key": @"optionFakeMotion", @"title": @"Fake Motion Sensors"},
         @{@"key": @"optionFakeECID", @"title": @"Fake ECID"},
         @{@"key": @"optionSerial", @"title": @"Fake Serial"},
@@ -93,9 +93,12 @@
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if ([[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag"]) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"YES";
-    } else {
+    } else if ([fm fileExistsAtPath:@"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag"]) {
+        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
+    } else if (!self.workingCfg[@"optionFakeScreenSize"]) {
         self.workingCfg[@"optionFakeScreenSize"] = @"NO";
     }
     [self.tableView reloadData];
@@ -153,7 +156,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2) {
-        return @"Không nên bật trên SE 2 vì WebKit XPC vẫn báo kích thước thật. Khi tắt Fake Screen Size, bộ sinh cấu hình tự động chọn model khớp tỷ lệ màn hình vật lý của máy.";
+        return @"Bật 'Fake màn hình' (không bật Fake Full) sẽ tự thu nhỏ khung hình máy đời mới vừa khít màn SE 2 như XoaInfo.app. Khi tắt Fake màn hình, bộ sinh tự chọn máy khớp màn thật (SE 2 / SE 3).";
     }
     return nil;
 }
@@ -230,29 +233,18 @@
     NSString *onFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_enabled.flag";
     NSString *offFlagPath = @"/private/var/mobile/Media/DelInfo/user_screen_disabled.flag";
     if ([key isEqualToString:@"optionFakeScreenSize"]) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
         if (!sw.isOn) {
-            [[NSFileManager defaultManager] removeItemAtPath:onFlagPath error:nil];
-            [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
+            [fm removeItemAtPath:onFlagPath error:nil];
             [@"1" writeToFile:offFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             self.workingCfg[key] = @"NO";
-            [self saveConfigSilently:YES];
         } else {
-            UIAlertController *warn = [UIAlertController alertControllerWithTitle:@"Cảnh báo Fake Screen Size"
-                message:@"Không nên bật trên SE 2 vì WebKit XPC vẫn báo kích thước thật."
-                preferredStyle:UIAlertControllerStyleAlert];
-            [warn addAction:[UIAlertAction actionWithTitle:@"Giữ TẮT" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-                [sw setOn:NO animated:YES];
-                self.workingCfg[key] = @"NO";
-            }]];
-            [warn addAction:[UIAlertAction actionWithTitle:@"Vẫn bật" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-                [[NSFileManager defaultManager] removeItemAtPath:offFlagPath error:nil];
-                [[NSFileManager defaultManager] createDirectoryAtPath:@"/private/var/mobile/Media/DelInfo" withIntermediateDirectories:YES attributes:nil error:nil];
-                [@"1" writeToFile:onFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                self.workingCfg[key] = @"YES";
-                [self saveConfigSilently:YES];
-            }]];
-            [self presentViewController:warn animated:YES completion:nil];
+            [fm removeItemAtPath:offFlagPath error:nil];
+            [@"1" writeToFile:onFlagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            self.workingCfg[key] = @"YES";
         }
+        [self saveConfigSilently:YES];
         return;
     }
     self.workingCfg[key] = sw.isOn ? @"YES" : @"NO";

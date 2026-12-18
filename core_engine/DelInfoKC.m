@@ -260,9 +260,11 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
     NSArray<NSString *> *pats = buildPatterns(appsCsv);
     NSMutableArray *genpItems = [NSMutableArray array];
     NSMutableArray *inetItems = [NSMutableArray array];
+    NSMutableArray *keysItems = [NSMutableArray array];
     NSArray *classes = @[
         (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecClassInternetPassword
+        (__bridge id)kSecClassInternetPassword,
+        (__bridge id)kSecClassKey
     ];
 
     for (id secClass in classes) {
@@ -284,7 +286,14 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
                     if (isDeviceCheckKeychainItem(item)) continue;
                     if (!itemMatchesPatterns(item, pats)) continue;
                     NSMutableDictionary *d = [NSMutableDictionary dictionary];
-                    for (NSString *k in @[@"agrp", @"svce", @"acct", @"v_Data", @"pdmn", @"sync", @"tomb", @"cdat", @"mdat", @"sha1", @"musr", @"gena", @"desc", @"icmt", @"type", @"crtr"]) {
+                    NSArray<NSString *> *dumpAttrs = @[
+                        @"agrp", @"svce", @"acct", @"v_Data", @"pdmn", @"sync", @"tomb",
+                        @"cdat", @"mdat", @"sha1", @"musr", @"gena", @"desc", @"icmt",
+                        @"type", @"crtr", @"labl", @"klbl", @"atag", @"kcls", @"bsiz",
+                        @"esiz", @"perm", @"priv", @"modi", @"sens", @"asen", @"extr",
+                        @"next", @"encr", @"decr", @"drve", @"sign", @"vrfy", @"wrap", @"unwp"
+                    ];
+                    for (NSString *k in dumpAttrs) {
                         id val = item[k];
                         if (val) d[k] = val;
                     }
@@ -300,6 +309,8 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
                     }
                     if ([secClass isEqual:(__bridge id)kSecClassInternetPassword]) {
                         [inetItems addObject:d];
+                    } else if ([secClass isEqual:(__bridge id)kSecClassKey]) {
+                        [keysItems addObject:d];
                     } else {
                         [genpItems addObject:d];
                     }
@@ -312,7 +323,7 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
         @"cert": @[],
         @"genp": genpItems,
         @"inet": inetItems,
-        @"keys": @[]
+        @"keys": keysItems
     };
     NSError *err = nil;
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:root format:NSPropertyListXMLFormat_v1_0 options:0 error:&err];
@@ -320,16 +331,22 @@ static int cmdDump(NSString *appsCsv, NSString *outPath) {
         printf("{\"status\":\"error\",\"message\":\"write dump failed\"}\n");
         return 1;
     }
-    printf("{\"status\":\"success\",\"count\":%lu,\"genp\":%lu,\"inet\":%lu}\n",
-           (unsigned long)(genpItems.count + inetItems.count),
+    printf("{\"status\":\"success\",\"count\":%lu,\"genp\":%lu,\"inet\":%lu,\"keys\":%lu}\n",
+           (unsigned long)(genpItems.count + inetItems.count + keysItems.count),
            (unsigned long)genpItems.count,
-           (unsigned long)inetItems.count);
+           (unsigned long)inetItems.count,
+           (unsigned long)keysItems.count);
     return 0;
 }
 
 static int addItemsForClass(NSArray *items, id secClass) {
     int added = 0;
-    NSArray *copyKeys = @[@"acct", @"agrp", @"gena", @"musr", @"pdmn", @"svce", @"sync", @"v_Data", @"tomb", @"desc", @"icmt", @"type", @"crtr"];
+    NSArray *copyKeys = @[
+        @"acct", @"agrp", @"gena", @"musr", @"pdmn", @"svce", @"sync", @"v_Data",
+        @"tomb", @"desc", @"icmt", @"type", @"crtr", @"labl", @"klbl", @"atag",
+        @"kcls", @"bsiz", @"esiz", @"perm", @"priv", @"modi", @"sens", @"asen",
+        @"extr", @"next", @"encr", @"decr", @"drve", @"sign", @"vrfy", @"wrap", @"unwp"
+    ];
     for (NSDictionary *orig in items) {
         if (![orig isKindOfClass:[NSDictionary class]]) continue;
         if (isDeviceCheckKeychainItem(orig)) continue;
@@ -338,7 +355,7 @@ static int addItemsForClass(NSArray *items, id secClass) {
         for (NSString *k in copyKeys) {
             if (orig[k]) d[k] = orig[k];
         }
-        NSData *acData = orig[@"accc"];
+        NSData *acData = orig[@"accc"] ?: orig[@"acccBK"];
         if ([acData isKindOfClass:[NSData class]]) {
             SecACCreateFromDataFn fnCreate = (SecACCreateFromDataFn)dlsym(RTLD_DEFAULT, "SecAccessControlCreateFromData");
             if (fnCreate) {
@@ -355,6 +372,8 @@ static int addItemsForClass(NSArray *items, id secClass) {
         if (d[@"agrp"]) delQ[@"agrp"] = d[@"agrp"];
         if (d[@"svce"]) delQ[@"svce"] = d[@"svce"];
         if (d[@"acct"]) delQ[@"acct"] = d[@"acct"];
+        if (d[@"klbl"]) delQ[@"klbl"] = d[@"klbl"];
+        if (d[@"atag"]) delQ[@"atag"] = d[@"atag"];
         SecItemDelete((__bridge CFDictionaryRef)delQ);
         if (SecItemAdd((__bridge CFDictionaryRef)d, NULL) == errSecSuccess) {
             added++;
@@ -378,6 +397,9 @@ static int cmdRestore(NSString *inPath) {
         }
         if ([root[@"inet"] isKindOfClass:[NSArray class]]) {
             added += addItemsForClass(root[@"inet"], (__bridge id)kSecClassInternetPassword);
+        }
+        if ([root[@"keys"] isKindOfClass:[NSArray class]]) {
+            added += addItemsForClass(root[@"keys"], (__bridge id)kSecClassKey);
         }
     } else if ([plist isKindOfClass:[NSArray class]]) {
         added += addItemsForClass((NSArray *)plist, (__bridge id)kSecClassGenericPassword);

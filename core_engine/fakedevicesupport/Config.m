@@ -617,6 +617,7 @@ void cds_load_config_once(void) {
         g_cds_cfg.optFakeLanguage   = CDS_FLAG(cfg, K_OPT_LANG, false);
         g_cds_cfg.optFakeLocation   = CDS_FLAG(cfg, K_OPT_LOC, false);
         g_cds_cfg.optFakeScreenSize = CDS_FLAG(cfg, K_OPT_SCREEN, false);
+        g_cds_cfg.optFakeFullScreen = CDS_FLAG(cfg, K_OPT_FULLSCR, false);
         g_cds_cfg.optBlockUDP       = CDS_FLAG(cfg, K_OPT_UDP, false);
 
         CDS_STR(g_cds_cfg.fakeModel,      cfg, K_CFG_MODEL);
@@ -659,17 +660,63 @@ void cds_load_config_once(void) {
         g_cds_cfg.fakeScreenHeight = CDS_DBL(cfg, K_CFG_SCRH, 0.0);
         g_cds_cfg.fakeScreenScale  = CDS_DBL(cfg, K_CFG_SCRS, 0.0);
 
+        if (cfg[CDS_NS(K_OPT_SCREEN)] == nil) {
+            /* Legacy XoaInfo.app RRS lacks optionFakeScreenSize key: infer from saved resolution vs native SE 2 (375x667 @2x) */
+            double fw0 = g_cds_cfg.fakeScreenWidth;
+            double fh0 = g_cds_cfg.fakeScreenHeight;
+            double fs0 = g_cds_cfg.fakeScreenScale;
+            g_cds_cfg.optFakeScreenSize = (fw0 > 0.0 && fh0 > 0.0 &&
+                                           (fabs(fw0 - 375.0) > 0.5 ||
+                                            fabs(fh0 - 667.0) > 0.5 ||
+                                            (fs0 > 0.0 && fabs(fs0 - 2.0) > 0.1)));
+        }
+
+        id savedIdfvsObj = cfg[CDS_NS(K_CFG_SAVED_IDFVS)];
+        if ([savedIdfvsObj isKindOfClass:[NSDictionary class]] && bid.length > 0) {
+            NSDictionary *idMap = (NSDictionary *)savedIdfvsObj;
+            id foundUuid = idMap[bid];
+            if (!foundUuid) {
+                NSRange hr = [bid rangeOfString:@"#"];
+                NSString *cleanBid = (hr.location != NSNotFound) ? [bid substringToIndex:hr.location] : bid;
+                foundUuid = idMap[cleanBid];
+                if (!foundUuid) {
+                    NSArray<NSString *> *segs = [cleanBid componentsSeparatedByString:@"."];
+                    if (segs.count >= 2) {
+                        NSString *vp = [NSString stringWithFormat:@"%@.%@", segs[0], segs[1]];
+                        foundUuid = idMap[vp];
+                    }
+                }
+            }
+            if ([foundUuid isKindOfClass:[NSString class]] && ((NSString *)foundUuid).length == 36) {
+                strlcpy(g_cds_cfg.savedIDFV, [(NSString *)foundUuid UTF8String], sizeof(g_cds_cfg.savedIDFV));
+            }
+        }
+
         const DeviceModel *hm = hw_find_model(g_cds_cfg.fakeModel);
         const IOSVersion  *hv = hw_find_version(g_cds_cfg.fakeVersion);
 
         if (hm) {
+            double hmW = atof(hm->screen_w);
+            double hmH = atof(hm->screen_h);
+            double hmS = atof(hm->scale);
             if (g_cds_cfg.optFakeScreenSize) {
-                g_cds_cfg.fakeScreenWidth       = atof(hm->screen_w);
-                g_cds_cfg.fakeScreenHeight      = atof(hm->screen_h);
-                g_cds_cfg.fakeScreenScale       = atof(hm->scale);
-                g_cds_cfg.fakeScreenNativeW     = (double)hm->screen_native_w;
-                g_cds_cfg.fakeScreenNativeH     = (double)hm->screen_native_h;
-                g_cds_cfg.fakeScreenNativeScale = hm->screen_native_scale;
+                if (g_cds_cfg.fakeScreenWidth <= 0.0 || g_cds_cfg.fakeScreenHeight <= 0.0) {
+                    g_cds_cfg.fakeScreenWidth  = hmW;
+                    g_cds_cfg.fakeScreenHeight = hmH;
+                }
+                if (g_cds_cfg.fakeScreenScale <= 0.0) {
+                    g_cds_cfg.fakeScreenScale  = hmS;
+                }
+                if (fabs(g_cds_cfg.fakeScreenWidth - hmW) < 0.5 &&
+                    fabs(g_cds_cfg.fakeScreenHeight - hmH) < 0.5) {
+                    g_cds_cfg.fakeScreenNativeW     = (double)hm->screen_native_w;
+                    g_cds_cfg.fakeScreenNativeH     = (double)hm->screen_native_h;
+                    g_cds_cfg.fakeScreenNativeScale = hm->screen_native_scale;
+                } else {
+                    g_cds_cfg.fakeScreenNativeW     = g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale;
+                    g_cds_cfg.fakeScreenNativeH     = g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale;
+                    g_cds_cfg.fakeScreenNativeScale = g_cds_cfg.fakeScreenScale;
+                }
             } else if (g_cds_cfg.fakeScreenWidth > 0 && g_cds_cfg.fakeScreenHeight > 0 && g_cds_cfg.fakeScreenScale > 0) {
                 g_cds_cfg.fakeScreenNativeW     = g_cds_cfg.fakeScreenWidth * g_cds_cfg.fakeScreenScale;
                 g_cds_cfg.fakeScreenNativeH     = g_cds_cfg.fakeScreenHeight * g_cds_cfg.fakeScreenScale;

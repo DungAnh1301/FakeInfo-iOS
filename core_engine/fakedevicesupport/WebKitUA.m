@@ -31,6 +31,12 @@ static BOOL cds_wk_screen_active(void) {
 }
 
 static const char g_wk_ucc_scr_tag = 0;
+static const char g_wk_internal_us_key = 0;
+
+typedef NSArray<WKUserScript *> *(*ucc_scripts_fn)(id, SEL);
+typedef void (*ucc_remove_fn)(id, SEL);
+static IMP g_orig_ucc_user_scripts = NULL;
+static IMP g_orig_ucc_remove_all   = NULL;
 
 static NSString *cds_wk_screen_js(void) {
     if (!cds_wk_screen_active()) return nil;
@@ -82,14 +88,49 @@ static void cds_attach_screen_script(WKWebViewConfiguration *cfg) {
         ucc = [[WKUserContentController alloc] init];
         cfg.userContentController = ucc;
     }
-    if (objc_getAssociatedObject(ucc, &g_wk_ucc_scr_tag) != nil) return;
+    NSArray<WKUserScript *> *raw = g_orig_ucc_user_scripts
+        ? ((ucc_scripts_fn)g_orig_ucc_user_scripts)(ucc, @selector(userScripts))
+        : ucc.userScripts;
+    for (WKUserScript *u in raw) {
+        if (objc_getAssociatedObject(u, &g_wk_internal_us_key) != nil) return;
+    }
     NSString *js = cds_wk_screen_js();
     if (js.length > 0) {
         WKUserScript *us = [[WKUserScript alloc] initWithSource:js
                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                forMainFrameOnly:NO];
+        objc_setAssociatedObject(us, &g_wk_internal_us_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [ucc addUserScript:us];
         objc_setAssociatedObject(ucc, &g_wk_ucc_scr_tag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static NSArray<WKUserScript *> *imp_ucc_user_scripts(id self, SEL _cmd) {
+    NSArray<WKUserScript *> *raw = g_orig_ucc_user_scripts
+        ? ((ucc_scripts_fn)g_orig_ucc_user_scripts)(self, _cmd)
+        : nil;
+    if (!raw || raw.count == 0 || !cds_wk_screen_active()) return raw;
+    NSMutableArray<WKUserScript *> *out = nil;
+    for (NSUInteger i = 0; i < raw.count; i++) {
+        WKUserScript *u = raw[i];
+        if (objc_getAssociatedObject(u, &g_wk_internal_us_key) != nil) {
+            if (!out) {
+                out = [NSMutableArray arrayWithCapacity:raw.count];
+                for (NSUInteger j = 0; j < i; j++) [out addObject:raw[j]];
+            }
+        } else if (out) {
+            [out addObject:u];
+        }
+    }
+    return out ? [out copy] : raw;
+}
+
+static void imp_ucc_remove_all(id self, SEL _cmd) {
+    if (g_orig_ucc_remove_all) ((ucc_remove_fn)g_orig_ucc_remove_all)(self, _cmd);
+    if (cds_wk_screen_active() && [self isKindOfClass:[WKUserContentController class]]) {
+        WKWebViewConfiguration *tmp = [[WKWebViewConfiguration alloc] init];
+        tmp.userContentController = (WKUserContentController *)self;
+        cds_attach_screen_script(tmp);
     }
 }
 
@@ -148,6 +189,9 @@ static BOOL cds_is_ua_key(NSString *key) {
 /* WKWebView IMPs (zero custom Objective-C selectors) */
 typedef id (*wk_init_frame_fn)(__attribute__((ns_consumed)) id, SEL, CGRect, WKWebViewConfiguration *) __attribute__((ns_returns_retained));
 typedef id (*wk_init_coder_fn)(__attribute__((ns_consumed)) id, SEL, NSCoder *) __attribute__((ns_returns_retained));
+typedef WKNavigation *(*wk_load_req_fn)(id, SEL, NSURLRequest *);
+typedef WKNavigation *(*wk_load_html_fn)(id, SEL, NSString *, NSURL *);
+typedef WKNavigation *(*wk_load_file_fn)(id, SEL, NSURL *, NSURL *);
 typedef NSString *(*wk_get_str_fn)(id, SEL);
 typedef void (*wk_set_str_fn)(id, SEL, NSString *);
 typedef void (*wk_eval1_fn)(id, SEL, NSString *, void (^)(id, NSError *));
@@ -156,6 +200,9 @@ typedef void (*wk_async_fn)(id, SEL, NSString *, NSDictionary<NSString *, id> *,
 
 static IMP g_orig_wk_init_frame = NULL;
 static IMP g_orig_wk_init_coder = NULL;
+static IMP g_orig_wk_load_req   = NULL;
+static IMP g_orig_wk_load_html  = NULL;
+static IMP g_orig_wk_load_file  = NULL;
 static IMP g_orig_wk_get_ua     = NULL;
 static IMP g_orig_wk_set_ua     = NULL;
 static IMP g_orig_wk_priv_ua    = NULL;
@@ -204,6 +251,27 @@ static id imp_wk_init_coder(__attribute__((ns_consumed)) id self, SEL _cmd, NSCo
         }
     }
     return wv;
+}
+
+static WKNavigation *imp_wk_load_req(id self, SEL _cmd, NSURLRequest *request) {
+    if (cds_wk_screen_active() && [self isKindOfClass:[WKWebView class]]) {
+        cds_attach_screen_script(((WKWebView *)self).configuration);
+    }
+    return g_orig_wk_load_req ? ((wk_load_req_fn)g_orig_wk_load_req)(self, _cmd, request) : nil;
+}
+
+static WKNavigation *imp_wk_load_html(id self, SEL _cmd, NSString *string, NSURL *baseURL) {
+    if (cds_wk_screen_active() && [self isKindOfClass:[WKWebView class]]) {
+        cds_attach_screen_script(((WKWebView *)self).configuration);
+    }
+    return g_orig_wk_load_html ? ((wk_load_html_fn)g_orig_wk_load_html)(self, _cmd, string, baseURL) : nil;
+}
+
+static WKNavigation *imp_wk_load_file(id self, SEL _cmd, NSURL *URL, NSURL *readAccessURL) {
+    if (cds_wk_screen_active() && [self isKindOfClass:[WKWebView class]]) {
+        cds_attach_screen_script(((WKWebView *)self).configuration);
+    }
+    return g_orig_wk_load_file ? ((wk_load_file_fn)g_orig_wk_load_file)(self, _cmd, URL, readAccessURL) : nil;
 }
 
 static NSString *imp_wk_get_ua(id self, SEL _cmd) {
@@ -323,6 +391,14 @@ void cds_install_webkit_ua_hooks(void) {
     g_ns_awe_ua_key = CDS_NS(K_WK_AWEUA);
     g_ns_def_ua_key = CDS_NS(K_WK_DEFUA);
 
+    if (cds_wk_screen_active()) {
+        Class uccCls = [WKUserContentController class];
+        if (uccCls) {
+            g_orig_ucc_user_scripts = cds_wk_hook_inst(uccCls, @selector(userScripts), (IMP)imp_ucc_user_scripts);
+            g_orig_ucc_remove_all   = cds_wk_hook_inst(uccCls, @selector(removeAllUserScripts), (IMP)imp_ucc_remove_all);
+        }
+    }
+
     Class wkCls = [WKWebView class];
     /* Install getter/setter IMPs first so init hooks can invoke g_orig_wk_get_ua / g_orig_wk_set_ua */
     g_orig_wk_get_ua     = cds_wk_hook_inst(wkCls, @selector(customUserAgent), (IMP)imp_wk_get_ua);
@@ -330,6 +406,11 @@ void cds_install_webkit_ua_hooks(void) {
     g_orig_wk_priv_ua    = cds_wk_hook_inst(wkCls, NSSelectorFromString(@"_userAgent"), (IMP)imp_wk_priv_ua);
     g_orig_wk_init_frame = cds_wk_hook_inst(wkCls, @selector(initWithFrame:configuration:), (IMP)imp_wk_init_frame);
     g_orig_wk_init_coder = cds_wk_hook_inst(wkCls, @selector(initWithCoder:), (IMP)imp_wk_init_coder);
+    if (cds_wk_screen_active()) {
+        g_orig_wk_load_req  = cds_wk_hook_inst(wkCls, @selector(loadRequest:), (IMP)imp_wk_load_req);
+        g_orig_wk_load_html = cds_wk_hook_inst(wkCls, @selector(loadHTMLString:baseURL:), (IMP)imp_wk_load_html);
+        g_orig_wk_load_file = cds_wk_hook_inst(wkCls, @selector(loadFileURL:allowingReadAccessToURL:), (IMP)imp_wk_load_file);
+    }
     g_orig_wk_eval1      = cds_wk_hook_inst(wkCls, @selector(evaluateJavaScript:completionHandler:), (IMP)imp_wk_eval1);
     if (@available(iOS 14.0, *)) {
         g_orig_wk_eval2 = cds_wk_hook_inst(wkCls,

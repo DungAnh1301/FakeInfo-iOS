@@ -24,6 +24,7 @@ typedef struct {
     bool optFakeLanguage;
     bool optFakeLocation;
     bool optFakeScreenSize;
+    bool optFakeFullScreen;
     bool optBlockUDP;
 
     /* Device / OS */
@@ -128,6 +129,7 @@ typedef struct {
 
     /* Config directory inside app container (for IDFV persistence) */
     char configDirPath[512];
+    char savedIDFV[64];
 } CDSConfig;
 
 extern CDSConfig g_cds_cfg;
