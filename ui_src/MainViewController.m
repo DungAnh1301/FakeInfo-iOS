@@ -611,8 +611,9 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
 
 - (void)refreshDashboard {
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
-    NSArray *rApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
-    NSArray *retApps = [cfg[@"ListAppRetention"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppRetention"] : @[];
+    NSDictionary *wkApps = [FakeInfoBridge readManagedAppsWK];
+    NSArray *rApps = [wkApps[@"reset_apps"] isKindOfClass:[NSArray class]] ? wkApps[@"reset_apps"] : @[];
+    NSArray *retApps = [wkApps[@"retention_apps"] isKindOfClass:[NSArray class]] ? wkApps[@"retention_apps"] : @[];
     [self.btnAppReset setTitle:[NSString stringWithFormat:@"App Reset (%lu)", (unsigned long)rApps.count] forState:UIControlStateNormal];
     [self.btnAppRRS setTitle:[NSString stringWithFormat:@"App Lưu RRS (%lu)", (unsigned long)retApps.count] forState:UIControlStateNormal];
 
@@ -643,7 +644,7 @@ static NSString *const kCloudKeySheetToken = @"FI_KEY_2026_9xK7pL2mQ8vR4nW";
         return;
     }
 
-    NSArray *resetApps = [cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[];
+    NSArray *resetApps = rApps;
     NSInteger hookedCount = 0;
     NSInteger totalTracked = 0;
     [self checkHookStatusForApps:resetApps hookedCount:&hookedCount totalCount:&totalTracked];

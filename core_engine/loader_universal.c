@@ -2469,7 +2469,11 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
         dump_keychain_to_json(apps_arg, "/private/var/mobile/Media/dump_keychain.json", resp_out, max_resp);
 
     } else if (strcmp(cmd, "get_apps") == 0) {
-        FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "r");
+        if (access(MANAGED_APPS_WK_JSON, R_OK) != 0) {
+            char tmp_r[4096] = {0}, tmp_ret[4096] = {0};
+            read_managed_apps_csv(tmp_r, sizeof(tmp_r), tmp_ret, sizeof(tmp_ret));
+        }
+        FILE *fa = fopen(MANAGED_APPS_WK_JSON, "r");
         if (fa) {
             size_t rd = fread(resp_out, 1, max_resp - 1, fa);
             resp_out[rd] = '\0';
@@ -2492,7 +2496,7 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
             *pipe_sep = '\0';
             ret_csv = pipe_sep + 1;
         }
-        write_managed_apps_json(reset_csv, ret_csv ? ret_csv : reset_csv);
+        write_managed_apps_json(reset_csv, ret_csv ? ret_csv : "");
         update_app_lists_in_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", reset_csv, ret_csv);
 
         char union_buf[4096];

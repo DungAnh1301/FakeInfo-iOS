@@ -101,6 +101,35 @@ extern char **environ;
     return [dict isKindOfClass:[NSDictionary class]] ? dict : nil;
 }
 
++ (NSDictionary *)readManagedAppsWK {
+    NSString *wkPath = @"/private/var/mobile/Media/DelInfo/managed_apps_wk.json";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:wkPath]) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [self runCoreCommand:@"get_apps" completion:^(NSDictionary * _Nullable result, NSString * _Nullable rawOutput, NSError * _Nullable error) {
+            (void)result;
+            (void)rawOutput;
+            (void)error;
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+    }
+    NSData *data = [NSData dataWithContentsOfFile:wkPath];
+    if (data.length > 0) {
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)obj;
+            NSArray *r = [d[@"reset_apps"] isKindOfClass:[NSArray class]] ? d[@"reset_apps"] : @[];
+            NSArray *ret = [d[@"retention_apps"] isKindOfClass:[NSArray class]] ? d[@"retention_apps"] : @[];
+            return @{@"reset_apps": r, @"retention_apps": ret};
+        }
+    }
+    NSDictionary *cfg = [self readMasterConfigPlist];
+    NSArray *r = [cfg[@"ListAppResetWK"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppResetWK"] : @[];
+    NSArray *ret = [cfg[@"ListAppRetentionWK"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppRetentionWK"] : @[];
+    return @{@"reset_apps": r, @"retention_apps": ret};
+}
+
 + (BOOL)isKeyDictValidForCurrentDevice:(nullable NSDictionary *)dict
                                 reason:(NSString * _Nullable * _Nullable)outReason
                             expiryText:(NSString * _Nullable * _Nullable)outExpText {

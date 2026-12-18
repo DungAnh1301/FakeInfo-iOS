@@ -111,8 +111,9 @@
     }
 
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
-    NSSet *resetSet = [NSSet setWithArray:([cfg[@"ListAppReset"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppReset"] : @[])];
-    NSSet *retSet = [NSSet setWithArray:([cfg[@"ListAppRetention"] isKindOfClass:[NSArray class]] ? cfg[@"ListAppRetention"] : @[])];
+    NSDictionary *wkApps = [FakeInfoBridge readManagedAppsWK];
+    NSSet *resetSet = [NSSet setWithArray:([wkApps[@"reset_apps"] isKindOfClass:[NSArray class]] ? wkApps[@"reset_apps"] : @[])];
+    NSSet *retSet = [NSSet setWithArray:([wkApps[@"retention_apps"] isKindOfClass:[NSArray class]] ? wkApps[@"retention_apps"] : @[])];
     NSDictionary *igMap = [cfg[@"ListIgnoreApps"] isKindOfClass:[NSDictionary class]] ? cfg[@"ListIgnoreApps"] : @{};
     for (NSString *b in resetSet) [seen addObject:b];
     for (NSString *b in retSet) [seen addObject:b];

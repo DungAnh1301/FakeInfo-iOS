@@ -920,7 +920,29 @@ static int deploy_xoainfo_4files_to_container(const char *container_p, const cha
     return 0;
 }
 
+static int is_legacy_xoainfo_only_bundle(const char *bundle_id) {
+    if (!bundle_id || !bundle_id[0]) return 0;
+    if (strncmp(bundle_id, "com.apple.", 10) == 0 ||
+        strncmp(bundle_id, "com.fakeinfo.", 13) == 0 ||
+        strncmp(bundle_id, "com.ienthach.", 13) == 0) {
+        return 0;
+    }
+    char bp[512] = {0};
+    if (resolve_ios_app_paths(bundle_id, bp, sizeof(bp), NULL, 0, NULL, 0, NULL) == 0 && bp[0] != '\0') {
+        char dy_cds[640], dy_xoa[640];
+        snprintf(dy_cds, sizeof(dy_cds), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bp);
+        snprintf(dy_xoa, sizeof(dy_xoa), "%s/Frameworks/XoaInfo.dylib", bp);
+        if (access(dy_xoa, F_OK) == 0 && access(dy_cds, F_OK) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int copy_xoainfo_to_documents_for_app(const char *bundle_id, const char *app_bundle_dir) {
+    if (is_legacy_xoainfo_only_bundle(bundle_id)) {
+        return 0;
+    }
     char data_p[512] = {0};
     resolve_ios_app_paths(bundle_id, NULL, 0, data_p, sizeof(data_p), NULL, 0, NULL);
     if (data_p[0] != '\0') {
@@ -950,18 +972,95 @@ static void csv_to_json_array_elements(const char *csv, FILE *fa) {
     }
 }
 
+#define MANAGED_APPS_WK_JSON "/private/var/mobile/Media/DelInfo/managed_apps_wk.json"
+#define MANAGED_APPS_PRO_JSON "/private/var/mobile/Media/DelInfo/managed_apps.json"
+#define PLIST_KEY_RESET_WK   "ListAppResetWK"
+#define PLIST_KEY_RET_WK     "ListAppRetentionWK"
+
+static void extract_json_array_csv(const char *json, const char *key, char *out_csv, size_t out_sz);
+static void csv_add_or_remove_exact(char *csv, size_t max_sz, const char *bid, int is_add);
+
+static void seed_wk_apps_from_injected_cds(char *out_reset, size_t r_sz, char *out_ret, size_t ret_sz) {
+    if (out_reset && r_sz > 0) out_reset[0] = '\0';
+    if (out_ret && ret_sz > 0) out_ret[0] = '\0';
+
+    if (out_reset && r_sz > 0) {
+        char found_bids[64][256];
+        int found_cnt = 0;
+        DIR *d = opendir("/private/var/containers/Bundle/Application");
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                char broot[512];
+                snprintf(broot, sizeof(broot), "/private/var/containers/Bundle/Application/%s", de->d_name);
+                DIR *sub = opendir(broot);
+                if (!sub) continue;
+                struct dirent *se;
+                while ((se = readdir(sub)) != NULL) {
+                    size_t nl = strlen(se->d_name);
+                    if (nl > 4 && strcmp(se->d_name + nl - 4, ".app") == 0) {
+                        char cds_p[1024];
+                        snprintf(cds_p, sizeof(cds_p), "%s/%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", broot, se->d_name);
+                        if (access(cds_p, F_OK) == 0) {
+                            char bid[256] = {0};
+                            get_container_bundle_id(broot, bid, sizeof(bid));
+                            if (bid[0] == '\0') {
+                                char info_p[1024];
+                                snprintf(info_p, sizeof(info_p), "%s/%s/Info.plist", broot, se->d_name);
+                                read_bundle_id_from_info_plist(info_p, bid, sizeof(bid));
+                            }
+                            if (bid[0] != '\0' &&
+                                strncmp(bid, "com.fakeinfo.", 13) != 0 &&
+                                strncmp(bid, "com.ienthach.", 13) != 0 &&
+                                strcmp(bid, "com.local.fakeprobehelper") != 0 &&
+                                found_cnt < 64) {
+                                snprintf(found_bids[found_cnt++], 256, "%s", bid);
+                            }
+                        }
+                    }
+                }
+                closedir(sub);
+            }
+            closedir(d);
+        }
+        for (int i = 0; i < found_cnt; i++) {
+            for (int j = i + 1; j < found_cnt; j++) {
+                if (strcmp(found_bids[i], found_bids[j]) > 0) {
+                    char swp[256];
+                    snprintf(swp, sizeof(swp), "%s", found_bids[i]);
+                    snprintf(found_bids[i], 256, "%s", found_bids[j]);
+                    snprintf(found_bids[j], 256, "%s", swp);
+                }
+            }
+            csv_add_or_remove_exact(out_reset, r_sz, found_bids[i], 1);
+        }
+    }
+
+    if (out_ret && ret_sz > 0) {
+        FILE *fp = fopen(MANAGED_APPS_PRO_JSON, "r");
+        if (fp) {
+            char pbuf[8192];
+            size_t prd = fread(pbuf, 1, sizeof(pbuf) - 1, fp);
+            pbuf[prd] = '\0';
+            fclose(fp);
+            extract_json_array_csv(pbuf, "retention_apps", out_ret, ret_sz);
+        }
+    }
+}
+
 static int write_managed_apps_json(const char *reset_csv, const char *retention_csv) {
     ensure_dir_exists("/private/var/mobile/Media/DelInfo");
-    FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "w");
+    FILE *fa = fopen(MANAGED_APPS_WK_JSON, "w");
     if (!fa) return -1;
     fprintf(fa, "{\"status\":\"success\",\"reset_apps\":[");
     csv_to_json_array_elements(reset_csv, fa);
     fprintf(fa, "],\"retention_apps\":[");
-    csv_to_json_array_elements(retention_csv ? retention_csv : reset_csv, fa);
+    csv_to_json_array_elements(retention_csv ? retention_csv : "", fa);
     fprintf(fa, "]}");
     fclose(fa);
-    chmod("/private/var/mobile/Media/DelInfo/managed_apps.json", 0666);
-    chown("/private/var/mobile/Media/DelInfo/managed_apps.json", 501, 501);
+    chmod(MANAGED_APPS_WK_JSON, 0666);
+    chown(MANAGED_APPS_WK_JSON, 501, 501);
     return 0;
 }
 
@@ -975,13 +1074,13 @@ static int get_apps_from_plist(const char *plist_path, char *out_json, size_t ou
         snprintf(tpl_plist, sizeof(tpl_plist), "%s/XoainfoConfig/com.ienthach.XoaInfoConfig.plist", get_delinfo_bundle_dir());
         fg_id dict = load_or_create_mutable_plist(plist_path, tpl_plist);
         if (dict) {
-            nsdict_get_array_csv(dict, "ListAppReset", reset_csv, sizeof(reset_csv));
-            nsdict_get_array_csv(dict, "ListAppRetention", ret_csv, sizeof(ret_csv));
+            nsdict_get_array_csv(dict, PLIST_KEY_RESET_WK, reset_csv, sizeof(reset_csv));
+            nsdict_get_array_csv(dict, PLIST_KEY_RET_WK, ret_csv, sizeof(ret_csv));
         }
         if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
     }
 
-    char jb[8192] = "{\"status\":\"success\",\"ListAppReset\":[";
+    char jb[8192] = "{\"status\":\"success\",\"reset_apps\":[";
     if (reset_csv[0]) {
         char tmp[4096];
         snprintf(tmp, sizeof(tmp), "%s", reset_csv);
@@ -995,7 +1094,7 @@ static int get_apps_from_plist(const char *plist_path, char *out_json, size_t ou
             tk = strtok_r(NULL, ",", &sp);
         }
     }
-    strcat(jb, "],\"ListAppRetention\":[");
+    strcat(jb, "],\"retention_apps\":[");
     if (ret_csv[0]) {
         char tmp[4096];
         snprintf(tmp, sizeof(tmp), "%s", ret_csv);
@@ -1027,15 +1126,14 @@ static int update_app_lists_in_plist(const char *plist_path, const char *reset_c
     if (dict) {
         if (reset_csv != NULL) {
             fg_id r_arr = nsarray_from_csv(reset_csv);
-            if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
+            if (r_arr) nsdict_set_obj(dict, PLIST_KEY_RESET_WK, r_arr);
             fg_id ig = build_ignore_apps_dict(reset_csv, dict);
             if (ig) nsdict_set_obj(dict, "ListIgnoreApps", ig);
         }
         if (retention_csv != NULL) {
             fg_id ret_arr = nsarray_from_csv(retention_csv);
             if (ret_arr) {
-                nsdict_set_obj(dict, "ListAppRetention", ret_arr);
-                nsdict_set_obj(dict, "XoaInfoDAccessAppRRS", ret_arr);
+                nsdict_set_obj(dict, PLIST_KEY_RET_WK, ret_arr);
             }
         }
         rc = save_nsdict_as_binary_plist(dict, plist_path);
@@ -1077,26 +1175,24 @@ static void read_managed_apps_csv(char *out_reset, size_t r_sz, char *out_ret, s
     if (out_reset && r_sz > 0) out_reset[0] = '\0';
     if (out_ret && ret_sz > 0) out_ret[0] = '\0';
 
-    FILE *fa = fopen("/private/var/mobile/Media/DelInfo/managed_apps.json", "r");
+    FILE *fa = fopen(MANAGED_APPS_WK_JSON, "r");
     if (fa) {
         char jbuf[8192];
         size_t rd = fread(jbuf, 1, sizeof(jbuf) - 1, fa);
         jbuf[rd] = '\0';
         fclose(fa);
-        if (out_reset) extract_json_array_csv(jbuf, "reset_apps", out_reset, r_sz);
-        if (out_ret)   extract_json_array_csv(jbuf, "retention_apps", out_ret, ret_sz);
-        if ((out_reset && out_reset[0]) || (out_ret && out_ret[0])) return;
+        if (rd > 0) {
+            if (out_reset) extract_json_array_csv(jbuf, "reset_apps", out_reset, r_sz);
+            if (out_ret)   extract_json_array_csv(jbuf, "retention_apps", out_ret, ret_sz);
+            return;
+        }
     }
 
-    if (init_foundation_objc()) {
-        void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
-        fg_id dict = load_or_create_mutable_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", NULL);
-        if (dict) {
-            if (out_reset) nsdict_get_array_csv(dict, "ListAppReset", out_reset, r_sz);
-            if (out_ret)   nsdict_get_array_csv(dict, "ListAppRetention", out_ret, ret_sz);
-        }
-        if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
-    }
+    char seeded_r[4096] = {0}, seeded_ret[4096] = {0};
+    seed_wk_apps_from_injected_cds(seeded_r, sizeof(seeded_r), seeded_ret, sizeof(seeded_ret));
+    write_managed_apps_json(seeded_r, seeded_ret);
+    if (out_reset && r_sz > 0) snprintf(out_reset, r_sz, "%s", seeded_r);
+    if (out_ret && ret_sz > 0) snprintf(out_ret, ret_sz, "%s", seeded_ret);
 }
 
 static void csv_add_or_remove_exact(char *csv, size_t max_sz, const char *bid, int is_add) {
@@ -1139,7 +1235,6 @@ static void modify_single_app_in_managed_lists(const char *bundle_id, int is_add
     char r_csv[4096] = {0}, ret_csv[4096] = {0};
     read_managed_apps_csv(r_csv, sizeof(r_csv), ret_csv, sizeof(ret_csv));
     csv_add_or_remove_exact(r_csv, sizeof(r_csv), bundle_id, is_add);
-    csv_add_or_remove_exact(ret_csv, sizeof(ret_csv), bundle_id, is_add);
     write_managed_apps_json(r_csv, ret_csv);
     update_app_lists_in_plist("/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist", r_csv, ret_csv);
 }
@@ -2195,17 +2290,19 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             }
             if (pruned_ret[0] && strcmp(pruned_ret, cur_ret) != 0) {
                 fg_id ret_arr = nsarray_from_csv(pruned_ret);
-                if (ret_arr) nsdict_set_obj(dict, "ListAppRetention", ret_arr);
+                if (ret_arr) nsdict_set_obj(dict, PLIST_KEY_RET_WK, ret_arr);
                 write_managed_apps_json(apps, pruned_ret);
             } else if (strcmp(pruned_r, apps) == 0) {
-                write_managed_apps_json(apps, pruned_ret[0] ? pruned_ret : apps);
+                write_managed_apps_json(apps, pruned_ret[0] ? pruned_ret : cur_ret);
             }
+        } else {
+            write_managed_apps_json(apps, "");
         }
     }
 
-    // Set ListAppReset and ListIgnoreApps (DO NOT overwrite ListAppRetention!)
+    // Set ListAppResetWK and ListIgnoreApps (DO NOT overwrite FakeInfo Pro's ListAppReset / ListAppRetention!)
     fg_id r_arr = nsarray_from_csv(apps);
-    if (r_arr) nsdict_set_obj(dict, "ListAppReset", r_arr);
+    if (r_arr) nsdict_set_obj(dict, PLIST_KEY_RESET_WK, r_arr);
     fg_id ig_dict = build_ignore_apps_dict(apps, dict);
     if (ig_dict) nsdict_set_obj(dict, "ListIgnoreApps", ig_dict);
 
@@ -2251,21 +2348,28 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
             char cfg_dir1[512];
             snprintf(cfg_dir1, sizeof(cfg_dir1), "%s/Library/Caches/.cdscfg", container_p);
 
-            int should_write = 0;
-            if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid))) {
-                should_write = 1;
-            }
-            if (!should_write && bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0 && strncmp(bid, "com.fakeinfo.", 13) != 0) {
+            int has_cds = 0;
+            int has_legacy_xoa = 0;
+            if (bid[0] != '\0' && strncmp(bid, "com.apple.", 10) != 0 && strncmp(bid, "com.ienthach.", 13) != 0 && strncmp(bid, "com.fakeinfo.", 13) != 0) {
                 char bp_chk[512] = {0};
                 if (resolve_ios_app_paths(bid, bp_chk, sizeof(bp_chk), NULL, 0, NULL, 0, NULL) == 0 && bp_chk[0]) {
                     char dy0[600], dy1[600], dy2[600];
                     snprintf(dy0, sizeof(dy0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bp_chk);
                     snprintf(dy1, sizeof(dy1), "%s/Frameworks/XoaInfo.dylib", bp_chk);
                     snprintf(dy2, sizeof(dy2), "%s/Frameworks/FakeInfo.dylib", bp_chk);
-                    if (access(dy0, F_OK) == 0 || access(dy1, F_OK) == 0 || access(dy2, F_OK) == 0) {
-                        should_write = 1;
-                    }
+                    has_cds = (access(dy0, F_OK) == 0);
+                    has_legacy_xoa = (access(dy1, F_OK) == 0 || access(dy2, F_OK) == 0);
                 }
+            }
+
+            // Protect FakeInfo Pro (XoaInfo.dylib) containers from Documents/XoainfoConfig wipe
+            if (has_legacy_xoa && !has_cds && !csv_contains_exact_bid(apps, bid)) {
+                continue;
+            }
+
+            int should_write = 0;
+            if (bid[0] != '\0' && (csv_contains_exact_bid(apps, bid) || csv_contains_exact_bid(ret_apps_csv, bid) || has_cds)) {
+                should_write = 1;
             }
 
             if (should_write) {
