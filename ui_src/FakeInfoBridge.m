@@ -3,6 +3,10 @@
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <errno.h>
 
 extern char **environ;
 
@@ -36,6 +40,8 @@ extern char **environ;
             });
             return;
         }
+        fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+        fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
 
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
@@ -241,6 +247,8 @@ extern char **environ;
             });
             return;
         }
+        fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+        fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
 
         // Build envp with isolated HOME + CFFIXED_USER_HOME
         NSMutableArray<NSString *> *envList = [NSMutableArray array];
@@ -279,11 +287,34 @@ extern char **environ;
         free(envp);
 
         NSMutableData *outData = [NSMutableData data];
+        BOOL timedOut = NO;
         if (rc == 0 && pid > 0) {
+            int fl = fcntl(pipefd[0], F_GETFL, 0);
+            if (fl >= 0) fcntl(pipefd[0], F_SETFL, fl | O_NONBLOCK);
+            CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 6.0;
             char buf[4096];
-            ssize_t n;
-            while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
-                [outData appendBytes:buf length:(NSUInteger)n];
+            while (1) {
+                double remMs = (deadline - CFAbsoluteTimeGetCurrent()) * 1000.0;
+                if (remMs <= 0.0) {
+                    timedOut = YES;
+                    kill(pid, SIGKILL);
+                    break;
+                }
+                struct pollfd pfd;
+                pfd.fd = pipefd[0];
+                pfd.events = POLLIN | POLLHUP;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, (int)(remMs > 250.0 ? 250 : remMs));
+                if (pr > 0) {
+                    ssize_t n = read(pipefd[0], buf, sizeof(buf));
+                    if (n > 0) {
+                        [outData appendBytes:buf length:(NSUInteger)n];
+                    } else if (n == 0) {
+                        break;
+                    }
+                } else if (pr < 0 && errno != EINTR) {
+                    break;
+                }
             }
             int status = 0;
             waitpid(pid, &status, 0);
@@ -312,7 +343,10 @@ extern char **environ;
         if (rc != 0) {
             finalErr = [NSError errorWithDomain:@"FakeInfo" code:rc userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"posix_spawn FakeProbeHelper lỗi %d", rc]}];
         } else if (!parsed) {
-            finalErr = jsonErr ?: [NSError errorWithDomain:@"FakeInfo" code:-12 userInfo:@{NSLocalizedDescriptionKey: raw.length > 0 ? raw : @"FakeProbeHelper không trả JSON"}];
+            NSString *reason = timedOut
+                ? [NSString stringWithFormat:@"FakeProbeHelper quá thời gian (6s): %@", raw]
+                : (raw.length > 0 ? raw : @"FakeProbeHelper không trả JSON");
+            finalErr = jsonErr ?: [NSError errorWithDomain:@"FakeInfo" code:-12 userInfo:@{NSLocalizedDescriptionKey: reason}];
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{

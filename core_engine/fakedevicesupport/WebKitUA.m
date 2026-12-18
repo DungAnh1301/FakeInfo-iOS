@@ -392,14 +392,14 @@ void cds_install_webkit_ua_hooks(void) {
     g_ns_def_ua_key = CDS_NS(K_WK_DEFUA);
 
     if (cds_wk_screen_active()) {
-        Class uccCls = [WKUserContentController class];
+        Class uccCls = objc_getClass("WKUserContentController");
         if (uccCls) {
             g_orig_ucc_user_scripts = cds_wk_hook_inst(uccCls, @selector(userScripts), (IMP)imp_ucc_user_scripts);
             g_orig_ucc_remove_all   = cds_wk_hook_inst(uccCls, @selector(removeAllUserScripts), (IMP)imp_ucc_remove_all);
         }
     }
 
-    Class wkCls = [WKWebView class];
+    Class wkCls = objc_getClass("WKWebView");
     /* Install getter/setter IMPs first so init hooks can invoke g_orig_wk_get_ua / g_orig_wk_set_ua */
     g_orig_wk_get_ua     = cds_wk_hook_inst(wkCls, @selector(customUserAgent), (IMP)imp_wk_get_ua);
     g_orig_wk_set_ua     = cds_wk_hook_inst(wkCls, @selector(setCustomUserAgent:), (IMP)imp_wk_set_ua);
@@ -421,21 +421,23 @@ void cds_install_webkit_ua_hooks(void) {
                                            (IMP)imp_wk_async);
     }
 
-    Class udCls = [NSUserDefaults class];
+    Class udCls = objc_getClass("NSUserDefaults");
     g_orig_ud_set_obj = cds_wk_hook_inst(udCls, @selector(setObject:forKey:), (IMP)imp_ud_set_obj);
     g_orig_ud_set_val = cds_wk_hook_inst(udCls, @selector(setValue:forKey:), (IMP)imp_ud_set_val);
     g_orig_ud_obj_key = cds_wk_hook_inst(udCls, @selector(objectForKey:), (IMP)imp_ud_obj_key);
     g_orig_ud_str_key = cds_wk_hook_inst(udCls, @selector(stringForKey:), (IMP)imp_ud_str_key);
 
     if (g_ns_awe_ua_key.length > 0 && g_orig_ud_str_key && g_orig_ud_set_obj) {
-        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-        NSString *existing = ((ud_get_str_fn)g_orig_ud_str_key)(ud, @selector(stringForKey:), g_ns_awe_ua_key);
-        if (existing.length > 0) {
-            NSString *rw = cds_rewrite_ua(existing);
-            if (![rw isEqualToString:existing]) {
-                ((ud_set_fn)g_orig_ud_set_obj)(ud, @selector(setObject:forKey:), rw, g_ns_awe_ua_key);
-                [ud synchronize];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            NSString *existing = ((ud_get_str_fn)g_orig_ud_str_key)(ud, @selector(stringForKey:), g_ns_awe_ua_key);
+            if (existing.length > 0) {
+                NSString *rw = cds_rewrite_ua(existing);
+                if (![rw isEqualToString:existing]) {
+                    ((ud_set_fn)g_orig_ud_set_obj)(ud, @selector(setObject:forKey:), rw, g_ns_awe_ua_key);
+                    [ud synchronize];
+                }
             }
-        }
+        });
     }
 }

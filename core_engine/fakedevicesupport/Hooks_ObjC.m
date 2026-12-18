@@ -2934,14 +2934,14 @@ void cds_install_objc_hooks(void) {
     if (!g_cds_cfg.enabled) return;
 
     /* UIDevice (identifierForVendor is 100% unhooked native lsd like XoaInfo.dylib) */
-    Class devCls = [UIDevice class];
+    Class devCls = objc_getClass("UIDevice");
     g_orig_dev_name   = cds_hook_inst(devCls, @selector(name), (IMP)imp_dev_name);
     g_orig_dev_sysver = cds_hook_inst(devCls, @selector(systemVersion), (IMP)imp_dev_sysver);
     g_orig_dev_batlvl = cds_hook_inst(devCls, @selector(batteryLevel), (IMP)imp_dev_batlvl);
     g_orig_dev_batst  = cds_hook_inst(devCls, @selector(batteryState), (IMP)imp_dev_batst);
 
     /* NSProcessInfo */
-    Class piCls = [NSProcessInfo class];
+    Class piCls = objc_getClass("NSProcessInfo");
     g_orig_pi_osver    = cds_hook_inst(piCls, @selector(operatingSystemVersion), (IMP)imp_pi_osver);
     g_orig_pi_osverstr = cds_hook_inst(piCls, @selector(operatingSystemVersionString), (IMP)imp_pi_osverstr);
     g_orig_pi_procs    = cds_hook_inst(piCls, @selector(processorCount), (IMP)imp_pi_procs);
@@ -2954,10 +2954,10 @@ void cds_install_objc_hooks(void) {
     }
 
     /* UIApplication URL scheme stealth */
-    g_orig_app_canopen = cds_hook_inst([UIApplication class], @selector(canOpenURL:), (IMP)imp_app_canopen);
+    g_orig_app_canopen = cds_hook_inst(objc_getClass("UIApplication"), @selector(canOpenURL:), (IMP)imp_app_canopen);
 
     /* UIScreen.brightness, isCaptured & maximumFramesPerSecond always active to match profile */
-    Class scrBaseCls = [UIScreen class];
+    Class scrBaseCls = objc_getClass("UIScreen");
     g_orig_scr_brightness = cds_hook_inst(scrBaseCls, @selector(brightness), (IMP)imp_scr_brightness);
     if (@available(iOS 11.0, *)) {
         g_orig_scr_captured = cds_hook_inst(scrBaseCls, @selector(isCaptured), (IMP)imp_scr_captured);
@@ -2968,7 +2968,7 @@ void cds_install_objc_hooks(void) {
 
     /* UIScreen, UIWindow Virtual Viewport Downscale (fits SE 2 like XoaInfo.app), UITouch & UIKeyboard */
     if (g_cds_cfg.optFakeScreenSize) {
-        Class scrCls = [UIScreen class];
+        Class scrCls = scrBaseCls;
         g_orig_scr_bounds   = cds_hook_inst(scrCls, @selector(bounds), (IMP)imp_scr_bounds);
         g_orig_scr_scale    = cds_hook_inst(scrCls, @selector(scale), (IMP)imp_scr_scale);
         g_orig_scr_nbounds  = cds_hook_inst(scrCls, @selector(nativeBounds), (IMP)imp_scr_nbounds);
@@ -2980,37 +2980,37 @@ void cds_install_objc_hooks(void) {
             g_orig_scr_maxfps = cds_hook_inst(scrCls, @selector(maximumFramesPerSecond), (IMP)imp_scr_maxfps);
         }
 
-        Class modeCls = [UIScreenMode class];
+        Class modeCls = objc_getClass("UIScreenMode");
         if (modeCls) {
             g_orig_scrmode_size = cds_hook_inst(modeCls, @selector(size), (IMP)imp_scrmode_size);
         }
 
-        cds_hook_coord_space_cls(NSClassFromString(@"_UIScreenFixedCoordinateSpace"));
-        cds_hook_coord_space_cls(NSClassFromString(@"_UIWindowSceneCoordinateSpace"));
+        cds_hook_coord_space_cls(objc_getClass("_UIScreenFixedCoordinateSpace"));
+        cds_hook_coord_space_cls(objc_getClass("_UIWindowSceneCoordinateSpace"));
 
         if (@available(iOS 13.0, *)) {
-            Class wsceneCls = [UIWindowScene class];
+            Class wsceneCls = objc_getClass("UIWindowScene");
             if (wsceneCls) {
                 g_orig_wscene_coord = cds_hook_inst(wsceneCls, @selector(coordinateSpace), (IMP)imp_wscene_coord);
             }
-            Class sbmCls = NSClassFromString(@"UIStatusBarManager");
+            Class sbmCls = objc_getClass("UIStatusBarManager");
             if (sbmCls) {
                 g_orig_sbm_frame = cds_hook_inst(sbmCls, @selector(statusBarFrame), (IMP)imp_sbm_frame);
             }
         }
-        g_orig_app_sbframe = cds_hook_inst([UIApplication class], @selector(statusBarFrame), (IMP)imp_app_sbframe);
+        g_orig_app_sbframe = cds_hook_inst(objc_getClass("UIApplication"), @selector(statusBarFrame), (IMP)imp_app_sbframe);
 
-        g_cls_text_effects_win = NSClassFromString(@"UITextEffectsWindow");
-        g_cls_remote_kb_win    = NSClassFromString(@"UIRemoteKeyboardWindow");
-        g_cls_sb_win           = NSClassFromString(@"UIStatusBarWindow");
-        g_cls_priv_sb_win      = NSClassFromString(@"_UIStatusBarWindow");
-        Class winCls  = [UIWindow class];
-        Class viewCls = [UIView class];
+        g_cls_text_effects_win = objc_getClass("UITextEffectsWindow");
+        g_cls_remote_kb_win    = objc_getClass("UIRemoteKeyboardWindow");
+        g_cls_sb_win           = objc_getClass("UIStatusBarWindow");
+        g_cls_priv_sb_win      = objc_getClass("_UIStatusBarWindow");
+        Class winCls  = objc_getClass("UIWindow");
+        Class viewCls = objc_getClass("UIView");
         g_win_cls  = winCls;
         g_view_cls = viewCls;
-        g_vc_cls   = [UIViewController class];
+        g_vc_cls   = objc_getClass("UIViewController");
         if (winCls) {
-            g_cls_win_layer = [winCls layerClass];
+            g_cls_win_layer = objc_getClass("_UIWindowLayer");
             g_orig_win_frame        = cds_hook_inst(winCls, @selector(frame), (IMP)imp_win_frame);
             g_orig_win_bounds       = cds_hook_inst(winCls, @selector(bounds), (IMP)imp_win_bounds);
             g_orig_win_setframe     = cds_hook_inst(winCls, @selector(setFrame:), (IMP)imp_win_setframe);
@@ -3087,7 +3087,7 @@ void cds_install_objc_hooks(void) {
             g_orig_layer_cscale   = cds_hook_inst(layerCls, @selector(contentsScale), (IMP)imp_layer_cscale);
         }
 
-        Class touchCls = [UITouch class];
+        Class touchCls = objc_getClass("UITouch");
         if (touchCls) {
             g_orig_touch_loc           = cds_hook_inst(touchCls, @selector(locationInView:), (IMP)imp_touch_loc);
             g_orig_touch_prev_loc      = cds_hook_inst(touchCls, @selector(previousLocationInView:), (IMP)imp_touch_prev_loc);
@@ -3095,13 +3095,13 @@ void cds_install_objc_hooks(void) {
             g_orig_touch_prec_prev_loc = cds_hook_inst(touchCls, @selector(precisePreviousLocationInView:), (IMP)imp_touch_prec_prev_loc);
         }
 
-        Class tcCls = [UITraitCollection class];
+        Class tcCls = objc_getClass("UITraitCollection");
         if (tcCls) {
             g_orig_tc_dispscale = cds_hook_inst(tcCls, @selector(displayScale), (IMP)imp_tc_dispscale);
         }
     }
 
-    /* Metal GPU spoofing (active under optFakeModel even when optFakeScreenSize == NO) */
+    /* Metal GPU spoofing (hooked lazily on first MTLCreateSystemDefaultDevice / MTLCopyAllDevices call) */
     if (g_cds_cfg.optFakeModel) {
         char mtl_lib[64] = {0};
         CDS_DEC_BUF(mtl_lib, K_LIB_METAL);
@@ -3133,13 +3133,6 @@ void cds_install_objc_hooks(void) {
             }
             if (mtl_rcnt > 0) {
                 cds_rebind_symbols(mtl_rebinds, mtl_rcnt);
-            }
-            if (g_orig_mtl_default) {
-                void *dev0 = g_orig_mtl_default();
-                if (dev0) {
-                    cds_hook_mtl_device_cls_once(object_getClass((__bridge id)dev0));
-                    CFRelease(dev0);
-                }
             }
         }
     }

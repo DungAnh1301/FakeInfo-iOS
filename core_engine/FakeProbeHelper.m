@@ -3,6 +3,7 @@
 #import <CoreTelephony/CTCarrier.h>
 #import <AdSupport/AdSupport.h>
 #import <SystemConfiguration/CaptiveNetwork.h>
+#import <objc/runtime.h>
 #include <sys/utsname.h>
 #include <sys/sysctl.h>
 #include <ifaddrs.h>
@@ -180,6 +181,42 @@ int main(int argc, char *argv[]) {
         }
         if (![cfg isKindOfClass:[NSDictionary class]]) cfg = @{};
 
+        // Read live lsdidentifiers.plist (IDFA & TikTok IDFV) before dlopen activates sandbox filters
+        NSString *liveLsdIDFA = @"00000000-0000-0000-0000-000000000000";
+        NSString *liveLsdIDFV = @"(chưa mở app / sẵn sàng cấp mới)";
+        {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *sysGrpRoot = @"/private/var/containers/Shared/SystemGroup";
+            NSArray *grps = [fm contentsOfDirectoryAtPath:sysGrpRoot error:nil];
+            for (NSString *g in grps) {
+                NSString *cand = [[sysGrpRoot stringByAppendingPathComponent:g] stringByAppendingPathComponent:@"Library/Caches/com.apple.lsdidentifiers.plist"];
+                if ([fm isReadableFileAtPath:cand]) {
+                    NSDictionary *lsd = [NSDictionary dictionaryWithContentsOfFile:cand];
+                    if ([lsd isKindOfClass:[NSDictionary class]]) {
+                        if ([lsd[@"LSAdvertiserIdentifier"] isKindOfClass:[NSString class]]) {
+                            liveLsdIDFA = lsd[@"LSAdvertiserIdentifier"];
+                        }
+                        NSDictionary *vendors = lsd[@"LSVendors"];
+                        if ([vendors isKindOfClass:[NSDictionary class]]) {
+                            for (NSString *vk in vendors) {
+                                if ([vk rangeOfString:@"zhiliaoapp"].location != NSNotFound ||
+                                    [vk rangeOfString:@"musically"].location != NSNotFound ||
+                                    [vk rangeOfString:@"MJ797D8U6F"].location != NSNotFound ||
+                                    [vk rangeOfString:@"ss.iphone"].location != NSNotFound) {
+                                    NSDictionary *vd = vendors[vk];
+                                    if ([vd isKindOfClass:[NSDictionary class]] && [vd[@"LSVendorIdentifier"] isKindOfClass:[NSString class]]) {
+                                        liveLsdIDFV = vd[@"LSVendorIdentifier"];
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
         BOOL dylibLoaded = NO;
         NSString *dylibErr = @"";
         if (dylibPath) {
@@ -227,22 +264,29 @@ int main(int argc, char *argv[]) {
         addRow(rows, gKernel, @"sysctl hw.memsize (GB)", [NSString stringWithFormat:@"%lld", memGB], E(@"fakeMemorySize"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.boottime", [NSString stringWithFormat:@"%lld", sysctlBootTime()], E(@"fakeBootTimeInterval"), @"int_near");
 
-        // Group 2: UIDevice & Screen
+        // Group 2: UIDevice & Screen (headless-safe: no +[UIScreen mainScreen] FBSDisplayMonitor XPC block)
         NSString *gDev = @"UIDevice & Màn hình";
         UIDevice *dev = [UIDevice currentDevice];
-        dev.batteryMonitoringEnabled = YES;
         addRow(rows, gDev, @"UIDevice.name", dev.name, E(@"fakeName"), @"exact");
         addRow(rows, gDev, @"UIDevice.systemVersion", dev.systemVersion, E(@"fakeVersion"), @"exact");
-        addRow(rows, gDev, @"UIDevice.identifierForVendor", dev.identifierForVendor.UUIDString ?: @"(nil)", @"-", @"info");
+        addRow(rows, gDev, @"LaunchServices.IDFV (TikTok)", liveLsdIDFV, @"-", @"info");
         addRow(rows, gDev, @"UIDevice.batteryLevel", [NSString stringWithFormat:@"%.2f", dev.batteryLevel], E(@"fakeBatteryLevel"), @"contains");
         addRow(rows, gDev, @"UIDevice.batteryState", [NSString stringWithFormat:@"%ld", (long)dev.batteryState], E(@"fakeBatteryState"), @"exact");
-        CGRect sb = [UIScreen mainScreen].bounds;
-        if (sb.size.width > 0 && sb.size.height > 0) {
+        {
             NSString *optScrVal = [E(@"optionFakeScreenSize") uppercaseString];
-            NSString *scrMode = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]) ? @"exact" : @"info";
-            addRow(rows, gDev, @"UIScreen.width", [NSString stringWithFormat:@"%.0f", sb.size.width], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenWidth") : @"-", scrMode);
-            addRow(rows, gDev, @"UIScreen.height", [NSString stringWithFormat:@"%.0f", sb.size.height], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenHeigh") : @"-", scrMode);
-            addRow(rows, gDev, @"UIScreen.scale", [NSString stringWithFormat:@"%.0f", [UIScreen mainScreen].scale], [scrMode isEqualToString:@"exact"] ? E(@"fakeScreenScale") : @"-", scrMode);
+            BOOL isScrOn = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]);
+            Class scrCls = objc_getClass("UIScreen");
+            if (isScrOn && scrCls) {
+                Method mb = class_getInstanceMethod(scrCls, @selector(bounds));
+                Method ms = class_getInstanceMethod(scrCls, @selector(scale));
+                CGRect sb = mb ? ((CGRect (*)(id, SEL))method_getImplementation(mb))(nil, @selector(bounds)) : CGRectZero;
+                CGFloat sc = ms ? ((CGFloat (*)(id, SEL))method_getImplementation(ms))(nil, @selector(scale)) : 0.0;
+                addRow(rows, gDev, @"UIScreen.width", [NSString stringWithFormat:@"%.0f", sb.size.width], E(@"fakeScreenWidth"), @"exact");
+                addRow(rows, gDev, @"UIScreen.height", [NSString stringWithFormat:@"%.0f", sb.size.height], E(@"fakeScreenHeigh"), @"exact");
+                addRow(rows, gDev, @"UIScreen.scale", [NSString stringWithFormat:@"%.0f", sc], E(@"fakeScreenScale"), @"exact");
+            } else {
+                addRow(rows, gDev, @"UIScreen (Fake màn hình = OFF)", @"375x667 @2x (Màn thật SE 2)", @"-", @"info");
+            }
         }
 
         // Group 3: Telephony / Carrier
@@ -270,7 +314,7 @@ int main(int argc, char *argv[]) {
         addRow(rows, gNet, @"getifaddrs IPv6 (awdl0)", net[@"awdl6"] ?: @"(none)", E(@"fakeIPawdv6"), @"contains");
         addRow(rows, gNet, @"Wi-Fi SSID", net[@"ssid"] ?: @"(nil)", E(@"fakeSSID"), @"exact");
         addRow(rows, gNet, @"Wi-Fi BSSID", net[@"bssid"] ?: @"(nil)", E(@"fakeBSSID"), @"exact");
-        addRow(rows, gNet, @"ASIdentifierManager.IDFA", [[ASIdentifierManager sharedManager].advertisingIdentifier UUIDString] ?: @"(nil)", @"-", @"info");
+        addRow(rows, gNet, @"LaunchServices.IDFA", liveLsdIDFA, @"-", @"info");
 
         NSString *cfnVer = [NSBundle bundleWithIdentifier:@"com.apple.CFNetwork"].infoDictionary[@"CFBundleVersion"] ?: @"(nil)";
         NSString *wkVer = [NSBundle bundleWithIdentifier:@"com.apple.WebKit"].infoDictionary[@"CFBundleVersion"] ?: @"(nil)";
