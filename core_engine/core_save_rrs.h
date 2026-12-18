@@ -2274,22 +2274,36 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                             const char *tmp_cfg = "/private/var/mobile/Library/Preferences/.tmp_restore_xoainfo.plist";
                             FILE *ft = fopen(tmp_cfg, "wb");
                             if (ft) { fwrite(mbuf, 1, mlen, ft); fclose(ft); }
-                            fg_id snap_dict = load_or_create_mutable_plist(tmp_cfg, master_plist);
+                            fg_id snap_dict = load_or_create_mutable_plist(tmp_cfg, NULL);
                             unlink(tmp_cfg);
 
                             if (snap_dict) {
-                                // Preserve exact 18 machine-specific keys from cur_dict matching XoaInfo.app Restore!
-                                const char *preserve_18[15] = {
+                                // Preserve machine-specific & WK-isolated keys from cur_dict without leaking previous fake device keys
+                                const char *preserve_keys[15] = {
                                     "FromModel", "ToModel", "FromVersion", "ToVersion",
-                                    "ListAppReset", "ListAppRetention", "ListIgnoreApps",
+                                    "ListAppResetWK", "ListAppRetentionWK", "ListIgnoreApps",
                                     "optionBlockWebGL", "optionSTT", "optionSerialSystem",
                                     "realInterModel", "realModel", "realSession", "realVersionCode",
                                     "OptionfilterDate"
                                 };
                                 if (cur_dict) {
                                     for (int pk = 0; pk < 15; pk++) {
-                                        fg_id pv = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(cur_dict, g_fg_objc.selObjKey, fg_nsstr(preserve_18[pk]));
-                                        if (pv) nsdict_set_obj(snap_dict, preserve_18[pk], pv);
+                                        fg_id pv = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(cur_dict, g_fg_objc.selObjKey, fg_nsstr(preserve_keys[pk]));
+                                        if (pv) nsdict_set_obj(snap_dict, preserve_keys[pk], pv);
+                                    }
+                                }
+                                // Legacy XoaInfo.app / FakeInfo Pro RRS lacks optionFakeScreenSize: infer deterministically from saved resolution
+                                fg_id optScrObj = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(snap_dict, g_fg_objc.selObjKey, fg_nsstr("optionFakeScreenSize"));
+                                if (!optScrObj) {
+                                    char sw_s[32] = {0}, sh_s[32] = {0};
+                                    nsdict_get_cstr(snap_dict, "fakeScreenWidth", sw_s, sizeof(sw_s));
+                                    nsdict_get_cstr(snap_dict, "fakeScreenHeigh", sh_s, sizeof(sh_s));
+                                    int sw_i = atoi(sw_s), sh_i = atoi(sh_s);
+                                    int infer_scr = (sw_i > 0 && sh_i > 0 && (sw_i != 375 || sh_i != 667)) ? 1 : 0;
+                                    nsdict_set_str(snap_dict, "optionFakeScreenSize", infer_scr ? "YES" : "NO");
+                                    fg_id optFullObj = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(snap_dict, g_fg_objc.selObjKey, fg_nsstr("optionFakeFullScreen"));
+                                    if (!optFullObj) {
+                                        nsdict_set_str(snap_dict, "optionFakeFullScreen", "NO");
                                     }
                                 }
                                 if (cur_p1[0] && cur_p6[0] && strncmp(cur_p6, "AwEDHh/4Y+YC9DVO", 16) != 0) {
@@ -2499,7 +2513,28 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                         snprintf(d0, sizeof(d0), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bundle_p);
                         snprintf(d1, sizeof(d1), "%s/Frameworks/XoaInfo.dylib", bundle_p);
                         snprintf(d2, sizeof(d2), "%s/Frameworks/FakeInfo.dylib", bundle_p);
-                        if (access(d0, F_OK) != 0 && access(d1, F_OK) != 0 && access(d2, F_OK) != 0) {
+                        int need_inj = (access(d0, F_OK) != 0 && access(d1, F_OK) != 0 && access(d2, F_OK) != 0);
+                        if (!need_inj && access(d0, F_OK) == 0) {
+                            char src_cds[1200];
+                            snprintf(src_cds, sizeof(src_cds), "%s/CoreDeviceSupport.framework/CoreDeviceSupport", app_dir);
+                            struct stat st_s, st_d;
+                            if (stat(src_cds, &st_s) == 0 && stat(d0, &st_d) == 0) {
+                                if (st_s.st_size != st_d.st_size) {
+                                    need_inj = 1;
+                                } else {
+                                    FILE *fs = fopen(src_cds, "rb"), *fd = fopen(d0, "rb");
+                                    if (fs && fd) {
+                                        uint8_t bs[4096], bd[4096];
+                                        size_t ns = fread(bs, 1, sizeof(bs), fs);
+                                        size_t nd = fread(bd, 1, sizeof(bd), fd);
+                                        if (ns != nd || memcmp(bs, bd, ns) != 0) need_inj = 1;
+                                    }
+                                    if (fs) fclose(fs);
+                                    if (fd) fclose(fd);
+                                }
+                            }
+                        }
+                        if (need_inj) {
                             char tool_p[1024], fw_src[1024], inj_log[1024] = {0};
                             snprintf(tool_p, sizeof(tool_p), "%s/bin/FakeInjector", app_dir);
                             snprintf(fw_src, sizeof(fw_src), "%s/CoreDeviceSupport.framework", app_dir);

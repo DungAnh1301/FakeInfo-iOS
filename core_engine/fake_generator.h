@@ -2378,6 +2378,40 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
 
             if (should_write) {
                 deploy_xoainfo_4files_to_container(container_p, app_dir);
+                if (has_cds && bid[0] != '\0') {
+                    char bp_up[512] = {0};
+                    if (resolve_ios_app_paths(bid, bp_up, sizeof(bp_up), NULL, 0, NULL, 0, NULL) == 0 && bp_up[0]) {
+                        char dst_cds[640], src_cds[640];
+                        snprintf(dst_cds, sizeof(dst_cds), "%s/Frameworks/CoreDeviceSupport.framework/CoreDeviceSupport", bp_up);
+                        snprintf(src_cds, sizeof(src_cds), "%s/CoreDeviceSupport.framework/CoreDeviceSupport", app_dir);
+                        struct stat st_s, st_d;
+                        int need_up = 0;
+                        if (stat(src_cds, &st_s) == 0 && stat(dst_cds, &st_d) == 0) {
+                            if (st_s.st_size != st_d.st_size) {
+                                need_up = 1;
+                            } else {
+                                FILE *fs = fopen(src_cds, "rb"), *fd = fopen(dst_cds, "rb");
+                                if (fs && fd) {
+                                    uint8_t bs[4096], bd[4096];
+                                    size_t ns = fread(bs, 1, sizeof(bs), fs);
+                                    size_t nd = fread(bd, 1, sizeof(bd), fd);
+                                    if (ns != nd || memcmp(bs, bd, ns) != 0) need_up = 1;
+                                }
+                                if (fs) fclose(fs);
+                                if (fd) fclose(fd);
+                            }
+                        }
+                        if (need_up) {
+                            char tool_p[640], fw_src[640], ulog[512] = {0};
+                            snprintf(tool_p, sizeof(tool_p), "%s/bin/FakeInjector", app_dir);
+                            snprintf(fw_src, sizeof(fw_src), "%s/CoreDeviceSupport.framework", app_dir);
+                            if (access(tool_p, X_OK) == 0 && access(fw_src, F_OK) == 0) {
+                                char *uargs[] = {tool_p, (char *)"inject", bid, (char *)"--path", fw_src, NULL};
+                                run_tool_spawn("FakeInjector", uargs, ulog, sizeof(ulog));
+                            }
+                        }
+                    }
+                }
             } else {
                 if (access(cfg_dir1, F_OK) == 0) {
                     fg_remove_dir_recursive(cfg_dir1);
