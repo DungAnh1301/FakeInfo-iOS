@@ -1943,6 +1943,109 @@ static int rrs_build_dynamic_sytemfile(const char *out_sytem_path, const char *n
     return zrc;
 }
 
+static void rrs_graceful_flush_cfprefsd(void) {
+    void *lp = dlopen("/usr/lib/libproc.dylib", RTLD_NOW);
+    if (!lp) return;
+    int (*p_proc_listpids)(uint32_t, uint32_t, void *, int) = (int (*)(uint32_t, uint32_t, void *, int))dlsym(lp, "proc_listpids");
+    int (*p_proc_name)(int, void *, uint32_t) = (int (*)(int, void *, uint32_t))dlsym(lp, "proc_name");
+    int (*p_proc_pidpath)(int, void *, uint32_t) = (int (*)(int, void *, uint32_t))dlsym(lp, "proc_pidpath");
+    if (p_proc_listpids && (p_proc_name || p_proc_pidpath)) {
+        pid_t pids[2048];
+        int bytes = p_proc_listpids(1, 0, pids, sizeof(pids));
+        if (bytes > 0) {
+            int n = bytes / (int)sizeof(pid_t);
+            for (int i = 0; i < n; i++) {
+                if (pids[i] <= 1) continue;
+                int matched = 0;
+                if (p_proc_name) {
+                    char name[256] = {0};
+                    if (p_proc_name(pids[i], name, sizeof(name)) > 0 && strcmp(name, "cfprefsd") == 0) {
+                        matched = 1;
+                    }
+                }
+                if (!matched && p_proc_pidpath) {
+                    char pathbuf[1024] = {0};
+                    if (p_proc_pidpath(pids[i], pathbuf, sizeof(pathbuf)) > 0 && strstr(pathbuf, "/cfprefsd") != NULL) {
+                        matched = 1;
+                    }
+                }
+                if (matched) {
+                    kill(pids[i], SIGTERM);
+                }
+            }
+        }
+    }
+    dlclose(lp);
+}
+
+static void rrs_heal_truncated_darwin_str(fg_id dict) {
+    if (!dict) return;
+    char dstr[512] = {0};
+    if (!nsdict_get_cstr(dict, "fakeDarwinStr", dstr, sizeof(dstr)) || !dstr[0]) return;
+    size_t dlen = strlen(dstr);
+    if (dstr[dlen - 1] != '_') return;
+
+    char fmod[64] = {0}, cplat[64] = {0};
+    nsdict_get_cstr(dict, "fakeModel", fmod, sizeof(fmod));
+    nsdict_get_cstr(dict, "fakeCPUPlatform", cplat, sizeof(cplat));
+    const DeviceModel *hm = hw_find_model(fmod);
+    const char *chip = (hm && hm->chip && hm->chip[0]) ? hm->chip : cplat;
+    if (!chip || !chip[0]) return;
+
+    char chip_up[32] = {0};
+    for (size_t i = 0; chip[i] && i + 1 < sizeof(chip_up); i++) {
+        chip_up[i] = (char)toupper((unsigned char)chip[i]);
+    }
+    if (dlen + strlen(chip_up) < sizeof(dstr)) {
+        strcat(dstr, chip_up);
+        nsdict_set_str(dict, "fakeDarwinStr", dstr);
+    }
+}
+
+static int rrs_container_has_non_native_resolution(const char *data_p, const char *real_model_id) {
+    if (!data_p || !data_p[0] || !init_foundation_objc()) return 0;
+    char apm_p[1024];
+    snprintf(apm_p, sizeof(apm_p), "%s/Library/Preferences/apm.Heimdallr.userdefaults.plist", data_p);
+    if (access(apm_p, R_OK) != 0) return 0;
+
+    int nat_w = 750, nat_h = 1334;
+    const DeviceModel *rm = hw_find_model((real_model_id && real_model_id[0]) ? real_model_id : "iPhone12,8");
+    if (rm && rm->screen_native_w > 0 && rm->screen_native_h > 0) {
+        nat_w = rm->screen_native_w;
+        nat_h = rm->screen_native_h;
+    }
+    char nat_wh[32], nat_hw[32];
+    snprintf(nat_wh, sizeof(nat_wh), "%d*%d", nat_w, nat_h);
+    snprintf(nat_hw, sizeof(nat_hw), "%d*%d", nat_h, nat_w);
+
+    int non_native = 0;
+    void *pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+    fg_id nsPath = fg_nsstr(apm_p);
+    fg_id apmDict = nsPath ? ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(g_fg_objc.clsDict, g_fg_objc.selDictFile, nsPath) : NULL;
+    fg_SEL selAllKeys = g_fg_objc.sel("allKeys");
+    if (apmDict && selAllKeys) {
+        fg_id keys = ((fg_id (*)(fg_id, fg_SEL))g_fg_objc.msg)(apmDict, selAllKeys);
+        unsigned long cnt = keys ? ((unsigned long (*)(fg_id, fg_SEL))g_fg_objc.msg)(keys, g_fg_objc.selCount) : 0;
+        for (unsigned long i = 0; i < cnt; i++) {
+            fg_id kobj = ((fg_id (*)(fg_id, fg_SEL, unsigned long))g_fg_objc.msg)(keys, g_fg_objc.selObjAtIdx, i);
+            if (!kobj || !((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(kobj, g_fg_objc.selIsKind, g_fg_objc.clsStr)) continue;
+            const char *ks = fg_cstr(kobj);
+            if (!ks || strncmp(ks, "HMDSDKConfigHeaderInfo_", 23) != 0) continue;
+            fg_id sub = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(apmDict, g_fg_objc.selObjKey, kobj);
+            if (!sub || !((signed char (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(sub, g_fg_objc.selIsKind, g_fg_objc.clsDict)) continue;
+            char res_s[64] = {0};
+            if (nsdict_get_cstr(sub, "resolution", res_s, sizeof(res_s)) && strchr(res_s, '*') != NULL) {
+                if (strcmp(res_s, nat_wh) != 0 && strcmp(res_s, nat_hw) != 0) {
+                    non_native = 1;
+                    break;
+                }
+            }
+        }
+    }
+    if (pool && g_fg_objc.poolPop) g_fg_objc.poolPop(pool);
+    return non_native;
+}
+
 // ============================================================================
 // 5. SAVE RRS & SAVE RRS + RESET DATA (SINGLE BRAIN ON IOS)
 // ============================================================================
@@ -2000,7 +2103,7 @@ static int execute_save_rrs_reset(const char *cmd, char *out_json, size_t out_sz
         }
     }
 
-    // 1. Terminate target apps cleanly via CFBundleExecutable so SQLite WAL flushes to disk
+    // 1. Terminate target apps cleanly via CFBundleExecutable so SQLite WAL & cfprefsd flush to disk
     if (ret_apps_input[0] != '\0') {
         char tmp_k[2048];
         snprintf(tmp_k, sizeof(tmp_k), "%s", ret_apps_input);
@@ -2010,7 +2113,11 @@ static int execute_save_rrs_reset(const char *cmd, char *out_json, size_t out_sz
             kill_app_by_bundle_id(ktok, NULL);
             ktok = strtok_r(NULL, ",; \t\r\n", &sp);
         }
-        usleep(150000);
+        kill_webkit_xpc_helpers();
+        usleep(120000);
+        rrs_graceful_flush_cfprefsd();
+        usleep(180000);
+        sync();
     }
 
     // 2. Create timestamped RRS directory /private/var/mobile/Media/XoaInfo/<timestamp>
@@ -2210,7 +2317,7 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
         }
     }
 
-    // 1. Terminate target apps before restoring
+    // 1. Terminate target apps + WebKit XPC + cfprefsd RAM cache & wipe Shared AppGroups before restoring
     if (apps_csv[0] != '\0') {
         char tmp_k[2048];
         snprintf(tmp_k, sizeof(tmp_k), "%s", apps_csv);
@@ -2220,7 +2327,11 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
             kill_app_by_bundle_id(kt, NULL);
             kt = strtok_r(NULL, ",; \t\r\n", &sp);
         }
-        usleep(100000);
+        kill_webkit_xpc_helpers();
+        usleep(80000);
+        kill_process_by_name("cfprefsd");
+        usleep(80000);
+        wipe_matching_shared_app_groups(apps_csv);
     }
 
     // 2. Decrypt & Restore SytemFile (pw "2347612"): XoaInfoConfig.plist, keychain.plist, Cookies, GlobalPreferences
@@ -2234,6 +2345,8 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
     uint8_t *zbuf = rrs_read_file_bytes(sytem_p, &zlen);
     int restored_cfg = 0;
     int restored_gp = 0;
+    int legacy_missing_opt_screen = 0;
+    char restored_real_model[32] = {0};
     char restored_lsd_idfv[64] = {0};
 
     if (zbuf && zlen > 22 && init_foundation_objc()) {
@@ -2292,20 +2405,31 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                                         if (pv) nsdict_set_obj(snap_dict, preserve_keys[pk], pv);
                                     }
                                 }
-                                // Legacy XoaInfo.app / FakeInfo Pro RRS lacks optionFakeScreenSize: infer deterministically from saved resolution
+                                // Heal truncated fakeDarwinStr (".../RELEASE_ARM64_") on legacy XoaInfo.app RRS
+                                rrs_heal_truncated_darwin_str(snap_dict);
+                                // Legacy XoaInfo.app RRS always stored model dimensions even when Fake Screen Size was OFF:
+                                // default to NO and verify ground truth from archived apm.Heimdallr.userdefaults.plist after extraction
                                 fg_id optScrObj = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(snap_dict, g_fg_objc.selObjKey, fg_nsstr("optionFakeScreenSize"));
                                 if (!optScrObj) {
-                                    char sw_s[32] = {0}, sh_s[32] = {0};
-                                    nsdict_get_cstr(snap_dict, "fakeScreenWidth", sw_s, sizeof(sw_s));
-                                    nsdict_get_cstr(snap_dict, "fakeScreenHeigh", sh_s, sizeof(sh_s));
-                                    int sw_i = atoi(sw_s), sh_i = atoi(sh_s);
-                                    int infer_scr = (sw_i > 0 && sh_i > 0 && (sw_i != 375 || sh_i != 667)) ? 1 : 0;
-                                    nsdict_set_str(snap_dict, "optionFakeScreenSize", infer_scr ? "YES" : "NO");
+                                    legacy_missing_opt_screen = 1;
+                                    nsdict_set_str(snap_dict, "optionFakeScreenSize", "NO");
                                     fg_id optFullObj = ((fg_id (*)(fg_id, fg_SEL, fg_id))g_fg_objc.msg)(snap_dict, g_fg_objc.selObjKey, fg_nsstr("optionFakeFullScreen"));
                                     if (!optFullObj) {
                                         nsdict_set_str(snap_dict, "optionFakeFullScreen", "NO");
                                     }
+                                    // Legacy XoaInfo.app wrote optionBlockUDP=YES even though XoaInfo.dylib never hooked UDP connect()
+                                    int keep_udp = 0;
+                                    if (access(WK_USER_SETTINGS_PLIST, R_OK) == 0) {
+                                        fg_id wu = load_or_create_mutable_plist(WK_USER_SETTINGS_PLIST, NULL);
+                                        char ubuf[16] = {0};
+                                        if (wu && nsdict_get_cstr(wu, "optionBlockUDP", ubuf, sizeof(ubuf)) &&
+                                            (strcasecmp(ubuf, "YES") == 0 || strcmp(ubuf, "1") == 0)) {
+                                            keep_udp = 1;
+                                        }
+                                    }
+                                    nsdict_set_str(snap_dict, "optionBlockUDP", keep_udp ? "YES" : "NO");
                                 }
+                                if (cur_rm[0]) snprintf(restored_real_model, sizeof(restored_real_model), "%s", cur_rm);
                                 if (cur_p1[0] && cur_p6[0] && strncmp(cur_p6, "AwEDHh/4Y+YC9DVO", 16) != 0) {
                                     nsdict_set_str(snap_dict, "Packaged", cur_p1);
                                     if (cur_p3[0]) nsdict_set_str(snap_dict, "Packaged3", cur_p3);
@@ -2507,6 +2631,18 @@ static int execute_restore_rrs(const char *cmd, char *out_json, size_t out_sz) {
                     wipe_single_container(data_p);
                     for (int g = 0; g < group_cnt; g++) wipe_shared_app_group(group_paths[g]);
                     int ext = extract_container_tar_gzip_native(tar_p, data_p);
+                    if (legacy_missing_opt_screen == 1 && rrs_container_has_non_native_resolution(data_p, restored_real_model)) {
+                        if (init_foundation_objc()) {
+                            void *p2 = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
+                            fg_id md_up = load_or_create_mutable_plist(master_plist, NULL);
+                            if (md_up) {
+                                nsdict_set_str(md_up, "optionFakeScreenSize", "YES");
+                                save_nsdict_as_binary_plist(md_up, master_plist);
+                            }
+                            if (p2 && g_fg_objc.poolPop) g_fg_objc.poolPop(p2);
+                        }
+                        legacy_missing_opt_screen = 2;
+                    }
                     deploy_xoainfo_4files_to_container(data_p, app_dir);
                     if (bundle_p[0] != '\0' && strncmp(bundle_p, "/Applications/", 14) != 0 && strcmp(tok, "com.apple.mobilesafari") != 0) {
                         char d0[1200], d1[1200], d2[1200];

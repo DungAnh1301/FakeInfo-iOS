@@ -599,6 +599,12 @@ static void kill_safari_processes(void) {
     kill_process_by_name("webbookmarksd");
 }
 
+static void kill_webkit_xpc_helpers(void) {
+    kill_process_by_name("com.apple.WebKit.WebContent");
+    kill_process_by_name("com.apple.WebKit.Networking");
+    kill_process_by_name("com.apple.WebKit.GPU");
+}
+
 static void wipe_safari_system_traces(void) {
     kill_safari_processes();
     usleep(150000);
@@ -759,6 +765,8 @@ static void kill_app_by_bundle_id(const char *bundle_id, const char *known_bundl
         resolve_ios_app_paths(bundle_id, bundle_p, sizeof(bundle_p), NULL, 0, NULL, 0, NULL);
     }
     if (bundle_p[0]) {
+        // Kill main executable AND any running PlugIns/*.appex inside this exact bundle directory
+        kill_process_by_name(bundle_p);
         char info_p[1024], exe_name[256] = {0};
         snprintf(info_p, sizeof(info_p), "%s/Info.plist", bundle_p);
         read_executable_from_info_plist(info_p, exe_name, sizeof(exe_name));
@@ -1680,9 +1688,49 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
         if (out_buf && max_len > 0) snprintf(out_buf, max_len, "{\"status\":\"error\",\"message\":\"empty path\"}");
         return -1;
     }
+
+    // Phase 1: Terminate all target apps, PlugIns/*.appex extensions, and WebKit XPC helpers FIRST
+    {
+        char kbuf[4096];
+        strncpy(kbuf, paths_str, sizeof(kbuf) - 1);
+        kbuf[sizeof(kbuf) - 1] = '\0';
+        char *ksave = NULL;
+        char *ktok = strtok_r(kbuf, ",; \t\r\n", &ksave);
+        int any_killed = 0;
+        while (ktok != NULL) {
+            if (ktok[0] != '\0') {
+                char bundle_p[1024] = {0};
+                char eff_bid[256] = {0};
+                if (ktok[0] == '/') {
+                    get_container_bundle_id(ktok, eff_bid, sizeof(eff_bid));
+                    if (eff_bid[0]) {
+                        resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), NULL, 0, NULL, 0, NULL);
+                    }
+                } else {
+                    strncpy(eff_bid, ktok, sizeof(eff_bid) - 1);
+                    resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), NULL, 0, NULL, 0, NULL);
+                }
+                if (eff_bid[0]) {
+                    kill_app_by_bundle_id(eff_bid, bundle_p);
+                    any_killed = 1;
+                }
+            }
+            ktok = strtok_r(NULL, ",; \t\r\n", &ksave);
+        }
+        kill_webkit_xpc_helpers();
+        if (any_killed) {
+            usleep(80000);
+        }
+    }
+
+    // Phase 2: SIGKILL cfprefsd BEFORE touching disk so client-disconnect handlers cannot flush dirty RAM prefs onto wiped containers
+    kill_process_by_name("cfprefsd");
+    usleep(80000);
+
+    // Phase 3: Wipe Data Containers and Shared AppGroups on disk
     char buf[4096];
-    strncpy(buf, paths_str, sizeof(buf)-1);
-    buf[sizeof(buf)-1] = '\0';
+    strncpy(buf, paths_str, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
 
     int wiped_count = 0;
     int group_wiped = 0;
@@ -1697,21 +1745,18 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
             int group_cnt = 0;
 
             if (token[0] == '/') {
-                strncpy(target_path, token, sizeof(target_path)-1);
+                strncpy(target_path, token, sizeof(target_path) - 1);
                 get_container_bundle_id(target_path, eff_bid, sizeof(eff_bid));
                 if (eff_bid[0]) {
                     resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), NULL, 0, group_paths, 16, &group_cnt);
                 }
             } else {
-                strncpy(eff_bid, token, sizeof(eff_bid)-1);
+                strncpy(eff_bid, token, sizeof(eff_bid) - 1);
                 resolve_ios_app_paths(eff_bid, bundle_p, sizeof(bundle_p), target_path, sizeof(target_path), group_paths, 16, &group_cnt);
             }
 
-            if (eff_bid[0]) {
-                kill_app_by_bundle_id(eff_bid, bundle_p);
-                if (strcmp(eff_bid, "com.apple.mobilesafari") == 0) {
-                    wipe_safari_system_traces();
-                }
+            if (eff_bid[0] && strcmp(eff_bid, "com.apple.mobilesafari") == 0) {
+                wipe_safari_system_traces();
             }
             if (target_path[0] != '\0' && wipe_single_container_ex(target_path, eff_bid) == 0) {
                 wiped_count++;
@@ -1724,6 +1769,47 @@ int wipe_containers_cmd(const char *paths_str, char *out_buf, size_t max_len) {
         token = strtok_r(NULL, ",; \t\r\n", &saveptr);
     }
     group_wiped += wipe_matching_shared_app_groups(paths_str);
+
+    // Phase 4: Post-wipe cfprefsd SIGKILL + Library/Preferences verification sweep to purge any race-flushed plist
+    kill_process_by_name("cfprefsd");
+    usleep(50000);
+    {
+        char vbuf[4096];
+        strncpy(vbuf, paths_str, sizeof(vbuf) - 1);
+        vbuf[sizeof(vbuf) - 1] = '\0';
+        char *vsave = NULL;
+        char *vtok = strtok_r(vbuf, ",; \t\r\n", &vsave);
+        while (vtok != NULL) {
+            if (vtok[0] != '\0') {
+                char target_path[1024] = {0};
+                char eff_bid[256] = {0};
+                char group_paths[16][512];
+                int group_cnt = 0;
+                if (vtok[0] == '/') {
+                    strncpy(target_path, vtok, sizeof(target_path) - 1);
+                    get_container_bundle_id(target_path, eff_bid, sizeof(eff_bid));
+                    if (eff_bid[0]) {
+                        resolve_ios_app_paths(eff_bid, NULL, 0, NULL, 0, group_paths, 16, &group_cnt);
+                    }
+                } else {
+                    strncpy(eff_bid, vtok, sizeof(eff_bid) - 1);
+                    resolve_ios_app_paths(eff_bid, NULL, 0, target_path, sizeof(target_path), group_paths, 16, &group_cnt);
+                }
+                if (target_path[0] != '\0') {
+                    char ignores[64][256];
+                    int ig_cnt = load_ignore_list_for_bundle(eff_bid, ignores, 64);
+                    wipe_container_respecting_ignores(target_path, "Library/Preferences", ignores, ig_cnt);
+                }
+                for (int g = 0; g < group_cnt; g++) {
+                    char gp_pref[1024];
+                    snprintf(gp_pref, sizeof(gp_pref), "%s/Library/Preferences", group_paths[g]);
+                    remove_dir_contents_recursive(gp_pref, NULL, NULL);
+                }
+            }
+            vtok = strtok_r(NULL, ",; \t\r\n", &vsave);
+        }
+    }
+
     if (out_buf && max_len > 0) {
         snprintf(out_buf, max_len, "{\"status\":\"success\",\"wiped\":true,\"count\":%d,\"groups_wiped\":%d,\"uid\":%d,\"euid\":%d}", wiped_count, group_wiped, getuid(), geteuid());
     }
@@ -2557,6 +2643,12 @@ static void execute_delinfo_command(const char *cmd, char *resp_out, size_t max_
                 chown(dst, 501, 501);
                 chmod(dst, 0644);
                 if (strstr(dst, "XoaInfoConfig.plist") != NULL) {
+                    mkdir("/private/var/mobile/Media/DelInfo", 0755);
+                    chown("/private/var/mobile/Media/DelInfo", 501, 501);
+                    if (copyfile(dst, WK_USER_SETTINGS_PLIST, NULL, COPYFILE_DATA) == 0) {
+                        chown(WK_USER_SETTINGS_PLIST, 501, 501);
+                        chmod(WK_USER_SETTINGS_PLIST, 0644);
+                    }
                     char mr_csv[2048] = {0}, mret_csv[2048] = {0}, mall[4096] = {0};
                     read_managed_apps_csv(mr_csv, sizeof(mr_csv), mret_csv, sizeof(mret_csv));
                     snprintf(mall, sizeof(mall), "%s,%s", mr_csv, mret_csv);

@@ -1646,6 +1646,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int opt_serial_rand = get_kv_flag(cmd, "opt_serial_rand", 1);
     int opt_motion      = opt_troll && get_kv_flag(cmd, "opt_motion", 0);
     int opt_webgl       = get_kv_flag(cmd, "opt_webgl", 0);
+    int opt_udp         = get_kv_flag(cmd, "opt_udp", 0);
 
     char radius_str[16] = {0}, man_lat[32] = {0}, man_lon[32] = {0}, custom_serial[32] = {0};
     char c_name_in[64] = {0}, c_mcc_in[16] = {0}, c_mnc_in[16] = {0}, c_iso_in[16] = {0};
@@ -1688,6 +1689,9 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     }
 
     // Load Master Plist (or bundled template) up front to preserve existing Device Pack / Tokens / Settings
+    #ifndef WK_USER_SETTINGS_PLIST
+    #define WK_USER_SETTINGS_PLIST "/private/var/mobile/Media/DelInfo/wk_user_settings.plist"
+    #endif
     const char *master_plist = "/private/var/mobile/Library/Preferences/com.ienthach.XoaInfoConfig.plist";
     const char *app_dir = get_delinfo_bundle_dir();
     char tpl_plist[1024] = {0};
@@ -1705,12 +1709,16 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         return -1;
     }
 
-    // 1.1 Respect saved Settings from master plist when not overridden by cmd directives (standalone FakeInfo.app!)
+    // 1.1 Respect RRS-immune user settings from WK_USER_SETTINGS_PLIST so Restore RRS never pollutes Fake & Xoá Info toggles
+    int has_wk_usr = (access(WK_USER_SETTINGS_PLIST, R_OK) == 0) ? 1 : 0;
+    fg_id wk_usr = has_wk_usr ? load_or_create_mutable_plist(WK_USER_SETTINGS_PLIST, NULL) : NULL;
+    fg_id opt_src = wk_usr ? wk_usr : dict;
     {
         char vbuf[64];
         #define APPLY_DICT_OPT(cmd_key, plist_key, var_name) do { \
             if (!strstr(cmd, cmd_key "=")) { \
-                if (nsdict_get_cstr(dict, plist_key, vbuf, sizeof(vbuf))) { \
+                if (nsdict_get_cstr(opt_src, plist_key, vbuf, sizeof(vbuf)) || \
+                    (opt_src != dict && nsdict_get_cstr(dict, plist_key, vbuf, sizeof(vbuf)))) { \
                     var_name = (strcasecmp(vbuf, "YES") == 0 || strcmp(vbuf, "1") == 0 || strcasecmp(vbuf, "true") == 0) ? 1 : 0; \
                 } \
             } \
@@ -1733,7 +1741,14 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         APPLY_DICT_OPT("opt_serial_sys",   "optionSerialSystem",   opt_serial_sys);
         APPLY_DICT_OPT("opt_motion",       "optionFakeMotion",     opt_motion);
         APPLY_DICT_OPT("opt_webgl",        "optionBlockWebGL",     opt_webgl);
+        APPLY_DICT_OPT("opt_udp",          "optionBlockUDP",       opt_udp);
         #undef APPLY_DICT_OPT
+        // First-run self-heal when wk_user_settings.plist does not exist yet (cleans RRS-polluted master_plist)
+        if (!wk_usr) {
+            if (!strstr(cmd, "opt_screen=")) opt_screen = 0;
+            if (!strstr(cmd, "opt_fullscreen=")) opt_fullscreen = 0;
+            if (!strstr(cmd, "opt_udp=")) opt_udp = 0;
+        }
         if (!opt_troll) {
             opt_model = opt_ver = opt_screen = opt_fullscreen = opt_name = opt_loc = opt_tz = opt_locale = opt_lang = opt_carrier = opt_serial = opt_motion = 0;
         }
@@ -1802,7 +1817,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         else if (sub_f >= 0) idx_from = sub_f;
     } else {
         char pbuf[32];
-        if (nsdict_get_cstr(dict, "FromModel", pbuf, sizeof(pbuf))) {
+        if (nsdict_get_cstr(opt_src, "FromModel", pbuf, sizeof(pbuf)) ||
+            (opt_src != dict && nsdict_get_cstr(dict, "FromModel", pbuf, sizeof(pbuf)))) {
             int fpos = atoi(pbuf);
             for (int i = 0; i < g_models_count; i++) {
                 if (g_models[i].pos >= fpos) { idx_from = i; break; }
@@ -1819,7 +1835,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         else if (sub_t >= 0) idx_to = sub_t;
     } else {
         char pbuf[32];
-        if (nsdict_get_cstr(dict, "ToModel", pbuf, sizeof(pbuf))) {
+        if (nsdict_get_cstr(opt_src, "ToModel", pbuf, sizeof(pbuf)) ||
+            (opt_src != dict && nsdict_get_cstr(dict, "ToModel", pbuf, sizeof(pbuf)))) {
             int tpos = atoi(pbuf);
             for (int i = g_models_count - 1; i >= 0; i--) {
                 if (g_models[i].pos <= tpos) { idx_to = i; break; }
@@ -1876,7 +1893,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     int vcode_max = to_ver[0] ? parse_ver_code(to_ver) : 999999;
     if (!from_ver[0]) {
         char pbuf[32];
-        if (nsdict_get_cstr(dict, "FromVersion", pbuf, sizeof(pbuf))) {
+        if (nsdict_get_cstr(opt_src, "FromVersion", pbuf, sizeof(pbuf)) ||
+            (opt_src != dict && nsdict_get_cstr(dict, "FromVersion", pbuf, sizeof(pbuf)))) {
             int fvpos = atoi(pbuf);
             for (int i = 0; i < g_versions_count; i++) {
                 if (g_versions[i].pos >= fvpos) { vcode_min = g_versions[i].ver_code; break; }
@@ -1885,7 +1903,8 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     }
     if (!to_ver[0]) {
         char pbuf[32];
-        if (nsdict_get_cstr(dict, "ToVersion", pbuf, sizeof(pbuf))) {
+        if (nsdict_get_cstr(opt_src, "ToVersion", pbuf, sizeof(pbuf)) ||
+            (opt_src != dict && nsdict_get_cstr(dict, "ToVersion", pbuf, sizeof(pbuf)))) {
             int tvpos = atoi(pbuf);
             for (int i = g_versions_count - 1; i >= 0; i--) {
                 if (g_versions[i].pos <= tvpos) { vcode_max = g_versions[i].ver_code; break; }
@@ -2211,7 +2230,7 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
         }
     }
 
-    nsdict_set_str(dict, "optionBlockUDP", "YES");
+    nsdict_set_str(dict, "optionBlockUDP", opt_udp ? "YES" : "NO");
     nsdict_set_str(dict, "optionBlockWebRTC", "YES");
     nsdict_set_str(dict, "optionBlockWebGL", opt_webgl ? "YES" : "NO");
     nsdict_set_str(dict, "optionDeleteAppReceipt", "YES");
@@ -2313,6 +2332,10 @@ static int execute_generate_and_apply_fake(const char *cmd, char *out_json, size
     // 10. Save Master Binary Plist & Deploy Helper Files to /private/var/mobile/Library/Preferences
     ensure_dir_exists("/private/var/mobile/Library/Preferences");
     save_nsdict_as_binary_plist(dict, master_plist);
+    if (!wk_usr) {
+        ensure_dir_exists("/private/var/mobile/Media/DelInfo");
+        save_nsdict_as_binary_plist(dict, WK_USER_SETTINGS_PLIST);
+    }
 
     if (app_dir && app_dir[0]) {
         const char *aux[3] = {"paths-deny", "AppsCrash.plist", "RemoteClasses.plist"};

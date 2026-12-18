@@ -853,7 +853,7 @@ static struct dirent *cds_wrap_readdir(DIR *dirp) {
     return NULL;
 }
 
-/* 2.6 connect wrapper (UDP filter when optBlockUDP is set) */
+/* 2.6 connect wrapper (UDP QUIC/STUN/TURN filter when optBlockUDP is set, preserving DNS & local/TUN routes) */
 static int cds_wrap_connect(int fd, const struct sockaddr *addr, socklen_t addrlen) {
     if (g_cds_cfg.enabled && g_cds_cfg.optBlockUDP && addr != NULL) {
         if (addr->sa_family == AF_INET || addr->sa_family == AF_INET6) {
@@ -861,16 +861,36 @@ static int cds_wrap_connect(int fd, const struct sockaddr *addr, socklen_t addrl
             socklen_t opt_len = sizeof(sock_type);
             if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sock_type, &opt_len) == 0 &&
                 sock_type == SOCK_DGRAM) {
-                bool is_loopback = false;
-                if (addr->sa_family == AF_INET) {
+                bool allow_udp = false;
+                uint16_t port = 0;
+                if (addr->sa_family == AF_INET && addrlen >= (socklen_t)sizeof(struct sockaddr_in)) {
                     const struct sockaddr_in *s4 = (const struct sockaddr_in *)addr;
-                    is_loopback = (ntohl(s4->sin_addr.s_addr) >> 24) == 127;
-                } else if (addr->sa_family == AF_INET6) {
+                    port = ntohs(s4->sin_port);
+                    uint32_t ip4 = ntohl(s4->sin_addr.s_addr);
+                    if (ip4 == 0 ||
+                        (ip4 >> 24) == 127 ||
+                        (ip4 >> 24) == 10 ||
+                        (ip4 & 0xFFF00000U) == 0xAC100000U ||
+                        (ip4 & 0xFFFF0000U) == 0xC0A80000U ||
+                        (ip4 & 0xFFFF0000U) == 0xA9FE0000U ||
+                        (ip4 & 0xFFFE0000U) == 0xC6120000U) {
+                        allow_udp = true;
+                    }
+                } else if (addr->sa_family == AF_INET6 && addrlen >= (socklen_t)sizeof(struct sockaddr_in6)) {
                     const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)addr;
-                    is_loopback = IN6_IS_ADDR_LOOPBACK(&s6->sin6_addr);
+                    port = ntohs(s6->sin6_port);
+                    if (IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr) ||
+                        IN6_IS_ADDR_LOOPBACK(&s6->sin6_addr) ||
+                        IN6_IS_ADDR_LINKLOCAL(&s6->sin6_addr) ||
+                        (s6->sin6_addr.s6_addr[0] & 0xFE) == 0xFC) {
+                        allow_udp = true;
+                    }
                 }
-                if (!is_loopback) {
-                    errno = EACCES;
+                if (port == 53 || port == 123 || port == 5353) {
+                    allow_udp = true;
+                }
+                if (!allow_udp) {
+                    errno = ENETUNREACH;
                     return -1;
                 }
             }

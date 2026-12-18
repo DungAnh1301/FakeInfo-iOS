@@ -670,19 +670,21 @@ void cds_load_config_once(void) {
         g_cds_cfg.fakeScreenHeight = CDS_DBL(cfg, K_CFG_SCRH, 0.0);
         g_cds_cfg.fakeScreenScale  = CDS_DBL(cfg, K_CFG_SCRS, 0.0);
 
-        if (cfg[CDS_NS(K_OPT_SCREEN)] == nil) {
-            /* Legacy XoaInfo.app RRS lacks optionFakeScreenSize key: infer from saved resolution vs native SE 2 (375x667 @2x) */
-            double fw0 = g_cds_cfg.fakeScreenWidth;
-            double fh0 = g_cds_cfg.fakeScreenHeight;
-            double fs0 = g_cds_cfg.fakeScreenScale;
-            g_cds_cfg.optFakeScreenSize = (fw0 > 0.0 && fh0 > 0.0 &&
-                                           (fabs(fw0 - 375.0) > 0.5 ||
-                                            fabs(fh0 - 667.0) > 0.5 ||
-                                            (fs0 > 0.0 && fabs(fs0 - 2.0) > 0.1)));
-        }
-
         const DeviceModel *hm = hw_find_model(g_cds_cfg.fakeModel);
         const IOSVersion  *hv = hw_find_version(g_cds_cfg.fakeVersion);
+
+        /* Heal truncated fakeDarwinStr (".../RELEASE_ARM64_") on legacy XoaInfo.app RRS */
+        size_t dslen = strlen(g_cds_cfg.fakeDarwinStr);
+        if (dslen > 0 && g_cds_cfg.fakeDarwinStr[dslen - 1] == '_') {
+            const char *chip_src = (hm && hm->chip && hm->chip[0]) ? hm->chip : g_cds_cfg.fakeCPUPlatform;
+            if (chip_src && chip_src[0]) {
+                char chip_up[32] = {0};
+                for (size_t ci = 0; chip_src[ci] && ci + 1 < sizeof(chip_up); ci++) {
+                    chip_up[ci] = (char)toupper((unsigned char)chip_src[ci]);
+                }
+                strlcat(g_cds_cfg.fakeDarwinStr, chip_up, sizeof(g_cds_cfg.fakeDarwinStr));
+            }
+        }
 
         if (hm) {
             double hmW = atof(hm->screen_w);

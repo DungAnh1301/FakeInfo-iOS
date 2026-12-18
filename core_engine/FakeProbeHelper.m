@@ -165,14 +165,18 @@ int main(int argc, char *argv[]) {
         NSString *gKernel = @"Kernel & CPU (uname / sysctl)";
         NSString *expDarwinRel = E(@"fakeDarwin");
         if ([expDarwinRel hasPrefix:@"Darwin/"]) expDarwinRel = [expDarwinRel substringFromIndex:7];
+        NSString *expDarwinStr = E(@"fakeDarwinStr");
+        if ([expDarwinStr hasSuffix:@"_"] && [E(@"fakeCPUPlatform") length] > 0) {
+            expDarwinStr = [expDarwinStr stringByAppendingString:[E(@"fakeCPUPlatform") uppercaseString]];
+        }
         addRow(rows, gKernel, @"uname.machine", uMachine, E(@"fakeModel"), @"exact");
         addRow(rows, gKernel, @"uname.release", [NSString stringWithUTF8String:u.release], expDarwinRel, @"contains");
-        addRow(rows, gKernel, @"uname.version", [NSString stringWithUTF8String:u.version], E(@"fakeDarwinStr"), @"contains");
+        addRow(rows, gKernel, @"uname.version", [NSString stringWithUTF8String:u.version], expDarwinStr, @"contains");
         addRow(rows, gKernel, @"sysctl hw.machine", sysctlString("hw.machine"), E(@"fakeModel"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.model", sysctlString("hw.model"), E(@"fakeInterModel"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.osversion", sysctlString("kern.osversion"), E(@"fakeVersionCode"), @"exact");
         addRow(rows, gKernel, @"sysctl kern.osrelease", sysctlString("kern.osrelease"), expDarwinRel, @"contains");
-        addRow(rows, gKernel, @"sysctl kern.version", sysctlString("kern.version"), E(@"fakeDarwinStr"), @"contains");
+        addRow(rows, gKernel, @"sysctl kern.version", sysctlString("kern.version"), expDarwinStr, @"contains");
         addRow(rows, gKernel, @"sysctl hw.ncpu", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.ncpu")], E(@"fakeCPUCores"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.cputype", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.cputype")], E(@"fakeCPUType"), @"exact");
         addRow(rows, gKernel, @"sysctl hw.cpusubtype", [NSString stringWithFormat:@"%lld", sysctlInt64("hw.cpusubtype")], E(@"fakeCPUSubType"), @"exact");
@@ -205,11 +209,6 @@ int main(int argc, char *argv[]) {
         {
             NSString *optScrVal = [E(@"optionFakeScreenSize") uppercaseString];
             BOOL isScrOn = ([optScrVal isEqualToString:@"YES"] || [optScrVal isEqualToString:@"1"] || [optScrVal isEqualToString:@"TRUE"]);
-            if (cfg[@"optionFakeScreenSize"] == nil) {
-                double fw = [E(@"fakeScreenWidth") doubleValue];
-                double fh = [E(@"fakeScreenHeigh") doubleValue];
-                isScrOn = (fw > 0.0 && fh > 0.0 && (fw != 375.0 || fh != 667.0));
-            }
             Class scrCls = objc_getClass("UIScreen");
             if (dylibLoaded && isScrOn && scrCls) {
                 Method mb = class_getInstanceMethod(scrCls, @selector(bounds));

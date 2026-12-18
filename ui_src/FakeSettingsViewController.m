@@ -78,6 +78,7 @@
         @{@"key": @"optionSerial", @"title": @"Fake Serial"},
         @{@"key": @"optionSerialSystem", @"title": @"Fake Serial System"},
         @{@"key": @"optionBlockWebGL", @"title": @"Block WebGL Fingerprint"},
+        @{@"key": @"optionBlockUDP", @"title": @"Chặn UDP QUIC / WebRTC (giữ DNS)"},
         @{@"key": @"optionVPNProxy", @"title": @"VPN Proxy Mode"},
         @{@"key": @"optionTrollFake", @"title": @"TrollStore Fake Mode"}
     ];
@@ -89,16 +90,32 @@
 - (void)loadConfig {
     NSDictionary *cfg = [FakeInfoBridge readMasterConfigPlist];
     self.workingCfg = cfg ? [cfg mutableCopy] : [NSMutableDictionary dictionary];
+    NSString *wkUsrPath = @"/private/var/mobile/Media/DelInfo/wk_user_settings.plist";
+    NSDictionary *wkUsr = [[NSFileManager defaultManager] isReadableFileAtPath:wkUsrPath]
+        ? [NSDictionary dictionaryWithContentsOfFile:wkUsrPath]
+        : nil;
+    if (wkUsr) {
+        NSArray<NSString *> *rangeKeys = @[@"FromModel", @"ToModel", @"FromVersion", @"ToVersion"];
+        for (NSString *rk in rangeKeys) {
+            if (wkUsr[rk]) self.workingCfg[rk] = wkUsr[rk];
+        }
+        for (NSDictionary *item in self.toggleItems) {
+            NSString *tk = item[@"key"];
+            if (tk && wkUsr[tk]) self.workingCfg[tk] = wkUsr[tk];
+        }
+    } else {
+        // First run before wk_user_settings.plist exists: prevent legacy Restore RRS from polluting defaults
+        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
+        self.workingCfg[@"optionFakeFullScreen"] = @"NO";
+        self.workingCfg[@"optionBlockUDP"] = @"NO";
+    }
     if (!self.workingCfg[@"FromModel"]) self.workingCfg[@"FromModel"] = @30;
     if (!self.workingCfg[@"ToModel"]) self.workingCfg[@"ToModel"] = @54;
     if (!self.workingCfg[@"FromVersion"]) self.workingCfg[@"FromVersion"] = @123;
     if (!self.workingCfg[@"ToVersion"]) self.workingCfg[@"ToVersion"] = @150;
-    if (!self.workingCfg[@"optionFakeScreenSize"]) {
-        self.workingCfg[@"optionFakeScreenSize"] = @"NO";
-    }
-    if (!self.workingCfg[@"optionFakeFullScreen"]) {
-        self.workingCfg[@"optionFakeFullScreen"] = @"NO";
-    }
+    if (!self.workingCfg[@"optionFakeScreenSize"]) self.workingCfg[@"optionFakeScreenSize"] = @"NO";
+    if (!self.workingCfg[@"optionFakeFullScreen"]) self.workingCfg[@"optionFakeFullScreen"] = @"NO";
+    if (!self.workingCfg[@"optionBlockUDP"]) self.workingCfg[@"optionBlockUDP"] = @"NO";
     [self.tableView reloadData];
 }
 
