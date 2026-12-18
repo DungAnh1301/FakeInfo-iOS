@@ -25,6 +25,7 @@
 
 static int kill_process_by_name(const char *proc_name);
 static int run_self_mobile(char *const argv[], char *out_buf, size_t out_max);
+static int run_tool_spawn(const char *tool_name, char *const argv[], char *out_buf, size_t out_max);
 #include "fake_generator.h"
 
 typedef void sqlite3;
