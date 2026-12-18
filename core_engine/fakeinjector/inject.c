@@ -505,7 +505,7 @@ int fi_cmd_inject(const char *bundle_id, const char *plugin_path, int use_weak) 
     fi_log("Step 8: manifest");
     manifest_append_or_update(app.app_dir, is_fw ? "framework" : "dylib", base_name, load_name);
     if (deployed_substrate && !substrate_preexisted) {
-        manifest_append_or_update(app.app_dir, "framework", "CydiaSubstrate.framework", kSubstrateLoadPath);
+        manifest_append_or_update(app.app_dir, "framework", "CydiaSubstrate.framework", SUBSTRATE_TARGET_PATH);
     }
     fi_log("Injected %s into %s (%s)", base_name, bundle_id, load_name);
     ret = 0;
