@@ -250,15 +250,26 @@ extern char **environ;
                     NSDictionary *vendors = lsd[@"LSVendors"];
                     if ([vendors isKindOfClass:[NSDictionary class]]) {
                         for (NSString *vk in vendors) {
-                            if ([vk rangeOfString:@"zhiliaoapp"].location != NSNotFound ||
-                                [vk rangeOfString:@"musically"].location != NSNotFound ||
-                                [vk rangeOfString:@"MJ797D8U6F"].location != NSNotFound ||
-                                [vk rangeOfString:@"ss.iphone"].location != NSNotFound) {
-                                NSDictionary *vd = vendors[vk];
-                                if ([vd isKindOfClass:[NSDictionary class]] && [vd[@"LSVendorIdentifier"] isKindOfClass:[NSString class]]) {
-                                    liveLsdIDFV = vd[@"LSVendorIdentifier"];
-                                    break;
+                            NSDictionary *vd = vendors[vk];
+                            BOOL vmatch = ([vk rangeOfString:@"zhiliaoapp" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                           [vk rangeOfString:@"musically" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                           [vk rangeOfString:@"tiktok" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                           [vk rangeOfString:@"MJ797D8U6F" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                           [vk rangeOfString:@"ss.iphone" options:NSCaseInsensitiveSearch].location != NSNotFound);
+                            if (!vmatch && [vd isKindOfClass:[NSDictionary class]] && [vd[@"LSApplications"] isKindOfClass:[NSArray class]]) {
+                                for (id appBid in (NSArray *)vd[@"LSApplications"]) {
+                                    if ([appBid isKindOfClass:[NSString class]] &&
+                                        ([(NSString *)appBid rangeOfString:@"zhiliaoapp" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                         [(NSString *)appBid rangeOfString:@"musically" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                         [(NSString *)appBid rangeOfString:@"ss.iphone" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                                        vmatch = YES;
+                                        break;
+                                    }
                                 }
+                            }
+                            if (vmatch && [vd isKindOfClass:[NSDictionary class]] && [vd[@"LSVendorIdentifier"] isKindOfClass:[NSString class]]) {
+                                liveLsdIDFV = vd[@"LSVendorIdentifier"];
+                                break;
                             }
                         }
                     }
