@@ -1643,15 +1643,20 @@ static void patch_itunesstored_region_usa_root(void) {
         itunes_plist = "/var/mobile/Library/Preferences/com.apple.itunesstored.plist";
     }
 
-    // Fast path: check current Storefront vs target; skip daemon kills + 10s XPC sync if already aligned
+    // Fast path: check ALL storefront keys (including AccountsNotificationPlugin.ActiveStorefrontIdentifier
+    // which iOS resets to e.g. 143471-2,29 VN when downloading from a VN App Store account).
+    // Only skip if every storefront key already matches target.
     if (init_foundation_objc()) {
         void *chk_pool = g_fg_objc.poolPush ? g_fg_objc.poolPush() : NULL;
         fg_id cur_dict = load_or_create_mutable_plist(itunes_plist, NULL);
-        char cur_sf[64] = {0}, cur_cc[32] = {0};
+        char cur_sf[64] = {0}, cur_anp_sf[64] = {0}, cur_cc[32] = {0};
         if (cur_dict &&
             nsdict_get_cstr(cur_dict, "ActiveStorefrontIdentifier", cur_sf, sizeof(cur_sf)) &&
+            nsdict_get_cstr(cur_dict, "AccountsNotificationPlugin.ActiveStorefrontIdentifier", cur_anp_sf, sizeof(cur_anp_sf)) &&
             nsdict_get_cstr(cur_dict, "StorefrontCountryCode", cur_cc, sizeof(cur_cc)) &&
-            strcmp(cur_sf, target_sf) == 0 && strcasecmp(cur_cc, target_cc2) == 0) {
+            strcmp(cur_sf, target_sf) == 0 &&
+            strcmp(cur_anp_sf, target_sf) == 0 &&
+            strcasecmp(cur_cc, target_cc2) == 0) {
             if (chk_pool && g_fg_objc.poolPop) g_fg_objc.poolPop(chk_pool);
             fakeinfo_trace_log(is_gb ? "[FakeInfo] Storefront already GBR (143444-2,29) — skipped"
                                      : "[FakeInfo] Storefront already USA (143441-1,29) — skipped");
